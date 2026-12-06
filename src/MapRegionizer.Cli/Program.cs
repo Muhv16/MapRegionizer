@@ -7,6 +7,7 @@ using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
 using MapRegionizer.GeoJson;
 using MapRegionizer.Runner;
+using MapRegionizer.Rendering;
 
 var exitCode = Run(args);
 return exitCode;
@@ -328,6 +329,15 @@ static MapGenerationRunOptions ParseGenerateOptions(string[] args)
             case "climate-json-mode":
                 options.ClimateJsonMode = ParseEnum<ClimateJsonExportMode>(value, name);
                 break;
+            case "image-format":
+                options.ImageFormat = ParseEnum<RenderedImageFormat>(value, name);
+                break;
+            case "avif-quality":
+                options.AvifQuality = ParseInt(value, name);
+                break;
+            case "avif-lossless":
+                options.AvifLossless = ParseBool(value, name);
+                break;
             case "region-raster":
                 options.RasterizeRegions = ParseBool(value, name);
                 break;
@@ -529,6 +539,9 @@ static void PrintGenerateUsage()
     Console.WriteLine("  --tectonic-json-mode <mode>      Summary, CompactDiagnostic, Diagnostic.");
     Console.WriteLine("  --elevation-json-mode <mode>     Summary, Diagnostic.");
     Console.WriteLine("  --climate-json-mode <mode>       Summary, Diagnostic.");
+    Console.WriteLine("  --image-format <format>          Png (default), Avif.");
+    Console.WriteLine("  --avif-quality <0..100>          AVIF lossy encoding quality. Default: 80.");
+    Console.WriteLine("  --avif-lossless <bool>           Use lossless AVIF encoding. Default: false.");
     Console.WriteLine("  --rasterize-regions [bool]       Export final region ids as regions.bin and regions.summary.json. Default: false.");
     Console.WriteLine("  --region-draft <geojson>         Import a compatible editable region draft.");
     Console.WriteLine("  --write-region-draft <geojson>   Export canonical raw regions as an editable draft.");

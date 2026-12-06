@@ -1,7 +1,7 @@
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 
-namespace MapRegionizer.ImageSharp;
+namespace MapRegionizer.Rendering;
 
 internal static class ColorBlending
 {
@@ -16,9 +16,9 @@ internal static class ColorBlending
             255);
     }
 
-    internal static Rgba32 LerpColor(Color from, Color to, double amount)
+    internal static Rgba32 LerpColor(RgbaColor from, RgbaColor to, double amount)
     {
-        return Blend(from.ToPixel<Rgba32>(), to.ToPixel<Rgba32>(), amount);
+        return Blend(from.ToRgba32(), to.ToRgba32(), amount);
     }
 
     internal static Rgba32 ApplyShade(Rgba32 color, double shade, double strength)
@@ -47,7 +47,7 @@ internal static class ColorBlending
         return LerpColor(RenderingColor.FromRgb(44, 68, 55), RenderingColor.FromRgb(224, 180, 99), Math.Clamp(value / Math.Max(1.0, high), 0, 1));
     }
 
-    internal static Rgba32 GetUnitColor(double value, Color low, Color high)
+    internal static Rgba32 GetUnitColor(double value, RgbaColor low, RgbaColor high)
     {
         return LerpColor(low, high, Math.Clamp(value, 0, 1));
     }

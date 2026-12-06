@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
 using MapRegionizer.GeoJson;
-using MapRegionizer.ImageSharp;
+using MapRegionizer.Rendering;
 
 namespace MapRegionizer.Runner;
 
@@ -30,13 +30,14 @@ public static class MapGenerationArtifactWriter
         ArgumentNullException.ThrowIfNull(map);
         ArgumentNullException.ThrowIfNull(options);
         renderOptions ??= new MapArtifactRenderOptions();
+        renderOptions.AvifOptions?.Validate();
         outputOptions ??= new MapOutputOptions();
         outputOptions.Validate();
 
         outputDirectory = Path.GetFullPath(outputDirectory);
         Directory.CreateDirectory(outputDirectory);
 
-        var artifacts = BuildArtifactPaths(outputDirectory, map);
+        var artifacts = BuildArtifactPaths(outputDirectory, map, renderOptions.ImageFormat);
         WriteArtifacts(map, artifacts, outputDirectory, tectonicJsonMode, elevationJsonMode, climateJsonMode, renderOptions, outputOptions);
 
         var summary = BuildSummary(map, artifacts, Path.GetFullPath(maskPath), outputDirectory, options, tectonicJsonMode, elevationJsonMode, climateJsonMode);
@@ -51,7 +52,10 @@ public static class MapGenerationArtifactWriter
         File.WriteAllText(summary.Artifacts.SummaryJson, JsonSerializer.Serialize(summary, SummaryJsonOptions));
     }
 
-    public static MapGenerationArtifactPaths BuildArtifactPaths(string outputDirectory, GeneratedMap map)
+    public static MapGenerationArtifactPaths BuildArtifactPaths(
+        string outputDirectory,
+        GeneratedMap map,
+        RenderedImageFormat imageFormat = RenderedImageFormat.Png)
     {
         var hasTectonics = map.TectonicPlates is not null;
         var hasElevation = map.Elevation is not null;
@@ -59,31 +63,37 @@ public static class MapGenerationArtifactWriter
         var hasHydrology = map.Hydrology is not null;
         var hasClimate = map.Climate is not null;
         var hasRegionRaster = map.RegionRaster is not null;
+        var imageExtension = imageFormat switch
+        {
+            RenderedImageFormat.Png => ".png",
+            RenderedImageFormat.Avif => ".avif",
+            _ => throw new ArgumentOutOfRangeException(nameof(imageFormat), imageFormat, "Unsupported rendered image format.")
+        };
 
         return new MapGenerationArtifactPaths(
-            ResultImage: Path.Combine(outputDirectory, "result.png"),
-            TectonicPlatesImage: hasTectonics ? Path.Combine(outputDirectory, "tectonic-plates.png") : null,
-            TectonicCrustImage: hasTectonics ? Path.Combine(outputDirectory, "tectonic-crust.png") : null,
-            TectonicFeaturesImage: hasTectonics ? Path.Combine(outputDirectory, "tectonic-features.png") : null,
-            ElevationImage: hasElevation ? Path.Combine(outputDirectory, "elevation.png") : null,
-            ElevationFinalImage: hasElevation ? Path.Combine(outputDirectory, "elevation-final.png") : null,
-            ElevationBaseImage: hasElevation ? Path.Combine(outputDirectory, "elevation-base.png") : null,
-            ElevationTectonicImage: hasElevation ? Path.Combine(outputDirectory, "elevation-tectonic.png") : null,
-            ElevationRoughnessImage: hasElevation ? Path.Combine(outputDirectory, "elevation-roughness.png") : null,
-            ElevationErosionImage: hasElevation ? Path.Combine(outputDirectory, "elevation-erosion.png") : null,
-            ElevationTerrainZonesImage: hasElevation ? Path.Combine(outputDirectory, "elevation-terrain-zones.png") : null,
-            ElevationMountainImage: hasElevation ? Path.Combine(outputDirectory, "elevation-mountain.png") : null,
-            ElevationBasinImage: hasElevation ? Path.Combine(outputDirectory, "elevation-basin.png") : null,
-            ElevationRiversImage: hasHydrology ? Path.Combine(outputDirectory, "elevation-rivers.png") : null,
-            ClimateImage: hasClimate ? Path.Combine(outputDirectory, "climate-biomes-presentation.png") : null,
-            ClimateBiomesDebugImage: hasClimate ? Path.Combine(outputDirectory, "climate-biomes-debug.png") : null,
-            ClimateBiomesPresentationImage: hasClimate ? Path.Combine(outputDirectory, "climate-biomes-presentation.png") : null,
-            ClimateTemperatureImage: hasClimate ? Path.Combine(outputDirectory, "climate-temperature.png") : null,
-            ClimateMoistureImage: hasClimate ? Path.Combine(outputDirectory, "climate-moisture.png") : null,
-            ClimatePrecipitationImage: hasClimate ? Path.Combine(outputDirectory, "climate-precipitation.png") : null,
-            ClimateHabitabilityImage: hasClimate ? Path.Combine(outputDirectory, "climate-habitability.png") : null,
-            ClimateAgricultureImage: hasClimate ? Path.Combine(outputDirectory, "climate-agriculture.png") : null,
-            ClimateIceImage: hasClimate ? Path.Combine(outputDirectory, "climate-ice.png") : null,
+            ResultImage: Path.Combine(outputDirectory, $"result{imageExtension}"),
+            TectonicPlatesImage: hasTectonics ? Path.Combine(outputDirectory, $"tectonic-plates{imageExtension}") : null,
+            TectonicCrustImage: hasTectonics ? Path.Combine(outputDirectory, $"tectonic-crust{imageExtension}") : null,
+            TectonicFeaturesImage: hasTectonics ? Path.Combine(outputDirectory, $"tectonic-features{imageExtension}") : null,
+            ElevationImage: hasElevation ? Path.Combine(outputDirectory, $"elevation{imageExtension}") : null,
+            ElevationFinalImage: hasElevation ? Path.Combine(outputDirectory, $"elevation-final{imageExtension}") : null,
+            ElevationBaseImage: hasElevation ? Path.Combine(outputDirectory, $"elevation-base{imageExtension}") : null,
+            ElevationTectonicImage: hasElevation ? Path.Combine(outputDirectory, $"elevation-tectonic{imageExtension}") : null,
+            ElevationRoughnessImage: hasElevation ? Path.Combine(outputDirectory, $"elevation-roughness{imageExtension}") : null,
+            ElevationErosionImage: hasElevation ? Path.Combine(outputDirectory, $"elevation-erosion{imageExtension}") : null,
+            ElevationTerrainZonesImage: hasElevation ? Path.Combine(outputDirectory, $"elevation-terrain-zones{imageExtension}") : null,
+            ElevationMountainImage: hasElevation ? Path.Combine(outputDirectory, $"elevation-mountain{imageExtension}") : null,
+            ElevationBasinImage: hasElevation ? Path.Combine(outputDirectory, $"elevation-basin{imageExtension}") : null,
+            ElevationRiversImage: hasHydrology ? Path.Combine(outputDirectory, $"elevation-rivers{imageExtension}") : null,
+            ClimateImage: hasClimate ? Path.Combine(outputDirectory, $"climate-biomes-presentation{imageExtension}") : null,
+            ClimateBiomesDebugImage: hasClimate ? Path.Combine(outputDirectory, $"climate-biomes-debug{imageExtension}") : null,
+            ClimateBiomesPresentationImage: hasClimate ? Path.Combine(outputDirectory, $"climate-biomes-presentation{imageExtension}") : null,
+            ClimateTemperatureImage: hasClimate ? Path.Combine(outputDirectory, $"climate-temperature{imageExtension}") : null,
+            ClimateMoistureImage: hasClimate ? Path.Combine(outputDirectory, $"climate-moisture{imageExtension}") : null,
+            ClimatePrecipitationImage: hasClimate ? Path.Combine(outputDirectory, $"climate-precipitation{imageExtension}") : null,
+            ClimateHabitabilityImage: hasClimate ? Path.Combine(outputDirectory, $"climate-habitability{imageExtension}") : null,
+            ClimateAgricultureImage: hasClimate ? Path.Combine(outputDirectory, $"climate-agriculture{imageExtension}") : null,
+            ClimateIceImage: hasClimate ? Path.Combine(outputDirectory, $"climate-ice{imageExtension}") : null,
             RegionsGeoJson: Path.Combine(outputDirectory, "regions.geojson"),
             LandmassesGeoJson: Path.Combine(outputDirectory, "landmasses.geojson"),
             WaterBodiesGeoJson: Path.Combine(outputDirectory, "water-bodies.geojson"),
@@ -108,11 +118,12 @@ public static class MapGenerationArtifactWriter
         MapArtifactRenderOptions renderOptions,
         MapOutputOptions outputOptions)
     {
+        var avifOptions = renderOptions.AvifOptions;
         MapImageRenderer.RenderToFile(map, artifacts.ResultImage, new MapRenderOptions
         {
             Scale = renderOptions.Scale,
             BorderWidth = renderOptions.RegionBorderWidth
-        });
+        }, avifOptions);
 
         if (map.TectonicPlates is not null)
         {
@@ -120,19 +131,19 @@ public static class MapGenerationArtifactWriter
             {
                 Scale = renderOptions.Scale,
                 PlateBoundaryWidth = renderOptions.TectonicBoundaryWidth
-            });
+            }, avifOptions);
             MapImageRenderer.RenderCrustToFile(map, artifacts.TectonicCrustImage!, new CrustRenderOptions
             {
                 Scale = renderOptions.Scale,
                 PlateBoundaryWidth = renderOptions.TectonicBoundaryWidth,
                 DrawPlateBoundaries = renderOptions.DrawCrustPlateBoundaries
-            });
+            }, avifOptions);
             MapImageRenderer.RenderTectonicFeaturesToFile(map, artifacts.TectonicFeaturesImage!, new TectonicFeatureRenderOptions
             {
                 Scale = renderOptions.Scale,
                 PlateBoundaryWidth = renderOptions.TectonicBoundaryWidth,
                 DrawPlateBoundaries = renderOptions.DrawFeaturePlateBoundaries
-            });
+            }, avifOptions);
             TectonicPlateJsonWriter.WriteToFile(map, artifacts.TectonicPlatesJson!, new TectonicPlateJsonExportOptions
             {
                 Mode = tectonicJsonMode
@@ -150,8 +161,8 @@ public static class MapGenerationArtifactWriter
             };
             var riverOptions = new RiverRenderOptions { Scale = renderOptions.Scale };
 
-            MapImageRenderer.RenderElevationToFile(map, artifacts.ElevationImage!, elevationOptions);
-            MapImageRenderer.RenderElevationDebugToFiles(map, outputDirectory, options: elevationOptions, riverOptions: riverOptions);
+            MapImageRenderer.RenderElevationToFile(map, artifacts.ElevationImage!, elevationOptions, avifOptions);
+            MapImageRenderer.RenderElevationDebugToFiles(map, outputDirectory, options: elevationOptions, riverOptions: riverOptions, format: renderOptions.ImageFormat, avifOptions: avifOptions);
             ElevationJsonWriter.WriteToFile(map, artifacts.ElevationJson!, new ElevationJsonExportOptions
             {
                 Mode = elevationJsonMode
@@ -166,20 +177,20 @@ public static class MapGenerationArtifactWriter
             MapImageRenderer.RenderElevationRiversToFile(map, artifacts.ElevationRiversImage!, new RiverRenderOptions
             {
                 Scale = renderOptions.Scale
-            });
+            }, avifOptions);
             RiverJsonWriter.WriteToFile(map, artifacts.RiversJson, outputOptions);
         }
 
         if (artifacts.ClimateJson is not null)
         {
-            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Biomes));
-            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateBiomesDebugImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.DebugBiomes, drawRivers: false, drawHillshade: false));
-            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateTemperatureImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Temperature));
-            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateMoistureImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Moisture));
-            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimatePrecipitationImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Precipitation));
-            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateHabitabilityImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Habitability));
-            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateAgricultureImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Agriculture));
-            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateIceImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Ice));
+            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Biomes), avifOptions);
+            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateBiomesDebugImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.DebugBiomes, drawRivers: false, drawHillshade: false), avifOptions);
+            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateTemperatureImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Temperature), avifOptions);
+            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateMoistureImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Moisture), avifOptions);
+            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimatePrecipitationImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Precipitation), avifOptions);
+            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateHabitabilityImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Habitability), avifOptions);
+            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateAgricultureImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Agriculture), avifOptions);
+            MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateIceImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Ice), avifOptions);
             ClimateJsonWriter.WriteToFile(map, artifacts.ClimateJson, new ClimateJsonExportOptions
             {
                 Mode = climateJsonMode
@@ -378,4 +389,6 @@ public sealed class MapArtifactRenderOptions
     public bool DrawClimateHillshade { get; init; } = true;
     public bool DrawClimateRivers { get; init; } = true;
     public bool DrawClimateRiverValleyAccents { get; init; } = true;
+    public RenderedImageFormat ImageFormat { get; init; } = RenderedImageFormat.Png;
+    public AvifEncodeOptions? AvifOptions { get; init; }
 }

@@ -9,7 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="..\MapRegionizer.Core\MapRegionizer.Core.csproj" />
     <ProjectReference Include="..\MapRegionizer.GeoJson\MapRegionizer.GeoJson.csproj" />
-    <ProjectReference Include="..\MapRegionizer.ImageSharp\MapRegionizer.ImageSharp.csproj" />
+    <ProjectReference Include="..\MapRegionizer.Rendering\MapRegionizer.Rendering.csproj" />
   </ItemGroup>
 
 </Project>

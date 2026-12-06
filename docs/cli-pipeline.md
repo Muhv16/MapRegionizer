@@ -150,6 +150,9 @@ The default and `-Full` modes restore, verify formatting, build, test, generate 
 --tectonic-json-mode Summary|CompactDiagnostic|Diagnostic
 --elevation-json-mode Summary|Diagnostic
 --climate-json-mode Summary|Diagnostic
+--image-format Png|Avif                  # default Png
+--avif-quality <0..100>                  # default 80 (lossy AVIF)
+--avif-lossless <bool>                   # default false
 --debug                          # print per-stage & per-phase memory diagnostics (stderr)
 ```
 

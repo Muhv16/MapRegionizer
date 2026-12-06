@@ -89,7 +89,7 @@ Tectonics is configured through `TectonicPlateGenerationOptions`.
 - `MaxValidationCycles`: maximum plate-domain cleanup passes.
 - `MinPlateSize` / `MinPlateSizeRatio`: lower bound for non-microplate domains before merging.
 
-Rendering options for diagnostic tectonic images live in `MapRegionizer.ImageSharp`:
+Rendering options for diagnostic tectonic images live in `MapRegionizer.Rendering`:
 
 - `CrustRenderOptions`: color palette, plate-boundary visibility, crust majority smoothing, optional coastal-zone tint.
 - `TectonicFeatureRenderOptions`: summary/diagnostic mode, feature filtering, field thresholds, colors, and line/marker styling.

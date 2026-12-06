@@ -4,7 +4,7 @@ using MapRegionizer.Core.Generation;
 using MapRegionizer.Core.Climate;
 using MapRegionizer.Core.Terrain;
 using MapRegionizer.GeoJson;
-using MapRegionizer.ImageSharp;
+using MapRegionizer.Rendering;
 
 namespace MapRegionizer.Runner;
 
@@ -77,6 +77,7 @@ public sealed class MapGenerationRequestOptions
     public TectonicPlateJsonExportMode TectonicJsonMode { get; set; } = TectonicPlateJsonExportMode.Summary;
     public ElevationJsonExportMode ElevationJsonMode { get; set; } = ElevationJsonExportMode.Summary;
     public ClimateJsonExportMode ClimateJsonMode { get; set; } = ClimateJsonExportMode.Summary;
+    public MapArtifactRenderOptions RenderOptions { get; set; } = new();
 
     /// <summary>
     /// Builds the Core request from a materialized mask.  The Runner owns the

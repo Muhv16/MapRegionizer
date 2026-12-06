@@ -2,14 +2,14 @@ using MapRegionizer.Core.Domain;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 
-namespace MapRegionizer.ImageSharp;
+namespace MapRegionizer.Rendering;
 
 internal static class CrustRenderer
 {
-    internal static void RenderCrustToFile(GeneratedMap map, string filePath, CrustRenderOptions? options = null)
+    internal static void RenderCrustToFile(GeneratedMap map, string filePath, CrustRenderOptions? options = null, AvifEncodeOptions? avifOptions = null)
     {
         using var image = RenderCrust(map, options);
-        image.SaveAsPng(filePath);
+        ImageOutputWriter.SaveToFile(image, filePath, avifOptions);
     }
 
     internal static Image<Rgba32> RenderCrust(GeneratedMap map, CrustRenderOptions? options = null)
@@ -35,14 +35,14 @@ internal static class CrustRenderer
                 {
                     var sourceX = Math.Clamp((int)(x / pixelSize), 0, crustFields.Width - 1);
                     var crust = GetDominantCrust(crustFields, sourceX, sourceY, options.CrustSmoothingRadius);
-                    var color = GetCrustColor(crust, options);
+                    var color = GetCrustColor(crust, options).ToRgba32();
                     if (options.CoastalZoneTintStrength > 0)
                     {
                         var coastalZone = GetDominantCoastalZone(crustFields, sourceX, sourceY, options.CrustSmoothingRadius);
-                        color = Color.FromPixel(ApplyCoastalZoneTint(color, coastalZone, options));
+                        color = ApplyCoastalZoneTint(color, coastalZone, options);
                     }
 
-                    row[x] = color.ToPixel<Rgba32>();
+                    row[x] = color;
                 }
             }
         });
@@ -53,7 +53,7 @@ internal static class CrustRenderer
         return image;
     }
 
-    internal static Color GetCrustColor(CrustKind kind, CrustRenderOptions options) => kind switch
+    internal static RgbaColor GetCrustColor(CrustKind kind, CrustRenderOptions options) => kind switch
     {
         CrustKind.Continental => options.ContinentalColor,
         CrustKind.Oceanic => options.OceanicColor,
@@ -116,9 +116,8 @@ internal static class CrustRenderer
         return best;
     }
 
-    internal static Rgba32 ApplyCoastalZoneTint(Color color, CoastalZoneKind zone, CrustRenderOptions options)
+    internal static Rgba32 ApplyCoastalZoneTint(Rgba32 baseColor, CoastalZoneKind zone, CrustRenderOptions options)
     {
-        var baseColor = color.ToPixel<Rgba32>();
         var tint = zone switch
         {
             CoastalZoneKind.Shelf => options.ShelfTintColor,
@@ -126,9 +125,9 @@ internal static class CrustRenderer
             CoastalZoneKind.PassiveMargin => options.PassiveMarginTintColor,
             CoastalZoneKind.ActiveMargin => options.ActiveMarginTintColor,
             CoastalZoneKind.ShallowSea => options.ShallowSeaTintColor,
-            _ => (Color?)null
+            _ => (RgbaColor?)null
         };
 
-        return tint is null ? baseColor : ColorBlending.Blend(baseColor, tint.Value.ToPixel<Rgba32>(), options.CoastalZoneTintStrength);
+        return tint is null ? baseColor : ColorBlending.Blend(baseColor, tint.Value.ToRgba32(), options.CoastalZoneTintStrength);
     }
 }

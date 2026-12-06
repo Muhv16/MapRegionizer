@@ -4,7 +4,8 @@ using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Generation;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
-using MapRegionizer.ImageSharp;
+using MapRegionizer.Rendering;
+using MapRegionizer.Rendering.ImageSharp;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 using Xunit;
@@ -200,7 +201,7 @@ public sealed class AppSpatialConfigurationContractTests
         image[0, 0] = new Rgba32(255, 255, 255, 255);
         image[2, 1] = new Rgba32(255, 255, 255, 255);
 
-        var mask = ImageMaskReader.ReadAt(image, 10, 20);
+        var mask = ImageSharpMaskReader.ReadAt(image, 10, 20);
 
         Assert.Equal(new GridWindow(10, 20, 3, 2), mask.Window);
         Assert.Equal(new HashSet<GridPoint> { new(0, 0), new(2, 1) }, mask.LandPoints);

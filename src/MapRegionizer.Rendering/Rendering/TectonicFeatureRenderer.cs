@@ -3,14 +3,14 @@ using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp.Processing;
 
-namespace MapRegionizer.ImageSharp;
+namespace MapRegionizer.Rendering;
 
 internal static class TectonicFeatureRenderer
 {
-    internal static void RenderTectonicFeaturesToFile(GeneratedMap map, string filePath, TectonicFeatureRenderOptions? options = null)
+    internal static void RenderTectonicFeaturesToFile(GeneratedMap map, string filePath, TectonicFeatureRenderOptions? options = null, AvifEncodeOptions? avifOptions = null)
     {
         using var image = RenderTectonicFeatures(map, options);
-        image.SaveAsPng(filePath);
+        ImageOutputWriter.SaveToFile(image, filePath, avifOptions);
     }
 
     internal static Image<Rgba32> RenderTectonicFeatures(GeneratedMap map, TectonicFeatureRenderOptions? options = null)
@@ -35,7 +35,7 @@ internal static class TectonicFeatureRenderer
                 for (var x = 0; x < row.Length; x++)
                 {
                     var sourceX = Math.Clamp((int)(x / pixelSize), 0, featureMap.Width - 1);
-                    row[x] = GetFeatureFieldColor(featureMap, sourceX, sourceY, options).ToPixel<Rgba32>();
+                    row[x] = GetFeatureFieldColor(featureMap, sourceX, sourceY, options);
                 }
             }
         });
@@ -54,10 +54,10 @@ internal static class TectonicFeatureRenderer
         return image;
     }
 
-    internal static Color GetFeatureFieldColor(TectonicFeatureMap features, int x, int y, TectonicFeatureRenderOptions options)
+    internal static Rgba32 GetFeatureFieldColor(TectonicFeatureMap features, int x, int y, TectonicFeatureRenderOptions options)
     {
         if (!options.DrawFeatureFields)
-            return options.BackgroundColor;
+            return options.BackgroundColor.ToRgba32();
 
         var uplift = Math.Clamp(features.GetUplift(x, y), 0, 1);
         var subsidence = Math.Clamp(features.GetSubsidence(x, y), 0, 1);
@@ -65,15 +65,15 @@ internal static class TectonicFeatureRenderer
         var seismicity = Math.Clamp(features.GetSeismicity(x, y), 0, 1);
         var heatFlow = Math.Clamp(features.GetHeatFlow(x, y), 0, 1);
 
-        var color = options.BackgroundColor.ToPixel<Rgba32>();
+        var color = options.BackgroundColor.ToRgba32();
         if (options.Mode == TectonicFeatureRenderMode.Diagnostic)
         {
-            color = ColorBlending.Blend(color, options.SubsidenceColor.ToPixel<Rgba32>(), subsidence * options.FieldIntensity);
-            color = ColorBlending.Blend(color, options.HeatFlowColor.ToPixel<Rgba32>(), heatFlow * options.FieldIntensity);
-            color = ColorBlending.Blend(color, options.UpliftColor.ToPixel<Rgba32>(), uplift * options.FieldIntensity);
-            color = ColorBlending.Blend(color, options.VolcanismColor.ToPixel<Rgba32>(), volcanism * options.FieldIntensity);
-            color = ColorBlending.Blend(color, options.SeismicityColor.ToPixel<Rgba32>(), seismicity * options.FieldIntensity * 0.8);
-            return Color.FromPixel(color);
+            color = ColorBlending.Blend(color, options.SubsidenceColor.ToRgba32(), subsidence * options.FieldIntensity);
+            color = ColorBlending.Blend(color, options.HeatFlowColor.ToRgba32(), heatFlow * options.FieldIntensity);
+            color = ColorBlending.Blend(color, options.UpliftColor.ToRgba32(), uplift * options.FieldIntensity);
+            color = ColorBlending.Blend(color, options.VolcanismColor.ToRgba32(), volcanism * options.FieldIntensity);
+            color = ColorBlending.Blend(color, options.SeismicityColor.ToRgba32(), seismicity * options.FieldIntensity * 0.8);
+            return color;
         }
 
         var normalizedSubsidence = NormalizeFeatureField(subsidence, options.SubsidenceFieldThreshold, options.FieldSaturation, options.FieldGamma);
@@ -90,14 +90,14 @@ internal static class TectonicFeatureRenderer
             Math.Max(Math.Max(normalizedUplift, normalizedVolcanism), normalizedSeismicity));
 
         if (strongest < options.MinimumVisibleFieldStrength)
-            return Color.FromPixel(color);
+            return color;
 
-        color = ColorBlending.Blend(color, options.SubsidenceColor.ToPixel<Rgba32>(), normalizedSubsidence * options.FieldIntensity);
-        color = ColorBlending.Blend(color, options.HeatFlowColor.ToPixel<Rgba32>(), normalizedHeatFlow * options.FieldIntensity);
-        color = ColorBlending.Blend(color, options.UpliftColor.ToPixel<Rgba32>(), normalizedUplift * options.FieldIntensity);
-        color = ColorBlending.Blend(color, options.VolcanismColor.ToPixel<Rgba32>(), normalizedVolcanism * options.FieldIntensity);
-        color = ColorBlending.Blend(color, options.SeismicityColor.ToPixel<Rgba32>(), normalizedSeismicity * options.SeismicityFieldIntensity);
-        return Color.FromPixel(color);
+        color = ColorBlending.Blend(color, options.SubsidenceColor.ToRgba32(), normalizedSubsidence * options.FieldIntensity);
+        color = ColorBlending.Blend(color, options.HeatFlowColor.ToRgba32(), normalizedHeatFlow * options.FieldIntensity);
+        color = ColorBlending.Blend(color, options.UpliftColor.ToRgba32(), normalizedUplift * options.FieldIntensity);
+        color = ColorBlending.Blend(color, options.VolcanismColor.ToRgba32(), normalizedVolcanism * options.FieldIntensity);
+        color = ColorBlending.Blend(color, options.SeismicityColor.ToRgba32(), normalizedSeismicity * options.SeismicityFieldIntensity);
+        return color;
     }
 
     internal static double NormalizeFeatureField(double value, double threshold, double saturation, double gamma)
@@ -193,7 +193,7 @@ internal static class TectonicFeatureRenderer
                ConnectedStepRatio(feature.Points, mapWidth, options.MaxConnectedFeatureStep) >= options.MinConnectedStepRatio;
     }
 
-    internal static void DrawSparseFeatureMarkers(Image<Rgba32> image, TectonicFeature feature, double pixelSize, int radius, Color color, TectonicFeatureRenderOptions options)
+    internal static void DrawSparseFeatureMarkers(Image<Rgba32> image, TectonicFeature feature, double pixelSize, int radius, RgbaColor color, TectonicFeatureRenderOptions options)
     {
         var maxMarkers = feature.SourceSegmentId.HasValue
             ? options.MaxBoundaryDerivedSummaryMarkers
@@ -269,7 +269,7 @@ internal static class TectonicFeatureRenderer
         DrawPointMarker(image, island.Center, pixelSize, radius, color, options.Scale);
     }
 
-    internal static void DrawPointMarker(Image<Rgba32> image, GridPoint point, double pixelSize, int radius, Color color, float scale)
+    internal static void DrawPointMarker(Image<Rgba32> image, GridPoint point, double pixelSize, int radius, RgbaColor color, float scale)
     {
         var center = RenderingGeometry.ToPixelCenter(point, pixelSize, scale);
         var size = radius * 2 + 1;
@@ -278,7 +278,7 @@ internal static class TectonicFeatureRenderer
             canvas => RenderingGeometry.FillRectangle(canvas, color, new RectangleF(center.X - radius, center.Y - radius, size, size)));
     }
 
-    internal static Color GetFeatureColor(TectonicFeatureKind kind, TectonicFeatureRenderOptions options) => kind switch
+    internal static RgbaColor GetFeatureColor(TectonicFeatureKind kind, TectonicFeatureRenderOptions options) => kind switch
     {
         TectonicFeatureKind.Ridge => options.RidgeColor,
         TectonicFeatureKind.Trench => options.TrenchColor,

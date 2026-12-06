@@ -367,4 +367,4 @@ MigrationBackup/
 FodyWeavers.xsd
 
 # Six Labors local license key
-/src/MapRegionizer.ImageSharp/sixlabors.lic
+sixlabors.lic

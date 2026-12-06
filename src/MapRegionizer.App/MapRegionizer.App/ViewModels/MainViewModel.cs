@@ -19,7 +19,7 @@ using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Regions;
 using MapRegionizer.Core.Spatial;
 using MapRegionizer.GeoJson;
-using MapRegionizer.ImageSharp;
+using MapRegionizer.Rendering;
 using MapRegionizer.Runner;
 using ReactiveUI;
 using System;

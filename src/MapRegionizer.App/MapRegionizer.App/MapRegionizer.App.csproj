@@ -20,7 +20,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\MapRegionizer.Core\MapRegionizer.Core.csproj" />
     <ProjectReference Include="..\..\MapRegionizer.GeoJson\MapRegionizer.GeoJson.csproj" />
-    <ProjectReference Include="..\..\MapRegionizer.ImageSharp\MapRegionizer.ImageSharp.csproj" />
+    <ProjectReference Include="..\..\MapRegionizer.Rendering\MapRegionizer.Rendering.csproj" />
+    <ProjectReference Include="..\..\MapRegionizer.Rendering.ImageSharp\MapRegionizer.Rendering.ImageSharp.csproj" />
     <ProjectReference Include="..\..\MapRegionizer.Runner\MapRegionizer.Runner.csproj" />
   </ItemGroup>
 </Project>

@@ -13,7 +13,8 @@ Prefer validating generation changes through `MapRegionizer.Cli`.
 
 * `src/MapRegionizer.Core` — domain models and generation algorithms.
 * `src/MapRegionizer.GeoJson` — GeoJSON serialization and export.
-* `src/MapRegionizer.ImageSharp` — image loading and rendering adapters.
+* `src/MapRegionizer.Rendering` — image loading and rendering adapters with a backend-independent public API.
+* `src/MapRegionizer.Rendering.ImageSharp` — optional SixLabors.ImageSharp v4 interop add-on.
 * `src/MapRegionizer.Runner` — orchestration and artifact generation.
 * `src/MapRegionizer.Cli` — command-line interface.
 * `src/MapRegionizer.App*` — Avalonia UI and platform hosts.
@@ -32,9 +33,10 @@ Allowed dependency direction:
 
 ```text
 Core
-├── GeoJson ──────┐
-├── ImageSharp ───┼── Runner ─── CLI
-└─────────────────┘       └────── App
+├── GeoJson ────────────────────┐
+├── Rendering ──────────────────┼── Runner ─── CLI
+│   └── Rendering.ImageSharp ───┴───────────── App
+└───────────────────────────────┘
 ```
 
 Higher-level projects may depend on lower-level projects. Do not introduce a

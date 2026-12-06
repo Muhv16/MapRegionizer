@@ -2,14 +2,14 @@ using MapRegionizer.Core.Domain;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 
-namespace MapRegionizer.ImageSharp;
+namespace MapRegionizer.Rendering;
 
 internal static class ElevationMapRenderer
 {
-    internal static void RenderElevationToFile(GeneratedMap map, string filePath, ElevationRenderOptions? options = null)
+    internal static void RenderElevationToFile(GeneratedMap map, string filePath, ElevationRenderOptions? options = null, AvifEncodeOptions? avifOptions = null)
     {
         using var image = RenderElevation(map, options);
-        image.SaveAsPng(filePath);
+        ImageOutputWriter.SaveToFile(image, filePath, avifOptions);
     }
 
     internal static Image<Rgba32> RenderElevation(GeneratedMap map, ElevationRenderOptions? options = null)
@@ -52,12 +52,15 @@ internal static class ElevationMapRenderer
         string outputDirectory,
         string prefix = "elevation",
         ElevationRenderOptions? options = null,
-        RiverRenderOptions? riverOptions = null)
+        RiverRenderOptions? riverOptions = null,
+        RenderedImageFormat format = RenderedImageFormat.Png,
+        AvifEncodeOptions? avifOptions = null)
     {
         ArgumentNullException.ThrowIfNull(map);
         Directory.CreateDirectory(outputDirectory);
         options ??= new ElevationRenderOptions();
         riverOptions ??= new RiverRenderOptions { Scale = options.Scale };
+        var extension = ImageOutputWriter.GetFileExtension(format);
 
         var modes = new[]
         {
@@ -72,17 +75,17 @@ internal static class ElevationMapRenderer
         };
 
         foreach (var (mode, suffix) in modes)
-            RenderElevationToFile(map, System.IO.Path.Combine(outputDirectory, $"{prefix}-{suffix}.png"), new ElevationRenderOptions
+            RenderElevationToFile(map, System.IO.Path.Combine(outputDirectory, $"{prefix}-{suffix}{extension}"), new ElevationRenderOptions
             {
                 Scale = options.Scale,
                 Mode = mode,
                 DrawHillshade = options.DrawHillshade,
                 DrawPlateBoundaries = options.DrawPlateBoundaries,
                 PlateBoundaryWidth = options.PlateBoundaryWidth
-            });
+            }, avifOptions);
 
         if (map.Hydrology is not null)
-            RiverOverlayRenderer.RenderElevationRiversToFile(map, System.IO.Path.Combine(outputDirectory, $"{prefix}-rivers.png"), riverOptions);
+            RiverOverlayRenderer.RenderElevationRiversToFile(map, System.IO.Path.Combine(outputDirectory, $"{prefix}-rivers{extension}"), riverOptions, avifOptions);
     }
 
     internal static Rgba32 GetElevationColor(
@@ -141,7 +144,7 @@ internal static class ElevationMapRenderer
                     LakeOriginKind.VolcanicKarst => options.VolcanicLakeDepthColor,
                     _ => options.LakeDepthColor
                 };
-                color = ColorBlending.Blend(color, deepLakeColor.ToPixel<Rgba32>(), lakeShade * options.LakeDepthTintStrength);
+                color = ColorBlending.Blend(color, deepLakeColor.ToRgba32(), lakeShade * options.LakeDepthTintStrength);
             }
         }
         else
@@ -206,26 +209,26 @@ internal static class ElevationMapRenderer
     {
         var color = terrainClass switch
         {
-            TerrainClassKind.Ocean => options.DeepWaterColor.ToPixel<Rgba32>(),
-            TerrainClassKind.ShelfSea => options.ShallowWaterColor.ToPixel<Rgba32>(),
-            TerrainClassKind.DeepChannel => options.DeepChannelColor.ToPixel<Rgba32>(),
-            TerrainClassKind.ShallowBank => options.ShallowBankColor.ToPixel<Rgba32>(),
-            TerrainClassKind.AbyssalBasin => options.AbyssalBasinColor.ToPixel<Rgba32>(),
-            TerrainClassKind.SubmarineRidge => options.SubmarineRidgeColor.ToPixel<Rgba32>(),
-            TerrainClassKind.Trench => options.TrenchColor.ToPixel<Rgba32>(),
-            TerrainClassKind.StraitDepth => options.StraitDepthColor.ToPixel<Rgba32>(),
-            TerrainClassKind.InlandSeaDepth => options.InlandSeaDepthColor.ToPixel<Rgba32>(),
-            TerrainClassKind.Beach => options.BeachColor.ToPixel<Rgba32>(),
-            TerrainClassKind.CoastalPlain => options.CoastalPlainColor.ToPixel<Rgba32>(),
-            TerrainClassKind.AlluvialPlain => options.AlluvialPlainColor.ToPixel<Rgba32>(),
-            TerrainClassKind.InteriorLowland => options.InteriorLowlandColor.ToPixel<Rgba32>(),
-            TerrainClassKind.SedimentaryBasin => options.SedimentaryBasinColor.ToPixel<Rgba32>(),
-            TerrainClassKind.DryBasin => options.DryBasinColor.ToPixel<Rgba32>(),
-            TerrainClassKind.DeltaCandidate => options.DeltaCandidateColor.ToPixel<Rgba32>(),
-            TerrainClassKind.DesertPlateauCandidate => options.DesertPlateauCandidateColor.ToPixel<Rgba32>(),
-            TerrainClassKind.Highland => options.HighlandColor.ToPixel<Rgba32>(),
-            TerrainClassKind.Mountain => options.MountainColor.ToPixel<Rgba32>(),
-            _ => options.LowlandColor.ToPixel<Rgba32>()
+            TerrainClassKind.Ocean => options.DeepWaterColor.ToRgba32(),
+            TerrainClassKind.ShelfSea => options.ShallowWaterColor.ToRgba32(),
+            TerrainClassKind.DeepChannel => options.DeepChannelColor.ToRgba32(),
+            TerrainClassKind.ShallowBank => options.ShallowBankColor.ToRgba32(),
+            TerrainClassKind.AbyssalBasin => options.AbyssalBasinColor.ToRgba32(),
+            TerrainClassKind.SubmarineRidge => options.SubmarineRidgeColor.ToRgba32(),
+            TerrainClassKind.Trench => options.TrenchColor.ToRgba32(),
+            TerrainClassKind.StraitDepth => options.StraitDepthColor.ToRgba32(),
+            TerrainClassKind.InlandSeaDepth => options.InlandSeaDepthColor.ToRgba32(),
+            TerrainClassKind.Beach => options.BeachColor.ToRgba32(),
+            TerrainClassKind.CoastalPlain => options.CoastalPlainColor.ToRgba32(),
+            TerrainClassKind.AlluvialPlain => options.AlluvialPlainColor.ToRgba32(),
+            TerrainClassKind.InteriorLowland => options.InteriorLowlandColor.ToRgba32(),
+            TerrainClassKind.SedimentaryBasin => options.SedimentaryBasinColor.ToRgba32(),
+            TerrainClassKind.DryBasin => options.DryBasinColor.ToRgba32(),
+            TerrainClassKind.DeltaCandidate => options.DeltaCandidateColor.ToRgba32(),
+            TerrainClassKind.DesertPlateauCandidate => options.DesertPlateauCandidateColor.ToRgba32(),
+            TerrainClassKind.Highland => options.HighlandColor.ToRgba32(),
+            TerrainClassKind.Mountain => options.MountainColor.ToRgba32(),
+            _ => options.LowlandColor.ToRgba32()
         };
 
         return ColorBlending.ApplyShade(color, shade, terrainClass is TerrainClassKind.Ocean or TerrainClassKind.ShelfSea ? options.OceanHillshadeStrength : options.HillshadeStrength);
@@ -236,9 +239,9 @@ internal static class ElevationMapRenderer
         var ridge = elevation.GetRidgeContinuity(x, y);
         var foothill = elevation.GetFoothillInfluence(x, y);
         var pass = elevation.GetMountainPassPotential(x, y);
-        var color = ColorBlending.Blend(RenderingColor.FromRgb(43, 74, 70).ToPixel<Rgba32>(), RenderingColor.FromRgb(116, 104, 91).ToPixel<Rgba32>(), foothill);
-        color = ColorBlending.Blend(color, RenderingColor.FromRgb(226, 219, 197).ToPixel<Rgba32>(), ridge);
-        return ColorBlending.Blend(color, RenderingColor.FromRgb(92, 168, 196).ToPixel<Rgba32>(), pass * 0.85);
+        var color = ColorBlending.Blend(RenderingColor.FromRgb(43, 74, 70).ToRgba32(), RenderingColor.FromRgb(116, 104, 91).ToRgba32(), foothill);
+        color = ColorBlending.Blend(color, RenderingColor.FromRgb(226, 219, 197).ToRgba32(), ridge);
+        return ColorBlending.Blend(color, RenderingColor.FromRgb(92, 168, 196).ToRgba32(), pass * 0.85);
     }
 
     internal static double ComputeHillshade(ElevationMap elevation, int x, int y, ElevationRenderOptions options)

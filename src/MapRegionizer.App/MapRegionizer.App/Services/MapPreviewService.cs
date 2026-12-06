@@ -5,7 +5,8 @@ using Avalonia.Media.Imaging;
 using MapRegionizer.App.ViewModels;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Generation;
-using MapRegionizer.ImageSharp;
+using MapRegionizer.Rendering;
+using MapRegionizer.Rendering.ImageSharp;
 using MapRegionizer.Runner;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
@@ -56,26 +57,26 @@ public sealed class MapPreviewService
         return layer.Kind switch
         {
             PreviewLayerKind.TectonicPlates => map.TectonicPlates is not null
-                ? MapImageRenderer.RenderTectonicPlates(map)
+                ? MapImageSharpRenderer.RenderTectonicPlates(map)
                 : RenderPlateDomains(session.PlateDomains ?? throw new InvalidOperationException("Plate domains are not available.")),
             PreviewLayerKind.Crust => map.TectonicPlates is not null
-                ? MapImageRenderer.RenderCrust(map)
+                ? MapImageSharpRenderer.RenderCrust(map)
                 : RenderCrustFields(session.CrustFields ?? throw new InvalidOperationException("Crust fields are not available.")),
             PreviewLayerKind.TectonicFeatures => map.TectonicPlates is not null
-                ? MapImageRenderer.RenderTectonicFeatures(map)
+                ? MapImageSharpRenderer.RenderTectonicFeatures(map)
                 : RenderFeatureFields(session.TectonicFeatures ?? throw new InvalidOperationException("Tectonic features are not available.")),
             PreviewLayerKind.Elevation or PreviewLayerKind.ElevationBase or PreviewLayerKind.ElevationTectonic or
                 PreviewLayerKind.ElevationRoughness or PreviewLayerKind.ElevationErosion or PreviewLayerKind.ElevationZones or
                 PreviewLayerKind.ElevationMountain or PreviewLayerKind.ElevationBasin =>
-                MapImageRenderer.RenderElevation(map, new ElevationRenderOptions { Mode = layer.ElevationMode!.Value }),
-            PreviewLayerKind.ElevationRivers => MapImageRenderer.RenderElevationRivers(map),
+                MapImageSharpRenderer.RenderElevation(map, new ElevationRenderOptions { Mode = layer.ElevationMode!.Value }),
+            PreviewLayerKind.ElevationRivers => MapImageSharpRenderer.RenderElevationRivers(map),
             PreviewLayerKind.ClimateBiomesDebug =>
-                MapImageRenderer.RenderClimate(map, new ClimateRenderOptions { Mode = ClimateRenderMode.DebugBiomes, DrawRivers = false, DrawHillshade = false }),
+                MapImageSharpRenderer.RenderClimate(map, new ClimateRenderOptions { Mode = ClimateRenderMode.DebugBiomes, DrawRivers = false, DrawHillshade = false }),
             PreviewLayerKind.ClimateBiomesPresentation or PreviewLayerKind.ClimateTemperature or PreviewLayerKind.ClimateMoisture or
                 PreviewLayerKind.ClimatePrecipitation or PreviewLayerKind.ClimateSeasonality or PreviewLayerKind.ClimateHabitability or
                 PreviewLayerKind.ClimateAgriculture or PreviewLayerKind.ClimateIce =>
-                MapImageRenderer.RenderClimate(map, new ClimateRenderOptions { Mode = layer.ClimateMode!.Value }),
-            _ => MapImageRenderer.Render(map)
+                MapImageSharpRenderer.RenderClimate(map, new ClimateRenderOptions { Mode = layer.ClimateMode!.Value }),
+            _ => MapImageSharpRenderer.Render(map)
         };
     }
 
@@ -166,14 +167,14 @@ public sealed class MapPreviewService
         switch (layer.Kind)
         {
             case PreviewLayerKind.TectonicPlates:
-                image = MapImageRenderer.RenderTectonicPlates(map, new TectonicPlateRenderOptions
+                image = MapImageSharpRenderer.RenderTectonicPlates(map, new TectonicPlateRenderOptions
                 {
                     Scale = renderOptions.Scale,
                     PlateBoundaryWidth = renderOptions.TectonicBoundaryWidth
                 });
                 break;
             case PreviewLayerKind.Crust:
-                image = MapImageRenderer.RenderCrust(map, new CrustRenderOptions
+                image = MapImageSharpRenderer.RenderCrust(map, new CrustRenderOptions
                 {
                     Scale = renderOptions.Scale,
                     DrawPlateBoundaries = renderOptions.DrawCrustPlateBoundaries,
@@ -184,7 +185,7 @@ public sealed class MapPreviewService
                 {
                     var plateMap = map.TectonicPlates;
                     image = plateMap is not null
-                        ? MapImageRenderer.RenderTectonicFeatures(map, new TectonicFeatureRenderOptions
+                        ? MapImageSharpRenderer.RenderTectonicFeatures(map, new TectonicFeatureRenderOptions
                         {
                             Scale = renderOptions.Scale,
                             DrawPlateBoundaries = renderOptions.DrawFeaturePlateBoundaries,
@@ -196,7 +197,7 @@ public sealed class MapPreviewService
             case PreviewLayerKind.Elevation or PreviewLayerKind.ElevationBase or PreviewLayerKind.ElevationTectonic or
                 PreviewLayerKind.ElevationRoughness or PreviewLayerKind.ElevationErosion or PreviewLayerKind.ElevationZones or
                 PreviewLayerKind.ElevationMountain or PreviewLayerKind.ElevationBasin:
-                image = MapImageRenderer.RenderElevation(map, new ElevationRenderOptions
+                image = MapImageSharpRenderer.RenderElevation(map, new ElevationRenderOptions
                 {
                     Scale = renderOptions.Scale,
                     Mode = layer.ElevationMode!.Value,
@@ -206,13 +207,13 @@ public sealed class MapPreviewService
                 });
                 break;
             case PreviewLayerKind.ElevationRivers:
-                image = MapImageRenderer.RenderElevationRivers(map, new RiverRenderOptions
+                image = MapImageSharpRenderer.RenderElevationRivers(map, new RiverRenderOptions
                 {
                     Scale = renderOptions.Scale
                 });
                 break;
             case PreviewLayerKind.ClimateBiomesDebug:
-                image = MapImageRenderer.RenderClimate(map, new ClimateRenderOptions
+                image = MapImageSharpRenderer.RenderClimate(map, new ClimateRenderOptions
                 {
                     Scale = renderOptions.Scale,
                     Mode = ClimateRenderMode.DebugBiomes,
@@ -223,7 +224,7 @@ public sealed class MapPreviewService
             case PreviewLayerKind.ClimateBiomesPresentation or PreviewLayerKind.ClimateTemperature or PreviewLayerKind.ClimateMoisture or
                 PreviewLayerKind.ClimatePrecipitation or PreviewLayerKind.ClimateSeasonality or PreviewLayerKind.ClimateHabitability or
                 PreviewLayerKind.ClimateAgriculture or PreviewLayerKind.ClimateIce:
-                image = MapImageRenderer.RenderClimate(map, new ClimateRenderOptions
+                image = MapImageSharpRenderer.RenderClimate(map, new ClimateRenderOptions
                 {
                     Scale = renderOptions.Scale,
                     Mode = layer.ClimateMode!.Value,
@@ -238,7 +239,7 @@ public sealed class MapPreviewService
                 });
                 break;
             default:
-                image = MapImageRenderer.Render(map, new MapRenderOptions
+                image = MapImageSharpRenderer.Render(map, new MapRenderOptions
                 {
                     Scale = renderOptions.Scale,
                     BorderWidth = renderOptions.RegionBorderWidth

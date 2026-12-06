@@ -6,14 +6,14 @@ using SixLabors.ImageSharp.Processing;
 using SixLabors.ImageSharp.Drawing;
 using SixLabors.ImageSharp.Drawing.Processing;
 
-namespace MapRegionizer.ImageSharp;
+namespace MapRegionizer.Rendering;
 
 internal static class TectonicPlateRenderer
 {
-    internal static void RenderTectonicPlatesToFile(GeneratedMap map, string filePath, TectonicPlateRenderOptions? options = null)
+    internal static void RenderTectonicPlatesToFile(GeneratedMap map, string filePath, TectonicPlateRenderOptions? options = null, AvifEncodeOptions? avifOptions = null)
     {
         using var image = RenderTectonicPlates(map, options);
-        image.SaveAsPng(filePath);
+        ImageOutputWriter.SaveToFile(image, filePath, avifOptions);
     }
 
     internal static Image<Rgba32> RenderTectonicPlates(GeneratedMap map, TectonicPlateRenderOptions? options = null)
@@ -112,7 +112,7 @@ internal static class TectonicPlateRenderer
         });
     }
 
-    internal static void DrawDigit(DrawingCanvas canvas, char digit, int x, int y, int scale, Color color)
+    internal static void DrawDigit(DrawingCanvas canvas, char digit, int x, int y, int scale, RgbaColor color)
     {
         var pattern = digit switch
         {

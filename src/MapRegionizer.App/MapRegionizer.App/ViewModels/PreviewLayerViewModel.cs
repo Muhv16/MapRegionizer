@@ -1,6 +1,6 @@
 using System;
 using MapRegionizer.Core.Generation;
-using MapRegionizer.ImageSharp;
+using MapRegionizer.Rendering;
 using ReactiveUI;
 
 namespace MapRegionizer.App.ViewModels;

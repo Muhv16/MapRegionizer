@@ -1,6 +1,6 @@
 using MapRegionizer.Core.Domain;
 
-namespace MapRegionizer.ImageSharp;
+namespace MapRegionizer.Rendering;
 
 /// <summary>
 /// File-backed world mask source for automatic world-context requests. The image is loaded

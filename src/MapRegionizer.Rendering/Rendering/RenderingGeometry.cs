@@ -7,7 +7,7 @@ using SixLabors.ImageSharp.Processing;
 using System.Numerics;
 using NtsPolygon = NetTopologySuite.Geometries.Polygon;
 
-namespace MapRegionizer.ImageSharp;
+namespace MapRegionizer.Rendering;
 
 internal static class RenderingGeometry
 {
@@ -23,20 +23,20 @@ internal static class RenderingGeometry
             (float)((point.Y + 0.5) * pixelSize * scale));
     }
 
-    internal static void FillPolygon(Image<Rgba32> image, NtsPolygon polygon, Color color, float scale)
+    internal static void FillPolygon(Image<Rgba32> image, NtsPolygon polygon, RgbaColor color, float scale)
     {
         var path = BuildPath(polygon, scale);
         Paint(
             image,
-            canvas => canvas.Fill(Brushes.Solid(color), path),
+            canvas => canvas.Fill(Brushes.Solid(color.ToImageSharpColor()), path),
             antialias: false,
             fillRule: IntersectionRule.EvenOdd);
     }
 
-    internal static void DrawPolygonBoundary(Image<Rgba32> image, NtsPolygon polygon, Color color, float width, float scale)
+    internal static void DrawPolygonBoundary(Image<Rgba32> image, NtsPolygon polygon, RgbaColor color, float width, float scale)
     {
         var path = BuildPath(polygon, scale);
-        Paint(image, canvas => canvas.Draw(Pens.Solid(color, width), path), antialias: false);
+        Paint(image, canvas => canvas.Draw(Pens.Solid(color.ToImageSharpColor(), width), path), antialias: false);
     }
 
     internal static IPath BuildPath(NtsPolygon polygon, float scale)
@@ -58,7 +58,7 @@ internal static class RenderingGeometry
     {
         var start = new PointF((float)(x1 * options.Scale), (float)(y1 * options.Scale));
         var end = new PointF((float)(x2 * options.Scale), (float)(y2 * options.Scale));
-        Paint(image, canvas => canvas.DrawLine(Pens.Solid(options.PlateBoundaryColor, options.PlateBoundaryWidth), start, end));
+        Paint(image, canvas => canvas.DrawLine(Pens.Solid(options.PlateBoundaryColor.ToImageSharpColor(), options.PlateBoundaryWidth), start, end));
     }
 
     internal static void Paint(
@@ -78,15 +78,21 @@ internal static class RenderingGeometry
         image.Mutate(context => context.Paint(options, draw));
     }
 
+    internal static void DrawLine(DrawingCanvas canvas, RgbaColor color, float width, params PointF[] points)
+    {
+        if (points.Length >= 2)
+            canvas.DrawLine(Pens.Solid(color.ToImageSharpColor(), width), points);
+    }
+
     internal static void DrawLine(DrawingCanvas canvas, Color color, float width, params PointF[] points)
     {
         if (points.Length >= 2)
             canvas.DrawLine(Pens.Solid(color, width), points);
     }
 
-    internal static void FillRectangle(DrawingCanvas canvas, Color color, RectangleF rectangle)
+    internal static void FillRectangle(DrawingCanvas canvas, RgbaColor color, RectangleF rectangle)
     {
-        canvas.Fill(Brushes.Solid(color), new RectanglePolygon(rectangle));
+        canvas.Fill(Brushes.Solid(color.ToImageSharpColor()), new RectanglePolygon(rectangle));
     }
 
     internal static IEnumerable<GridPoint> EnumeratePoints(int width, int height)

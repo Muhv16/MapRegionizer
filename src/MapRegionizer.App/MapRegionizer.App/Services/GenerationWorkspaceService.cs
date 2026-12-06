@@ -4,7 +4,7 @@ using System.IO;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Generation;
 using MapRegionizer.Core.Options;
-using MapRegionizer.ImageSharp;
+using MapRegionizer.Rendering;
 
 namespace MapRegionizer.App.Services;
 

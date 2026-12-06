@@ -3,14 +3,14 @@ using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp.Processing;
 
-namespace MapRegionizer.ImageSharp;
+namespace MapRegionizer.Rendering;
 
 internal static class RiverOverlayRenderer
 {
-    internal static void RenderElevationRiversToFile(GeneratedMap map, string filePath, RiverRenderOptions? options = null)
+    internal static void RenderElevationRiversToFile(GeneratedMap map, string filePath, RiverRenderOptions? options = null, AvifEncodeOptions? avifOptions = null)
     {
         using var image = RenderElevationRivers(map, options);
-        image.SaveAsPng(filePath);
+        ImageOutputWriter.SaveToFile(image, filePath, avifOptions);
     }
 
     internal static Image<Rgba32> RenderElevationRivers(GeneratedMap map, RiverRenderOptions? options = null)
@@ -71,7 +71,7 @@ internal static class RiverOverlayRenderer
         TectonicFeatureRenderer.DrawPointMarker(image, river.Mouth, pixelSize, radius, color, options.Scale);
     }
 
-    internal static Color GetRiverColor(RiverSegment river, RiverRenderOptions options) => river.Kind switch
+    internal static RgbaColor GetRiverColor(RiverSegment river, RiverRenderOptions options) => river.Kind switch
     {
         RiverKind.Mountain => options.MountainRiverColor,
         RiverKind.Rift => options.RiftRiverColor,
@@ -80,14 +80,13 @@ internal static class RiverOverlayRenderer
         _ => options.PlainRiverColor
     };
 
-    internal static Color ApplyRiverOpacity(Color color, RiverRenderOptions options)
+    internal static RgbaColor ApplyRiverOpacity(RgbaColor color, RiverRenderOptions options)
     {
         if (options.Opacity >= 0.999)
             return color;
 
-        var rgba = color.ToPixel<Rgba32>();
-        var alpha = (byte)Math.Clamp((int)Math.Round(rgba.A * Math.Clamp(options.Opacity, 0.0, 1.0)), 0, 255);
-        return Color.FromPixel(new Rgba32(rgba.R, rgba.G, rgba.B, alpha));
+        var alpha = (byte)Math.Clamp((int)Math.Round(color.A * Math.Clamp(options.Opacity, 0.0, 1.0)), 0, 255);
+        return new RgbaColor(color.R, color.G, color.B, alpha);
     }
 
     internal static void DrawRiverValleyAccents(Image<Rgba32> image, HydrologyMap hydrology, double pixelSize, ClimateRenderOptions options)
@@ -109,7 +108,7 @@ internal static class RiverOverlayRenderer
             var normalized = Math.Clamp((river.Discharge - widthScale.Low) / Math.Max(0.0001, widthScale.High - widthScale.Low), 0, 1);
             normalized = Math.Pow(normalized, options.RiverValleyAccentGamma);
             var width = (float)((options.RiverValleyAccentMinWidth + (options.RiverValleyAccentMaxWidth - options.RiverValleyAccentMinWidth) * normalized) * RiverRendering.GetRiverStrokeScale(options.Scale));
-            var color = Color.FromPixel(ColorBlending.Blend(options.RiverValleyAccentColor.ToPixel<Rgba32>(), options.RiverValleyMajorAccentColor.ToPixel<Rgba32>(), normalized));
+            var color = Color.FromPixel(ColorBlending.Blend(options.RiverValleyAccentColor.ToRgba32(), options.RiverValleyMajorAccentColor.ToRgba32(), normalized));
             RenderingGeometry.Paint(image, canvas =>
             {
                 foreach (var run in RiverRendering.BuildRiverRenderRuns(river.Polyline, hydrology.Width, pixelSize, options.Scale))

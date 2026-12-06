@@ -5,7 +5,7 @@ using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Regions;
 using MapRegionizer.GeoJson;
-using MapRegionizer.ImageSharp;
+using MapRegionizer.Rendering;
 
 namespace MapRegionizer.Runner;
 
@@ -135,6 +135,7 @@ public sealed class MapGenerationRunner
             requestOptions.TectonicJsonMode,
             requestOptions.ElevationJsonMode,
             requestOptions.ClimateJsonMode,
+            renderOptions: requestOptions.RenderOptions,
             outputOptions: requestOptions.OutputOptions);
         if (string.IsNullOrWhiteSpace(requestOptions.RegionDraftOutputPath))
             return result;
@@ -224,5 +225,6 @@ public sealed class MapGenerationRunner
             throw new FileNotFoundException("Region draft file was not found.", options.RegionDraftPath);
         options.GenerationOptions.Validate();
         options.OutputOptions.Validate();
+        options.RenderOptions.AvifOptions?.Validate();
     }
 }

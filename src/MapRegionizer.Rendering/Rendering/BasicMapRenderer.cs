@@ -2,14 +2,14 @@ using MapRegionizer.Core.Domain;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 
-namespace MapRegionizer.ImageSharp;
+namespace MapRegionizer.Rendering;
 
 internal static class BasicMapRenderer
 {
-    internal static void RenderToFile(GeneratedMap map, string filePath, MapRenderOptions? options = null)
+    internal static void RenderToFile(GeneratedMap map, string filePath, MapRenderOptions? options = null, AvifEncodeOptions? avifOptions = null)
     {
         using var image = Render(map, options);
-        image.SaveAsPng(filePath);
+        ImageOutputWriter.SaveToFile(image, filePath, avifOptions);
     }
 
     internal static Image<Rgba32> Render(GeneratedMap map, MapRenderOptions? options = null)

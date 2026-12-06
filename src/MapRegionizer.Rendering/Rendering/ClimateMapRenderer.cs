@@ -2,14 +2,14 @@ using MapRegionizer.Core.Domain;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 
-namespace MapRegionizer.ImageSharp;
+namespace MapRegionizer.Rendering;
 
 internal static class ClimateMapRenderer
 {
-    internal static void RenderClimateToFile(GeneratedMap map, string filePath, ClimateRenderOptions? options = null)
+    internal static void RenderClimateToFile(GeneratedMap map, string filePath, ClimateRenderOptions? options = null, AvifEncodeOptions? avifOptions = null)
     {
         using var image = RenderClimate(map, options);
-        image.SaveAsPng(filePath);
+        ImageOutputWriter.SaveToFile(image, filePath, avifOptions);
     }
 
     internal static Image<Rgba32> RenderClimate(GeneratedMap map, ClimateRenderOptions? options = null)
@@ -117,15 +117,15 @@ internal static class ClimateMapRenderer
 
         var river = Math.Pow(climate.GetRiverValleyInfluence(x, y), options.RiverValleyOverlayGamma);
         if (river > options.RiverValleyOverlayThreshold)
-            color = ColorBlending.Blend(color, options.RiverValleyOverlayColor.ToPixel<Rgba32>(), Math.Clamp((river - options.RiverValleyOverlayThreshold) / (1.0 - options.RiverValleyOverlayThreshold) * options.RiverValleyOverlayStrength, 0, options.RiverValleyOverlayStrength));
+            color = ColorBlending.Blend(color, options.RiverValleyOverlayColor.ToRgba32(), Math.Clamp((river - options.RiverValleyOverlayThreshold) / (1.0 - options.RiverValleyOverlayThreshold) * options.RiverValleyOverlayStrength, 0, options.RiverValleyOverlayStrength));
 
         var wetland = climate.GetWetlandInfluence(x, y);
         if (wetland > 0.12)
-            color = ColorBlending.Blend(color, options.WetlandOverlayColor.ToPixel<Rgba32>(), Math.Clamp((wetland - 0.12) / 0.88 * options.WetlandOverlayStrength, 0, options.WetlandOverlayStrength));
+            color = ColorBlending.Blend(color, options.WetlandOverlayColor.ToRgba32(), Math.Clamp((wetland - 0.12) / 0.88 * options.WetlandOverlayStrength, 0, options.WetlandOverlayStrength));
 
         var snow = Math.Max(climate.GetSnowOverlay(x, y), climate.GetIceScore(x, y) * 0.72);
         if (snow > options.SnowOverlayThreshold)
-            color = ColorBlending.Blend(color, options.IceColor.ToPixel<Rgba32>(), Math.Clamp((snow - options.SnowOverlayThreshold) / (1.0 - options.SnowOverlayThreshold) * options.IceOverlayStrength, 0, options.IceOverlayStrength));
+            color = ColorBlending.Blend(color, options.IceColor.ToRgba32(), Math.Clamp((snow - options.SnowOverlayThreshold) / (1.0 - options.SnowOverlayThreshold) * options.IceOverlayStrength, 0, options.IceOverlayStrength));
 
         return ColorBlending.ApplyShade(color, shade, options.BiomeHillshadeStrength);
     }
@@ -186,10 +186,10 @@ internal static class ClimateMapRenderer
 
         var strength = Math.Clamp(Math.Abs(value) * options.TextureStrength, 0, options.TextureStrength);
         var target = value >= 0
-            ? options.TextureLightColor.ToPixel<Rgba32>()
-            : options.TextureDarkColor.ToPixel<Rgba32>();
+            ? options.TextureLightColor.ToRgba32()
+            : options.TextureDarkColor.ToRgba32();
         if (biome is BiomeKind.Marsh or BiomeKind.Floodplain or BiomeKind.Mangrove)
-            target = value >= 0 ? options.WetlandTextureLightColor.ToPixel<Rgba32>() : options.WetlandTextureDarkColor.ToPixel<Rgba32>();
+            target = value >= 0 ? options.WetlandTextureLightColor.ToRgba32() : options.WetlandTextureDarkColor.ToRgba32();
 
         return ColorBlending.Blend(color, target, strength);
     }
@@ -200,12 +200,12 @@ internal static class ClimateMapRenderer
         var streak = ColorBlending.HashNoise((x + y) / 11, (x - y) / 11, 307);
         var rocky = ColorBlending.HashNoise(x / 3, y / 3, 401);
         var warmAmount = Math.Clamp((broad - 0.28) * options.DesertWarmthStrength, 0, options.DesertWarmthStrength);
-        var result = ColorBlending.Blend(color, options.DesertSunColor.ToPixel<Rgba32>(), warmAmount);
+        var result = ColorBlending.Blend(color, options.DesertSunColor.ToRgba32(), warmAmount);
 
         if (biome is BiomeKind.RockyDesert or BiomeKind.ColdDesert)
-            result = ColorBlending.Blend(result, options.DesertRockColor.ToPixel<Rgba32>(), Math.Clamp((rocky - 0.35) * options.DesertRockStrength, 0, options.DesertRockStrength));
+            result = ColorBlending.Blend(result, options.DesertRockColor.ToRgba32(), Math.Clamp((rocky - 0.35) * options.DesertRockStrength, 0, options.DesertRockStrength));
         else
-            result = ColorBlending.Blend(result, options.DesertDuneColor.ToPixel<Rgba32>(), Math.Clamp((streak - 0.38) * options.DesertDuneStrength, 0, options.DesertDuneStrength));
+            result = ColorBlending.Blend(result, options.DesertDuneColor.ToRgba32(), Math.Clamp((streak - 0.38) * options.DesertDuneStrength, 0, options.DesertDuneStrength));
 
         return result;
     }
@@ -221,10 +221,10 @@ internal static class ClimateMapRenderer
     {
         return biome switch
         {
-            BiomeKind.HotDesert or BiomeKind.ColdDesert => options.DryMountainColor.ToPixel<Rgba32>(),
-            BiomeKind.Tundra or BiomeKind.AlpineTundra or BiomeKind.PolarDesert => options.ColdMountainColor.ToPixel<Rgba32>(),
-            BiomeKind.IceSheet => options.IceColor.ToPixel<Rgba32>(),
-            _ => options.MountainColor.ToPixel<Rgba32>()
+            BiomeKind.HotDesert or BiomeKind.ColdDesert => options.DryMountainColor.ToRgba32(),
+            BiomeKind.Tundra or BiomeKind.AlpineTundra or BiomeKind.PolarDesert => options.ColdMountainColor.ToRgba32(),
+            BiomeKind.IceSheet => options.IceColor.ToRgba32(),
+            _ => options.MountainColor.ToRgba32()
         };
     }
 
@@ -244,38 +244,38 @@ internal static class ClimateMapRenderer
     {
         return biome switch
         {
-            BiomeKind.Ocean => options.OceanColor.ToPixel<Rgba32>(),
-            BiomeKind.TropicalRainforest => options.TropicalRainforestColor.ToPixel<Rgba32>(),
-            BiomeKind.MonsoonForest => options.MonsoonForestColor.ToPixel<Rgba32>(),
-            BiomeKind.DryTropicalForest => options.DryTropicalForestColor.ToPixel<Rgba32>(),
-            BiomeKind.TropicalSeasonalForest => options.TropicalSeasonalForestColor.ToPixel<Rgba32>(),
-            BiomeKind.Savanna => options.SavannaColor.ToPixel<Rgba32>(),
-            BiomeKind.OpenWoodland => options.OpenWoodlandColor.ToPixel<Rgba32>(),
-            BiomeKind.HotDesert => options.HotDesertColor.ToPixel<Rgba32>(),
-            BiomeKind.SemiDesert => options.SemiDesertColor.ToPixel<Rgba32>(),
-            BiomeKind.RockyDesert => options.RockyDesertColor.ToPixel<Rgba32>(),
-            BiomeKind.SaltFlat => options.SaltFlatColor.ToPixel<Rgba32>(),
-            BiomeKind.ColdDesert => options.ColdDesertColor.ToPixel<Rgba32>(),
-            BiomeKind.Steppe => options.SteppeColor.ToPixel<Rgba32>(),
-            BiomeKind.XericShrubland => options.XericShrublandColor.ToPixel<Rgba32>(),
-            BiomeKind.MediterraneanShrubland => options.MediterraneanShrublandColor.ToPixel<Rgba32>(),
-            BiomeKind.TemperateGrassland => options.TemperateGrasslandColor.ToPixel<Rgba32>(),
-            BiomeKind.TemperateForest => options.TemperateForestColor.ToPixel<Rgba32>(),
-            BiomeKind.TemperateRainforest => options.TemperateRainforestColor.ToPixel<Rgba32>(),
-            BiomeKind.BorealForest => options.BorealForestColor.ToPixel<Rgba32>(),
-            BiomeKind.Tundra => options.TundraColor.ToPixel<Rgba32>(),
-            BiomeKind.PolarDesert => options.PolarDesertColor.ToPixel<Rgba32>(),
-            BiomeKind.IceSheet => options.IceColor.ToPixel<Rgba32>(),
-            BiomeKind.AlpineTundra => options.AlpineTundraColor.ToPixel<Rgba32>(),
-            BiomeKind.Wetland => options.WetlandColor.ToPixel<Rgba32>(),
-            BiomeKind.Floodplain => options.FloodplainColor.ToPixel<Rgba32>(),
-            BiomeKind.Marsh => options.MarshColor.ToPixel<Rgba32>(),
-            BiomeKind.Mangrove => options.MangroveColor.ToPixel<Rgba32>(),
-            BiomeKind.MontaneForest => options.MontaneForestColor.ToPixel<Rgba32>(),
-            BiomeKind.CloudForest => options.CloudForestColor.ToPixel<Rgba32>(),
-            BiomeKind.SnowyMountain => options.SnowyMountainColor.ToPixel<Rgba32>(),
-            BiomeKind.VolcanicBadlands => options.VolcanicBadlandsColor.ToPixel<Rgba32>(),
-            _ => options.UnknownBiomeColor.ToPixel<Rgba32>()
+            BiomeKind.Ocean => options.OceanColor.ToRgba32(),
+            BiomeKind.TropicalRainforest => options.TropicalRainforestColor.ToRgba32(),
+            BiomeKind.MonsoonForest => options.MonsoonForestColor.ToRgba32(),
+            BiomeKind.DryTropicalForest => options.DryTropicalForestColor.ToRgba32(),
+            BiomeKind.TropicalSeasonalForest => options.TropicalSeasonalForestColor.ToRgba32(),
+            BiomeKind.Savanna => options.SavannaColor.ToRgba32(),
+            BiomeKind.OpenWoodland => options.OpenWoodlandColor.ToRgba32(),
+            BiomeKind.HotDesert => options.HotDesertColor.ToRgba32(),
+            BiomeKind.SemiDesert => options.SemiDesertColor.ToRgba32(),
+            BiomeKind.RockyDesert => options.RockyDesertColor.ToRgba32(),
+            BiomeKind.SaltFlat => options.SaltFlatColor.ToRgba32(),
+            BiomeKind.ColdDesert => options.ColdDesertColor.ToRgba32(),
+            BiomeKind.Steppe => options.SteppeColor.ToRgba32(),
+            BiomeKind.XericShrubland => options.XericShrublandColor.ToRgba32(),
+            BiomeKind.MediterraneanShrubland => options.MediterraneanShrublandColor.ToRgba32(),
+            BiomeKind.TemperateGrassland => options.TemperateGrasslandColor.ToRgba32(),
+            BiomeKind.TemperateForest => options.TemperateForestColor.ToRgba32(),
+            BiomeKind.TemperateRainforest => options.TemperateRainforestColor.ToRgba32(),
+            BiomeKind.BorealForest => options.BorealForestColor.ToRgba32(),
+            BiomeKind.Tundra => options.TundraColor.ToRgba32(),
+            BiomeKind.PolarDesert => options.PolarDesertColor.ToRgba32(),
+            BiomeKind.IceSheet => options.IceColor.ToRgba32(),
+            BiomeKind.AlpineTundra => options.AlpineTundraColor.ToRgba32(),
+            BiomeKind.Wetland => options.WetlandColor.ToRgba32(),
+            BiomeKind.Floodplain => options.FloodplainColor.ToRgba32(),
+            BiomeKind.Marsh => options.MarshColor.ToRgba32(),
+            BiomeKind.Mangrove => options.MangroveColor.ToRgba32(),
+            BiomeKind.MontaneForest => options.MontaneForestColor.ToRgba32(),
+            BiomeKind.CloudForest => options.CloudForestColor.ToRgba32(),
+            BiomeKind.SnowyMountain => options.SnowyMountainColor.ToRgba32(),
+            BiomeKind.VolcanicBadlands => options.VolcanicBadlandsColor.ToRgba32(),
+            _ => options.UnknownBiomeColor.ToRgba32()
         };
     }
 }

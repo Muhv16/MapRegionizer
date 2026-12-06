@@ -3,6 +3,7 @@
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.GeoJson;
+using MapRegionizer.Rendering;
 
 namespace MapRegionizer.Runner;
 
@@ -204,6 +205,9 @@ public sealed class MapGenerationRunOptions
     public TectonicPlateJsonExportMode TectonicJsonMode { get; set; } = TectonicPlateJsonExportMode.Summary;
     public ElevationJsonExportMode ElevationJsonMode { get; set; } = ElevationJsonExportMode.Summary;
     public ClimateJsonExportMode ClimateJsonMode { get; set; } = ClimateJsonExportMode.Summary;
+    public RenderedImageFormat ImageFormat { get; set; } = RenderedImageFormat.Png;
+    public int AvifQuality { get; set; } = 80;
+    public bool AvifLossless { get; set; }
     public bool Debug { get; set; }
     public bool RasterizeRegions { get; set; }
     public string? RegionDraftPath { get; set; }
@@ -421,7 +425,18 @@ public sealed class MapGenerationRunOptions
             RegionDraftDistortionEnabled = RegionDraftDistortionEnabled,
             TectonicJsonMode = TectonicJsonMode,
             ElevationJsonMode = ElevationJsonMode,
-            ClimateJsonMode = ClimateJsonMode
+            ClimateJsonMode = ClimateJsonMode,
+            RenderOptions = new MapArtifactRenderOptions
+            {
+                ImageFormat = ImageFormat,
+                AvifOptions = ImageFormat == RenderedImageFormat.Avif
+                    ? new AvifEncodeOptions
+                    {
+                        Lossless = AvifLossless,
+                        Quality = AvifQuality
+                    }
+                    : null
+            }
         };
     }
 }
