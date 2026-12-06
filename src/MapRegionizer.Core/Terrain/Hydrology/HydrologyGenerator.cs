@@ -30,7 +30,8 @@ internal sealed class HydrologyGenerator
             generatedLakes,
             waterSurfaces,
             MapSpatialContext.Create(mask.Width, mask.Height, MapSpatialOptions.LegacyDefault()),
-            options);
+            options,
+            out _);
     }
 
     public HydrologyMap Generate(
@@ -43,101 +44,149 @@ internal sealed class HydrologyGenerator
         HydrologyGenerationOptions options,
         IHydrologyBoundaryContext? boundaryContext = null,
         int worldOriginX = 0,
+        int worldOriginY = 0) =>
+        Generate(
+            mask,
+            elevation,
+            waterBodyTopology,
+            generatedLakes,
+            waterSurfaces,
+            spatialContext,
+            options,
+            out _,
+            boundaryContext,
+            worldOriginX,
+            worldOriginY);
+
+    public HydrologyMap Generate(
+        MapMask mask,
+        ElevationMap elevation,
+        WaterBodyTopology waterBodyTopology,
+        GeneratedLakeMap generatedLakes,
+        WaterSurfaceMap waterSurfaces,
+        MapSpatialContext spatialContext,
+        HydrologyGenerationOptions options,
+        out ElevationMap? carvedElevation,
+        IHydrologyBoundaryContext? boundaryContext = null,
+        int worldOriginX = 0,
         int worldOriginY = 0)
     {
         ArgumentNullException.ThrowIfNull(spatialContext);
         var context = new HydrologyGenerationContext(mask, elevation, waterBodyTopology, generatedLakes, waterSurfaces, options, _seed, spatialContext.GridTopology, boundaryContext, worldOriginX, worldOriginY);
         var lakes = new LakeConnector(_seed);
-        var graph = new DrainageGraphBuilder(_seed);
+        var erosion = new FluvialErosionSolver(_seed);
         var basins = new BasinDelineator();
-        var overflow = new EndorheicOverflowConnector(_seed);
         var rivers = new RiverNetworkExtractor(_seed, context.GridTopology);
 
-        var hydroSurface = HydrologyMapAssembler.BuildHydroSurface(context.Mask, context.Elevation, context.Topology, context.GeneratedLakes);
+        var initialHydroSurface = HydrologyMapAssembler.BuildHydroSurface(context.Mask, context.Elevation, context.Topology, context.GeneratedLakes);
         var lakeIds = HydrologyMapAssembler.BuildLakeIdRaster(context.Mask, context.Topology, context.GeneratedLakes);
         var landComponents = HydrologyMapAssembler.BuildLandComponents(context.Mask, context.GeneratedLakes, context.GridTopology);
         var lakeCells = LakeConnector.BuildLakeCells(context.Width, context.Height, lakeIds, context.WaterSurfaces);
         var outlets = lakes.BuildLakeOutlets(context.Mask, context.Elevation, context.Topology, context.WaterSurfaces, lakeCells, context.Options, context.GridTopology);
         var lakeNext = LakeConnector.BuildLakeRouting(context.Width, context.Height, lakeCells, outlets, context.GridTopology);
-        var localRunoff = graph.BuildLocalRunoff(context);
-        var flowState = graph.BuildStabilizedFlow(context, hydroSurface, lakeIds, lakeNext, outlets, localRunoff);
+        var localRunoff = FlowAccumulationSolver.BuildLocalRunoff(context.Mask, context.Elevation, context.Topology, context.GeneratedLakes);
 
-        if (lakes.ForceLakeOutlets(context.Mask, context.Elevation, context.Topology, context.WaterSurfaces, lakeCells, lakeIds, flowState.FlowDirections, flowState.Accumulation, outlets, context.Options, context.GridTopology))
-        {
-            lakeNext = LakeConnector.BuildLakeRouting(context.Width, context.Height, lakeCells, outlets, context.GridTopology);
-            flowState = graph.BuildStabilizedFlow(context, hydroSurface, lakeIds, lakeNext, outlets, localRunoff);
-        }
+        // Identify genuine dry-basin endorheic sinks before Priority-Flood;
+        // all other depressions are breached cleanly in O(N log N) by Priority-Flood.
+        var endorheicSinks = erosion.FindEndorheicDrySinks(context, initialHydroSurface, lakeIds);
 
-        // Cache outlet lake IDs once — outlets do not change during the overflow loop.
-        var outletLakeIdsCache = outlets.Where(o => o.HasOutlet).Select(o => o.LakeId.Value).ToHashSet();
+        // Coupled Priority-Flood + implicit Braun-Willett Stream Power fluvial erosion
+        // builds dendritic valleys and a guaranteed-acyclic flow graph.
+        var erosionResult = erosion.Simulate(
+            context,
+            initialHydroSurface,
+            lakeIds,
+            lakeNext,
+            outlets,
+            lakeCells,
+            localRunoff,
+            endorheicSinks);
 
-        var basinState = basins.Build(context, flowState.FlowDirections, flowState.Accumulation, lakeIds);
-        var endorheicPolicies = BasinDelineator.BuildEndorheicRiverPolicies(basinState.Basins, context.Elevation);
-
-        for (var overflowPass = 0; overflowPass < 8; overflowPass++)
-        {
-            var changed = overflow.ForceEndorheicOverflow(
+        if (lakes.ForceLakeOutlets(
                 context.Mask,
                 context.Elevation,
                 context.Topology,
-                hydroSurface,
+                context.WaterSurfaces,
+                lakeCells,
                 lakeIds,
-                flowState.FlowDirections,
-                flowState.Accumulation,
-                basinState.BasinIds,
-                basinState.Basins,
-                endorheicPolicies,
+                erosionResult.FlowDirections,
+                erosionResult.Accumulation,
                 outlets,
-                outletLakeIdsCache,
-                context.GridTopology);
-
-            if (!changed)
-                break;
-
-            flowState = graph.RestabilizeFlow(context, hydroSurface, lakeIds, flowState.FlowDirections, localRunoff);
-            basinState = basins.Build(context, flowState.FlowDirections, flowState.Accumulation, lakeIds);
-            endorheicPolicies = BasinDelineator.BuildEndorheicRiverPolicies(basinState.Basins, context.Elevation);
+                context.Options,
+                context.GridTopology))
+        {
+            lakeNext = LakeConnector.BuildLakeRouting(context.Width, context.Height, lakeCells, outlets, context.GridTopology);
+            erosionResult = erosion.ReSolveFlowOnly(
+                context,
+                erosionResult.HydroSurface,
+                lakeIds,
+                lakeNext,
+                outlets,
+                lakeCells,
+                localRunoff,
+                erosionResult.JitterX,
+                erosionResult.JitterY,
+                endorheicSinks);
         }
+
+        var hydroSurface = erosionResult.HydroSurface;
+        var flowDir = erosionResult.FlowDirections;
+        var acc = erosionResult.Accumulation;
+
+        carvedElevation = options.AllowRiverCarving
+            ? FluvialErosionSolver.BuildCarvedElevation(context.Elevation, context.Mask, hydroSurface, lakeIds)
+            : null;
+        var effectiveElevation = carvedElevation ?? context.Elevation;
+        var effectiveContext = carvedElevation is null ? context : context with { Elevation = effectiveElevation };
 
         // Boundary contributions are injected once after the local flow graph
         // has stabilized, then propagated along the final downstream paths.
-        ApplyIncomingBoundaryFlow(context, flowState.FlowDirections, flowState.Accumulation);
-        basinState = basins.Build(context, flowState.FlowDirections, flowState.Accumulation, lakeIds);
-        endorheicPolicies = BasinDelineator.BuildEndorheicRiverPolicies(basinState.Basins, context.Elevation);
-
+        ApplyIncomingBoundaryFlow(effectiveContext, flowDir, acc);
+        var basinState = basins.Build(effectiveContext, flowDir, acc, lakeIds);
+        var endorheicPolicies = BasinDelineator.BuildEndorheicRiverPolicies(basinState.Basins, effectiveContext.Elevation);
         var validEndorheicBasins = BasinDelineator.BuildValidEndorheicBasinSet(basinState.Basins, endorheicPolicies, options.MaxEndorheicBasins);
         var allowedRiverBasins = BasinDelineator.BuildAllowedRiverBasinSet(basinState.Basins, validEndorheicBasins);
 
-        // Build upstream cache once after flow directions stabilize.
-        var flowDir = flowState.FlowDirections;
-        var acc = flowState.Accumulation;
-        var w = context.Width;
-        var h = context.Height;
-        var upCache = BuildUpstreamLists(flowDir, w, h, context.GridTopology);
-        var upDepthCache = BuildLongestUpstreamDepths(flowDir, upCache, lakeIds, context.Mask, context.Topology, w, h, context.GridTopology);
+        var w = effectiveContext.Width;
+        var h = effectiveContext.Height;
+        var upCache = BuildUpstreamLists(flowDir, w, h, effectiveContext.GridTopology);
+        var upDepthCache = BuildLongestUpstreamDepths(flowDir, upCache, lakeIds, effectiveContext.Mask, effectiveContext.Topology, w, h, effectiveContext.GridTopology);
 
-        var riverCells = rivers.SelectRiverCells(context, acc, flowDir, basinState.BasinIds, allowedRiverBasins, lakeIds, landComponents, upCache);
-        rivers.EnsureInlandSeaInflowRiverCells(context, flowDir, acc, basinState.BasinIds, allowedRiverBasins, lakeIds, riverCells, upCache, upDepthCache);
-        var forcedLongPaths = rivers.BuildForcedLongRiverPaths(context, flowDir, acc, basinState.BasinIds, basinState.Basins, allowedRiverBasins, lakeIds, riverCells, upCache, upDepthCache);
+        var riverCells = rivers.SelectRiverCells(effectiveContext, acc, flowDir, basinState.BasinIds, allowedRiverBasins, lakeIds, landComponents, upCache);
+        rivers.EnsureInlandSeaInflowRiverCells(effectiveContext, flowDir, acc, basinState.BasinIds, allowedRiverBasins, lakeIds, riverCells, upCache, upDepthCache);
+        var forcedLongPaths = rivers.BuildForcedLongRiverPaths(effectiveContext, flowDir, acc, basinState.BasinIds, basinState.Basins, allowedRiverBasins, lakeIds, riverCells, upCache, upDepthCache);
         rivers.MarkForcedLongRiverCells(forcedLongPaths, riverCells, lakeIds);
-        rivers.AddMajorRiverTributaryCells(context, flowDir, acc, basinState.BasinIds, allowedRiverBasins, lakeIds, riverCells, forcedLongPaths, upCache, upDepthCache);
+        rivers.AddMajorRiverTributaryCells(effectiveContext, flowDir, acc, basinState.BasinIds, allowedRiverBasins, lakeIds, riverCells, forcedLongPaths, upCache, upDepthCache);
 
-        var riverTopology = rivers.BuildTopology(flowState.FlowDirections, riverCells, lakeIds, context.Width, context.Height);
-        RiverTopologyPlanarityResolver.ResolveCrossingEdges(riverTopology, context.Mask, context.Elevation, hydroSurface, flowState.Accumulation, basinState.BasinIds, lakeIds);
+        var riverTopology = rivers.BuildTopology(flowDir, riverCells, lakeIds, w, h);
+        RiverTopologyPlanarityResolver.ResolveCrossingEdges(riverTopology, effectiveContext.Mask, effectiveContext.Elevation, hydroSurface, acc, basinState.BasinIds, lakeIds);
 
         var mouths = new List<RiverMouth>();
-        var riverSegments = rivers.Extract(context, riverTopology, flowState.FlowDirections, flowState.Accumulation, basinState.BasinIds, lakeIds, landComponents, validEndorheicBasins, mouths, forcedLongPaths, outlets);
-        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, context.Width, context.Height, options.MaxEndorheicBasins, context.GridTopology);
-        riverSegments = rivers.ResolveVisibleCrossings(riverSegments, context.Width, context.GridTopology);
-        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, context.Width, context.Height, options.MaxEndorheicBasins, context.GridTopology);
-        riverSegments = ApplyExternalTargets(context, riverSegments);
+        var riverSegments = rivers.Extract(effectiveContext, riverTopology, hydroSurface, flowDir, acc, basinState.BasinIds, lakeIds, landComponents, validEndorheicBasins, mouths, forcedLongPaths, outlets);
+        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology);
+
+        // Simulate physically grounded continuous river centerlines (valley snapping + Howard-Knutson meanders)
+        // in parent-before-child order so tributaries attach cleanly to simulated parent curves.
+        riverSegments = rivers.SimulateMeanders(
+            effectiveContext,
+            riverSegments,
+            hydroSurface,
+            acc,
+            lakeIds,
+            erosionResult.JitterX,
+            erosionResult.JitterY);
+
+        riverSegments = rivers.ResolveVisibleCrossings(riverSegments, w, effectiveContext.GridTopology);
+        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology);
+        riverSegments = ApplyExternalTargets(effectiveContext, riverSegments);
+
         mouths.Clear();
         mouths.AddRange(riverSegments
-            .Where(river => !IsExternalTerminal(context, river.DrainageTerminal))
+            .Where(river => !IsExternalTerminal(effectiveContext, river.DrainageTerminal))
             .Select(r => new RiverMouth(r.Id, r.Mouth, r.TargetKind, r.TargetId, r.MouthKind ?? RiverMouthKind.SimpleMouth, r.Discharge)));
 
-        var finalRiverCells = HydrologyMapAssembler.BuildRiverCellRaster(context.Width, context.Height, riverSegments, context.GridTopology);
-        return HydrologyMapAssembler.Create(context, hydroSurface, flowState.FlowDirections, flowState.Accumulation, basinState.BasinIds, finalRiverCells, riverSegments, mouths, outlets, basinState.Basins);
+        var finalRiverCells = HydrologyMapAssembler.BuildRiverCellRaster(w, h, riverSegments, effectiveContext.GridTopology);
+        return HydrologyMapAssembler.Create(effectiveContext, hydroSurface, flowDir, acc, basinState.BasinIds, finalRiverCells, riverSegments, mouths, outlets, basinState.Basins);
     }
 
     private static void ApplyIncomingBoundaryFlow(HydrologyGenerationContext context, int[] flowDirections, double[] accumulation)
@@ -154,9 +203,6 @@ internal sealed class HydrologyGenerator
                 var worldX = context.WorldOriginX + x;
                 var worldY = context.WorldOriginY + y;
                 var incoming = context.Boundary.GetIncomingFlow(worldX, worldY);
-                // Only incoming flow is injected into accumulation. External
-                // elevation/water are consulted by terminal classification,
-                // never converted into synthetic runoff.
                 var contribution = incoming;
                 if (!double.IsFinite(contribution) || contribution <= 0)
                     continue;
@@ -175,7 +221,6 @@ internal sealed class HydrologyGenerator
                 }
             }
         }
-
     }
 
     private static bool IsExternalTerminal(HydrologyGenerationContext context, GridPoint terminal)

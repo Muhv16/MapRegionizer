@@ -17,7 +17,7 @@ public sealed class HydrologyGenerationOptions
     public double MeanderStrength { get; init; } = 0.65;
     public double LakeOutletStrictness { get; init; } = 0.35;
     public bool PreserveCoastline { get; init; } = true;
-    public bool AllowRiverCarving { get; init; } = false;
+    public bool AllowRiverCarving { get; init; } = true;
 
     public void Validate()
     {

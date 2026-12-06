@@ -241,6 +241,7 @@ public sealed class MapGenerationContext
     public ElevationMap? BaseTerrain { get; set; }
     public GeneratedLakeMap? GeneratedLakes { get; set; }
     public ElevationMap? Elevation { get; set; }
+    internal ElevationMap? PreHydrologyElevation { get; set; }
     public WaterSurfaceMap? WaterSurfaces { get; set; }
     public HydrologyMap? Hydrology { get; set; }
     public ClimateMap? Climate { get; set; }
@@ -381,7 +382,10 @@ public sealed class MapGenerationContext
         else if (key == MapDataKeys.GeneratedLakes)
             GeneratedLakes = null;
         else if (key == MapDataKeys.Elevation)
+        {
             Elevation = null;
+            PreHydrologyElevation = null;
+        }
         else if (key == MapDataKeys.WaterSurfaces)
             WaterSurfaces = null;
         else if (key == MapDataKeys.Hydrology)

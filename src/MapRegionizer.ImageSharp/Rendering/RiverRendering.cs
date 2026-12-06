@@ -153,10 +153,12 @@ internal static class RiverRendering
     internal static double GetRiverSimplificationTolerance(float scale)
     {
         if (scale <= 1)
-            return 0.02;
+            return 0.015;
 
+        // Polylines produced by RiverMeanderSimulator are already smooth and scale-aware;
+        // keep simplification minimal so simulated meanders are faithfully rendered.
         var densityFactor = GetRiverMeanderDensityFactor(scale);
-        return Math.Clamp(0.10 + (1.0 - densityFactor) * 1.05, 0.10, 0.95);
+        return Math.Clamp(0.02 + (1.0 - densityFactor) * 0.12, 0.02, 0.14);
     }
 
     internal static double GetRiverSmoothingStrength(float scale)
@@ -165,7 +167,7 @@ internal static class RiverRendering
             return 0.0;
 
         var densityFactor = GetRiverMeanderDensityFactor(scale);
-        return Math.Clamp((1.0 - densityFactor) * 0.56, 0.0, 0.46);
+        return Math.Clamp((1.0 - densityFactor) * 0.14, 0.0, 0.14);
     }
 
     internal static double GetRiverMeanderDensityFactor(float scale)

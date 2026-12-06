@@ -3,9 +3,7 @@ using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
 using static MapRegionizer.Core.Terrain.HydrologyGridMath;
 using static MapRegionizer.Core.Terrain.HydrologyTerrainRules;
-using static MapRegionizer.Core.Terrain.HydrologyRenderRules;
 using static MapRegionizer.Core.Terrain.FlowAccumulationSolver;
-using static MapRegionizer.Core.Terrain.FlowDirectionSolver;
 
 namespace MapRegionizer.Core.Terrain;
 
@@ -130,10 +128,6 @@ internal sealed class MajorTributaryInjector
         var path = new List<int>();
         var current = mouthIndex;
         var seen = new HashSet<int>();
-        var previousDirection = -1;
-        var straightRunLength = 0;
-        var diagonalRunDirection = -1;
-        var diagonalRunLength = 0;
         while (current >= 0 && current < upstream.Length && seen.Add(current))
         {
             if (blockedMainstem.Contains(current) || lakeIds[current] > 0)
@@ -144,33 +138,24 @@ internal sealed class MajorTributaryInjector
                 break;
 
             path.Add(current);
-            var next = SelectShapeAwareUpstream(
+            var next = SelectPrimaryUpstream(
                 upstream[current]
-                .Where(i => !blockedMainstem.Contains(i))
-                .Where(i => riverCells[i] == 0 && lakeIds[i] <= 0)
-                .Where(i =>
-                {
-                    var upstreamPoint = new GridPoint(i % width, i / width);
-                    return IsRenderableRiverLand(upstreamPoint, mask, topology, lakeIds);
-                }),
-                current,
+                    .Where(i => !blockedMainstem.Contains(i))
+                    .Where(i => riverCells[i] == 0 && lakeIds[i] <= 0)
+                    .Where(i =>
+                    {
+                        var upstreamPoint = new GridPoint(i % width, i / width);
+                        return IsRenderableRiverLand(upstreamPoint, mask, topology, lakeIds);
+                    }),
                 upstreamDepths,
                 accumulation,
-                width,
-                preferDepth: true,
-                previousDirection,
-                straightRunLength,
-                diagonalRunDirection,
-                diagonalRunLength,
-                gridTopology);
+                preferDepth: true);
 
             if (next < 0)
                 break;
-            UpdateShapeState(next, current, width, ref previousDirection, ref straightRunLength, ref diagonalRunDirection, ref diagonalRunLength, gridTopology);
             current = next;
         }
 
         return path;
     }
-
 }

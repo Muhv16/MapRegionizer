@@ -26,7 +26,11 @@ public sealed class GenerateHydrologyStage : IMapGenerationStage, ISpatialBounda
 
     public void Execute(MapGenerationContext context)
     {
-        var elevation = context.Elevation ?? throw new InvalidOperationException("Elevation is required.");
+        var baseElevation = context.PreHydrologyElevation
+            ?? context.Elevation
+            ?? throw new InvalidOperationException("Elevation is required.");
+        context.PreHydrologyElevation = baseElevation;
+
         var waterSurfaces = context.WaterSurfaces ?? throw new InvalidOperationException("Water surfaces are required.");
         var waterBodyTopology = context.WaterBodyTopology ?? throw new InvalidOperationException("Water body topology is required.");
         var generatedLakes = context.GeneratedLakes ?? throw new InvalidOperationException("Generated lakes are required.");
@@ -34,14 +38,17 @@ public sealed class GenerateHydrologyStage : IMapGenerationStage, ISpatialBounda
         var generator = new HydrologyGenerator(unchecked(seed * 397 ^ 0x48D1F1));
         context.Hydrology = generator.Generate(
             context.Mask,
-            elevation,
+            baseElevation,
             waterBodyTopology,
             generatedLakes,
             waterSurfaces,
             context.SpatialContext,
             context.Options.Hydrology,
+            out var carvedElevation,
             context.HydrologyBoundary,
             context.WorldOriginX,
             context.WorldOriginY);
+
+        context.Elevation = carvedElevation ?? baseElevation;
     }
 }

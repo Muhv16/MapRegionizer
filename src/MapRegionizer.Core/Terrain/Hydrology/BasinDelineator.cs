@@ -5,7 +5,6 @@ using static MapRegionizer.Core.Terrain.HydrologyGridMath;
 using static MapRegionizer.Core.Terrain.HydrologyTerrainRules;
 using static MapRegionizer.Core.Terrain.HydrologyRenderRules;
 using static MapRegionizer.Core.Terrain.FlowAccumulationSolver;
-using static MapRegionizer.Core.Terrain.FlowDirectionSolver;
 
 namespace MapRegionizer.Core.Terrain;
 

@@ -7,11 +7,15 @@ internal sealed class RiverNetworkExtractor
 {
     private readonly RiverSourceSelector _sourceSelector;
     private readonly RiverSegmentExtractor _segmentExtractor;
+    private readonly RiverMeanderSimulator _meanderSimulator;
+    private readonly IGridTopology _gridTopology;
 
     public RiverNetworkExtractor(int seed, IGridTopology? gridTopology = null)
     {
+        _gridTopology = gridTopology ?? new CylindricalXTopology(1, 1);
         _sourceSelector = new RiverSourceSelector(seed);
-        _segmentExtractor = new RiverSegmentExtractor(new ChannelPathTracer(seed, gridTopology));
+        _segmentExtractor = new RiverSegmentExtractor(gridTopology);
+        _meanderSimulator = new RiverMeanderSimulator(seed, _gridTopology);
     }
 
     public byte[] SelectRiverCells(
@@ -72,6 +76,7 @@ internal sealed class RiverNetworkExtractor
     public List<RiverSegment> Extract(
         HydrologyGenerationContext context,
         RiverTopologyGraph topologyGraph,
+        double[] hydroSurface,
         int[] flowDirections,
         double[] accumulation,
         int[] basinIds,
@@ -81,10 +86,28 @@ internal sealed class RiverNetworkExtractor
         List<RiverMouth> mouths,
         IReadOnlyDictionary<int, IReadOnlyList<int>> forcedLongPaths,
         IReadOnlyList<LakeOutlet> outlets) =>
-        _segmentExtractor.ExtractRivers(context.Mask, context.Elevation, context.Topology, context.WaterSurfaces, topologyGraph, flowDirections, accumulation, basinIds, lakeIds, landComponents, validEndorheicBasins, context.Options, mouths, forcedLongPaths, outlets);
+        _segmentExtractor.ExtractRivers(context.Mask, context.Elevation, context.Topology, context.WaterSurfaces, topologyGraph, hydroSurface, flowDirections, accumulation, basinIds, lakeIds, landComponents, validEndorheicBasins, context.Options, mouths, forcedLongPaths, outlets);
 
-    // Width-only overloads preserve the old helper API; the hydrology stage
-    // invokes the topology-aware overloads below.
+    public List<RiverSegment> SimulateMeanders(
+        HydrologyGenerationContext context,
+        IReadOnlyList<RiverSegment> rivers,
+        double[] hydroSurface,
+        double[] accumulation,
+        int[] lakeIds,
+        double[] jitterX,
+        double[] jitterY) =>
+        _meanderSimulator.SimulateAll(
+            rivers,
+            context.Mask,
+            context.Elevation,
+            context.Topology,
+            hydroSurface,
+            accumulation,
+            lakeIds,
+            jitterX,
+            jitterY,
+            context.Options);
+
     public List<RiverSegment> FinalizeVisibleRivers(IReadOnlyList<RiverSegment> rivers, int width, int height, int maxEndorheicCount = int.MaxValue) =>
         FinalizeVisibleRivers(rivers, width, height, maxEndorheicCount, _segmentExtractor.GridTopology);
 

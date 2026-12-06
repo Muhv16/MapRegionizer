@@ -316,7 +316,7 @@ Debug maps:
 
 ## Known Constraints
 
-- This is not hydraulic erosion. River carving remains disabled by default in the current `Hydrology` stage.
+- `BaseTerrain` smoothing (`ErosionPass`) is diffusive smoothing rather than hydraulic erosion; fluvial valley carving is applied during `GenerateHydrologyStage` when `HydrologyGenerationOptions.AllowRiverCarving` is enabled (the default), carving land valleys while preserving ocean coastlines and lake rims.
 - Elevation preserves the mask by default, so generated terrain will not create new seas or land bridges.
 - Below-zero water is no longer synonymous with all water. Only oceanic water is globally constrained below sea level; inland lakes and seas use local positive water surfaces.
 - Diagnostic fields are generation aids. Climate and river stages should primarily use final elevation plus selected tectonic fields where needed.
