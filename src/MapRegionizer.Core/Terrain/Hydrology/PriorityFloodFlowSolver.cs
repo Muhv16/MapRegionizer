@@ -1,3 +1,4 @@
+using MapRegionizer.Core.Climate;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
@@ -214,7 +215,8 @@ internal sealed class PriorityFloodFlowSolver
         double[] hydroSurface,
         int[] lakeIds,
         HydrologyGenerationOptions options,
-        IGridTopology gridTopology)
+        IGridTopology gridTopology,
+        ClimateRunoffEstimate? climate = null)
     {
         var sinks = new HashSet<int>();
         if (options.EndorheicBasinChance <= 0.001 || options.MaxEndorheicBasins <= 0)
@@ -238,9 +240,30 @@ internal sealed class PriorityFloodFlowSolver
 
                 var terrain = elevation.GetTerrainClass(point);
                 var basin = elevation.GetBasinInfluence(point);
-                var plausible =
-                    terrain == TerrainClassKind.DryBasin && basin >= 0.36 ||
-                    terrain == TerrainClassKind.SedimentaryBasin && basin >= 0.56 && options.EndorheicBasinChance >= 0.14;
+                var aridity = climate?.GetAridity(index) ?? 0.0;
+                var rainShadow = climate?.RainShadow[index] ?? 0.0;
+                var wetness = climate?.GetPhysicalWetness(index) ?? 0.55;
+
+                bool plausible;
+                if (climate is not null)
+                {
+                    // Endorheic dry terminals emerge physically in arid / rain-shadow interior basins
+                    // and are suppressed in humid climates where rainfall would overflow the rim.
+                    if (aridity < 0.18 && wetness > 0.50)
+                        continue;
+
+                    plausible =
+                        (aridity >= 0.45 && basin >= 0.22) ||
+                        (terrain == TerrainClassKind.DryBasin && basin >= 0.30 && aridity >= 0.20) ||
+                        (rainShadow >= 0.35 && basin >= 0.35 && aridity >= 0.25);
+                }
+                else
+                {
+                    plausible =
+                        terrain == TerrainClassKind.DryBasin && basin >= 0.36 ||
+                        terrain == TerrainClassKind.SedimentaryBasin && basin >= 0.56 && options.EndorheicBasinChance >= 0.14;
+                }
+
                 if (!plausible)
                     continue;
 
@@ -271,14 +294,15 @@ internal sealed class PriorityFloodFlowSolver
                     continue;
 
                 var roll = HashUnit(x, y, _seed + 8317);
+                var climateFactor = climate is not null ? 0.55 + aridity * 1.15 : 1.0;
                 var chance = terrain == TerrainClassKind.DryBasin
-                    ? Math.Clamp(options.EndorheicBasinChance * 1.45, 0.0, 0.95)
-                    : Math.Clamp(options.EndorheicBasinChance * 0.65, 0.0, 0.65);
+                    ? Math.Clamp(options.EndorheicBasinChance * 1.45 * climateFactor, 0.0, 0.95)
+                    : Math.Clamp(options.EndorheicBasinChance * 0.85 * climateFactor, 0.0, 0.80);
                 if (roll > chance)
                     continue;
 
                 var rimDepth = Math.Max(0.0, minNeighbor - h);
-                var score = basin * 120.0 + rimDepth * 2.5 + (terrain == TerrainClassKind.DryBasin ? 45.0 : 0.0) - h * 0.04;
+                var score = basin * 100.0 + aridity * 95.0 + rainShadow * 35.0 + rimDepth * 2.5 + (terrain == TerrainClassKind.DryBasin ? 30.0 : 0.0) - h * 0.04;
                 candidates.Add((index, score));
             }
         }

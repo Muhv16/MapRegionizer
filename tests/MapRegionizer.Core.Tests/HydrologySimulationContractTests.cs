@@ -254,6 +254,64 @@ public sealed class HydrologySimulationContractTests
         Assert.Equal(0, plainJson.RootElement.GetProperty("Quality").GetProperty("SelfCrossingPolylineCount").GetInt32());
     }
 
+    [Fact]
+    public void ClimatePrecipitationDrivesRiverDischargeAndAriditySuppressesRunoff()
+    {
+        var mask = CreateContinentMask(88, 52);
+
+        var humidOptions = new MapGenerationOptions
+        {
+            Seed = 409,
+            Climate = new ClimateGenerationOptions
+            {
+                BaseRainfallEfficiency = 0.30,
+                ContinentalDrying = 0.08,
+                OceanEvaporation = 0.65
+            }
+        };
+
+        var aridOptions = new MapGenerationOptions
+        {
+            Seed = 409,
+            Climate = new ClimateGenerationOptions
+            {
+                BaseRainfallEfficiency = 0.05,
+                ContinentalDrying = 0.78,
+                OceanEvaporation = 0.14
+            }
+        };
+
+        var humidHydro = RunHydrology(mask, humidOptions).Hydrology!;
+        var aridHydro = RunHydrology(mask, aridOptions).Hydrology!;
+
+        var humidTotalAcc = humidHydro.FlowAccumulationSpan.ToArray().Sum();
+        var aridTotalAcc = aridHydro.FlowAccumulationSpan.ToArray().Sum();
+
+        Assert.True(
+            humidTotalAcc > aridTotalAcc * 1.45,
+            $"Expected humid climate total drainage accumulation ({humidTotalAcc:F1}) to substantially exceed arid climate ({aridTotalAcc:F1}).");
+    }
+
+    [Fact]
+    public void NaturalRiverNetworkScalesCleanlyWithRiverDensity()
+    {
+        var mask = CreateContinentMask(96, 56);
+
+        var zero = RunHydrology(mask, new MapGenerationOptions { Seed = 521, Hydrology = new HydrologyGenerationOptions { RiverDensity = 0.0 } }).Hydrology!;
+        var sparse = RunHydrology(mask, new MapGenerationOptions { Seed = 521, Hydrology = new HydrologyGenerationOptions { RiverDensity = 0.6 } }).Hydrology!;
+        var dense = RunHydrology(mask, new MapGenerationOptions { Seed = 521, Hydrology = new HydrologyGenerationOptions { RiverDensity = 1.6 } }).Hydrology!;
+
+        Assert.Empty(zero.Rivers);
+        var sparseCells = sparse.Rivers.Sum(r => r.Cells.Count);
+        var denseCells = dense.Rivers.Sum(r => r.Cells.Count);
+        Assert.True(denseCells > sparseCells, $"Expected dense river network ({denseCells} cells) to exceed sparse ({sparseCells} cells).");
+
+        using var denseJson = JsonDocument.Parse(RiverJsonWriter.Write(dense));
+        var quality = denseJson.RootElement.GetProperty("Quality");
+        Assert.Equal(0, quality.GetProperty("SelfCrossingPolylineCount").GetInt32());
+        Assert.Equal(0, quality.GetProperty("PolylineCrossingCount").GetInt32());
+    }
+
     private static MapGenerationSession RunHydrology(MapMask mask, MapGenerationOptions options)
     {
         var session = MapGenerationSession.Create(mask, options);

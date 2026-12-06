@@ -13,6 +13,136 @@ public sealed class ClimateGenerator
         _random = new Random(seed);
     }
 
+    /// <summary>
+    /// Computes pre-hydrology temperature, precipitation, moisture, and rain-shadow fields
+    /// (without river-corridor feedback) so hydrology runoff, arid transmission loss,
+    /// lake outlet balance, and endorheic basins are driven by real climate physics.
+    /// </summary>
+    internal ClimateRunoffEstimate EstimatePreHydrologyClimate(
+        MapMask mask,
+        ElevationMap elevation,
+        WaterBodyTopology waterBodyTopology,
+        WaterSurfaceMap waterSurfaces,
+        MapSpatialContext spatialContext,
+        ClimateGenerationOptions options,
+        IClimateBoundaryContext? boundaryContext = null,
+        int worldOriginX = 0,
+        int worldOriginY = 0)
+    {
+        ArgumentNullException.ThrowIfNull(mask);
+        ArgumentNullException.ThrowIfNull(elevation);
+        ArgumentNullException.ThrowIfNull(waterBodyTopology);
+        ArgumentNullException.ThrowIfNull(waterSurfaces);
+        ArgumentNullException.ThrowIfNull(spatialContext);
+        ArgumentNullException.ThrowIfNull(options);
+
+        var width = elevation.Width;
+        var height = elevation.Height;
+        var length = width * height;
+        var topology = spatialContext.GridTopology;
+
+        var signedLatitudes = new double[height];
+        var latitudeNormByRow = new double[height];
+        for (var y = 0; y < height; y++)
+        {
+            var geographic = spatialContext.GridToGeographic(new GridCoordinate(0.5, y + 0.5));
+            signedLatitudes[y] = Math.Clamp(geographic.LatitudeDegrees / 90.0, -1.0, 1.0);
+            latitudeNormByRow[y] = Math.Clamp(Math.Abs(signedLatitudes[y]), 0, 1);
+        }
+
+        var water = BuildWaterMask(elevation);
+        var largeWater = BuildLargeWaterMask(elevation, waterBodyTopology, waterSurfaces, options);
+        var distanceToLargeWater = ComputeDistance(width, height, largeWater, topology);
+        var distanceToCoast = ComputeDistance(width, height, BuildCoastMask(width, height, water, topology), topology);
+        var zeroRiverInfluence = new double[length];
+
+        var latitudeNorm = new double[length];
+        var meanAnnualTemperature = new double[length];
+        var summerTemperature = new double[length];
+        var winterTemperature = new double[length];
+        var seasonality = new double[length];
+        var atmosphericMoisture = new double[length];
+        var precipitation = new double[length];
+        var moisture = new double[length];
+        var rainShadow = new double[length];
+        var monsoonInfluence = new double[length];
+
+#pragma warning disable CS0618
+        var legacyLatitudeMargin = spatialContext.SpatialReference.LegacyCompatibility == LegacyCompatibilityProfile.None
+            ? 0.0
+            : options.PolarLatitudeMargin;
+#pragma warning restore CS0618
+
+        BuildTemperatureFields(
+            elevation,
+            water,
+            distanceToLargeWater,
+            latitudeNormByRow,
+            latitudeNorm,
+            meanAnnualTemperature,
+            summerTemperature,
+            winterTemperature,
+            seasonality,
+            options,
+            legacyLatitudeMargin);
+
+        BuildMoistureFields(
+            elevation,
+            water,
+            largeWater,
+            distanceToLargeWater,
+            zeroRiverInfluence,
+            meanAnnualTemperature,
+            signedLatitudes,
+            topology,
+            atmosphericMoisture,
+            precipitation,
+            rainShadow,
+            options,
+            boundaryContext,
+            worldOriginX,
+            worldOriginY);
+
+        ApplyContinentalityAndMonsoons(
+            elevation,
+            water,
+            largeWater,
+            distanceToLargeWater,
+            distanceToCoast,
+            zeroRiverInfluence,
+            latitudeNorm,
+            meanAnnualTemperature,
+            summerTemperature,
+            winterTemperature,
+            seasonality,
+            atmosphericMoisture,
+            precipitation,
+            moisture,
+            rainShadow,
+            monsoonInfluence,
+            signedLatitudes,
+            topology,
+            options);
+
+        SmoothUnitField(moisture, width, height, topology, passes: 1, selfWeight: 0.52);
+        SmoothUnitField(precipitation, width, height, topology, passes: 1, selfWeight: 0.66);
+
+        var biomeMoisture = new double[length];
+        BuildBiomeMoisture(
+            elevation,
+            water,
+            distanceToLargeWater,
+            zeroRiverInfluence,
+            meanAnnualTemperature,
+            precipitation,
+            moisture,
+            rainShadow,
+            biomeMoisture,
+            options);
+
+        return new ClimateRunoffEstimate(precipitation, moisture, biomeMoisture, meanAnnualTemperature, rainShadow);
+    }
+
     /// <summary>Legacy overload using the default cylindrical/equirectangular spatial context.</summary>
     public ClimateMap Generate(
         MapMask mask,
@@ -1291,5 +1421,29 @@ public sealed class ClimateGenerator
 
             return sortedValues[lower] + (sortedValues[upper] - sortedValues[lower]) * (position - lower);
         }
+    }
+}
+
+internal sealed record ClimateRunoffEstimate(
+    double[] Precipitation,
+    double[] Moisture,
+    double[] BiomeMoisture,
+    double[] MeanAnnualTemperature,
+    double[] RainShadow)
+{
+    internal double GetPotentialEvapotranspiration(int index) =>
+        Math.Clamp((MeanAnnualTemperature[index] + 8.0) / 42.0, 0.05, 1.0);
+
+    internal double GetPhysicalWetness(int index) =>
+        Math.Clamp(Precipitation[index] * 1.65 + Moisture[index] * 0.95, 0.0, 1.35);
+
+    internal double GetAridity(int index)
+    {
+        // Driven by un-normalized physical Precipitation and Moisture (not band-normalized BiomeMoisture)
+        // so globally arid vs humid worlds produce genuinely different water balances.
+        var physicalWetness = GetPhysicalWetness(index);
+        var dryness = Math.Clamp((0.55 - physicalWetness) / 0.55, 0.0, 1.0);
+        var warmth = Math.Clamp((MeanAnnualTemperature[index] + 4.0) / 30.0, 0.12, 1.0);
+        return Math.Clamp(dryness * (0.45 + warmth * 0.55) + RainShadow[index] * 0.18 * dryness, 0.0, 1.0);
     }
 }

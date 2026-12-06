@@ -1,3 +1,4 @@
+using MapRegionizer.Core.Climate;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
@@ -53,7 +54,8 @@ internal sealed class LakeConnector
         WaterSurfaceMap waterSurfaces,
         Dictionary<int, List<GridPoint>> lakeCells,
         HydrologyGenerationOptions options,
-        IGridTopology? gridTopology = null)
+        IGridTopology? gridTopology = null,
+        ClimateRunoffEstimate? climate = null)
     {
         gridTopology ??= new CylindricalXTopology(mask.Width, mask.Height);
         var result = new List<LakeOutlet>();
@@ -95,7 +97,16 @@ internal sealed class LakeConnector
             var kindBoost = body.Kind == WaterBodyKind.InlandSea ? 0.16 : 0.0;
             var strictness = Math.Clamp(options.LakeOutletStrictness, 0, 1);
             var endorheicBias = options.EndorheicBasinChance * (body.LakeLocation == LakeLocationKind.Plain ? 0.42 : 0.22);
-            var chance = Math.Clamp(originChance + sizeBoost + kindBoost - strictness * 0.25 - endorheicBias, 0.05, 0.92);
+            var climateAdjustment = 0.0;
+            if (climate is not null && shoreline.Count > 0)
+            {
+                var meanAridity = shoreline.Average(c => climate.GetAridity(c.Y * mask.Width + c.X));
+                var meanWetness = shoreline.Average(c => climate.GetPhysicalWetness(c.Y * mask.Width + c.X));
+                // Humid lakes naturally fill and overflow; arid lakes lose water to evaporation and stay closed.
+                climateAdjustment = (meanWetness - 0.45) * 0.42 - meanAridity * 0.48;
+            }
+
+            var chance = Math.Clamp(originChance + sizeBoost + kindBoost + climateAdjustment - strictness * 0.25 - endorheicBias, 0.05, 0.94);
             var hasOutlet = candidates.Count > 0 && HashUnit(body.Id.Value, body.CellCount, _seed + 7193) < chance;
             if (body.LakeOrigin == LakeOriginKind.VolcanicKarst && best.Breach > 8.0 + strictness * 18.0)
                 hasOutlet = false;

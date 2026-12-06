@@ -37,21 +37,4 @@ internal static class HydrologyRenderRules
     public static bool IsClosedLakeTarget(TargetRef target, HashSet<int> outletLakeIds) =>
         target.Kind is DrainageTargetKind.Lake or DrainageTargetKind.InlandSea &&
         (!target.TargetId.HasValue || !outletLakeIds.Contains(target.TargetId.Value));
-
-    // Legacy width-only rendering adapter. Generation passes the explicit
-    // topology so regional open edges cannot acquire an accidental seam.
-    public static MountainSourceSide RiverTargetSide(RiverSegment river, int width) =>
-        RiverTargetSide(river, new CylindricalXTopology(width, Math.Max(river.Source.Y, river.Mouth.Y) + 1));
-
-    public static MountainSourceSide RiverTargetSide(RiverSegment river, IGridTopology topology)
-    {
-        ArgumentNullException.ThrowIfNull(topology);
-        var dx = GridTopologyMath.WrappedDeltaX(topology, river.Mouth.X - river.Source.X);
-        var dy = river.Mouth.Y - river.Source.Y;
-        if (Math.Abs(dx) > Math.Abs(dy))
-            return dx < 0 ? MountainSourceSide.West : MountainSourceSide.East;
-        if (dy != 0)
-            return dy < 0 ? MountainSourceSide.North : MountainSourceSide.South;
-        return MountainSourceSide.None;
-    }
 }

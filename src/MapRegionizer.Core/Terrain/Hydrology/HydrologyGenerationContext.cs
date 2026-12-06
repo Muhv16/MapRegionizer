@@ -1,3 +1,4 @@
+using MapRegionizer.Core.Climate;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
@@ -15,13 +16,12 @@ internal sealed record HydrologyGenerationContext(
     IGridTopology GridTopology,
     IHydrologyBoundaryContext? Boundary = null,
     int WorldOriginX = 0,
-    int WorldOriginY = 0)
+    int WorldOriginY = 0,
+    ClimateRunoffEstimate? Climate = null)
 {
     public int Width => Mask.Width;
     public int Height => Mask.Height;
 }
-
-internal sealed record HydrologyFlowState(int[] FlowDirections, double[] Accumulation);
 
 internal sealed record HydrologyBasinState(int[] BasinIds, IReadOnlyList<DrainageBasin> Basins);
 
@@ -36,13 +36,4 @@ internal enum EndorheicRiverPolicy
     Suppress,
     EphemeralSmall,
     ForceOverflow
-}
-
-internal enum MountainSourceSide
-{
-    None,
-    North,
-    South,
-    West,
-    East
 }

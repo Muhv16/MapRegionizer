@@ -1,10 +1,10 @@
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
-using static MapRegionizer.Core.Terrain.HydrologyGridMath;
-using static MapRegionizer.Core.Terrain.HydrologyTerrainRules;
-using static MapRegionizer.Core.Terrain.HydrologyRenderRules;
 using static MapRegionizer.Core.Terrain.FlowAccumulationSolver;
+using static MapRegionizer.Core.Terrain.HydrologyGridMath;
+using static MapRegionizer.Core.Terrain.HydrologyRenderRules;
+using static MapRegionizer.Core.Terrain.HydrologyTerrainRules;
 
 namespace MapRegionizer.Core.Terrain;
 
@@ -31,15 +31,10 @@ internal sealed class RiverSegmentExtractor
         if (rivers.Count == 0)
             return [];
 
-        var radius = Math.Clamp((int)Math.Round(Math.Sqrt(width * height) / 82.0), 6, 12);
-        var accepted = new List<RiverSegment>();
-        foreach (var river in rivers.OrderByDescending(r => r.Discharge).ThenByDescending(r => r.Cells.Count))
-        {
-            if (ShouldSuppressNearStrongerRiver(river, accepted, width, radius, gridTopology))
-                continue;
-
-            accepted.Add(river);
-        }
+        var accepted = rivers
+            .OrderByDescending(r => r.Discharge)
+            .ThenByDescending(r => r.Cells.Count)
+            .ToList();
 
         if (maxEndorheicCount < int.MaxValue && accepted.Count > 0)
         {
@@ -57,7 +52,6 @@ internal sealed class RiverSegmentExtractor
             }
         }
 
-        var byId = accepted.ToDictionary(r => r.Id);
         var parentById = new Dictionary<int, int?>();
         var childrenById = accepted.ToDictionary(r => r.Id, _ => new List<int>());
         foreach (var river in accepted)
@@ -116,7 +110,7 @@ internal sealed class RiverSegmentExtractor
                     Math.Clamp(order / 4.0, 0.0, 1.0) * 0.14,
                     0.0,
                     1.0);
-                var isMajor = r.Discharge >= 220.0 && r.Cells.Count > shortLimit && !(r.MeanSlope > 16.0 && r.Discharge < 297.0) || order >= 3 || rank >= 0.72;
+                var isMajor = r.Discharge >= 180.0 && r.Cells.Count > shortLimit && !(r.MeanSlope > 16.0 && r.Discharge < 240.0) || order >= 3 || rank >= 0.68;
                 return r with
                 {
                     Order = order,
@@ -129,44 +123,6 @@ internal sealed class RiverSegmentExtractor
             .OrderByDescending(r => r.Discharge)
             .ThenBy(r => r.Id)
             .ToList();
-    }
-
-    internal static bool ShouldSuppressNearStrongerRiver(RiverSegment candidate, IReadOnlyList<RiverSegment> strongerRivers, int width, int radius) =>
-        ShouldSuppressNearStrongerRiver(candidate, strongerRivers, width, radius, new CylindricalXTopology(width, Math.Max(candidate.Source.Y, candidate.Mouth.Y) + 1));
-
-    internal static bool ShouldSuppressNearStrongerRiver(
-        RiverSegment candidate,
-        IReadOnlyList<RiverSegment> strongerRivers,
-        int width,
-        int radius,
-        IGridTopology gridTopology)
-    {
-        ArgumentNullException.ThrowIfNull(gridTopology);
-        if (candidate.Cells.Count < 6)
-            return false;
-
-        var candidateSide = RiverTargetSide(candidate, gridTopology);
-        foreach (var stronger in strongerRivers)
-        {
-            if (candidate.LandComponentId != stronger.LandComponentId)
-                continue;
-            if (candidate.Discharge > stronger.Discharge * 0.72)
-                continue;
-            if (candidateSide != RiverTargetSide(stronger, gridTopology))
-                continue;
-
-            var near = 0;
-            foreach (var cell in candidate.Cells)
-            {
-                if (stronger.Cells.Any(other => Distance(cell, other, gridTopology) <= radius))
-                    near++;
-            }
-
-            if (near / (double)candidate.Cells.Count >= 0.56)
-                return true;
-        }
-
-        return false;
     }
 
     internal List<RiverSegment> ExtractRivers(
@@ -184,7 +140,6 @@ internal sealed class RiverSegmentExtractor
         HashSet<int> validEndorheicBasins,
         HydrologyGenerationOptions options,
         List<RiverMouth> mouths,
-        IReadOnlyDictionary<int, IReadOnlyList<int>> forcedLongPaths,
         IReadOnlyList<LakeOutlet> outlets)
     {
         var width = mask.Width;
@@ -194,8 +149,8 @@ internal sealed class RiverSegmentExtractor
         var mouthsByTerminal = Enumerable.Range(0, riverTopology.CellsSpan.Length)
             .Where(riverTopology.Contains)
             .Where(i => riverTopology.GetDownstream(i) < 0)
-            .OrderByDescending(i => upstreamDepths[i])
-            .ThenByDescending(i => accumulation[i])
+            .OrderByDescending(i => accumulation[i])
+            .ThenByDescending(i => upstreamDepths[i])
             .ToList();
         var visited = new bool[riverTopology.CellsSpan.Length];
         var rivers = new List<RiverSegment>();
@@ -206,9 +161,6 @@ internal sealed class RiverSegmentExtractor
         var componentById = landComponents.Components.ToDictionary(c => c.Id);
         var nextRiverId = 1;
         var outletLakeIds = outlets.Where(o => o.HasOutlet).Select(o => o.LakeId.Value).ToHashSet();
-
-        foreach (var (mouthIndex, forcedPath) in forcedLongPaths.OrderByDescending(p => p.Value.Count))
-            TryAddRiverFromMouth(mouthIndex, isTributary: false, forcedPath, forceLong: true);
 
         foreach (var mouthIndex in mouthsByTerminal)
             TryAddRiverFromMouth(mouthIndex, isTributary: false);
@@ -224,8 +176,8 @@ internal sealed class RiverSegmentExtractor
                     var downstream = riverTopology.GetDownstream(i);
                     return downstream >= 0 && visited[downstream];
                 })
-                .OrderByDescending(i => upstreamDepths[i])
-                .ThenByDescending(i => accumulation[i])
+                .OrderByDescending(i => accumulation[i])
+                .ThenByDescending(i => upstreamDepths[i])
                 .ToList();
 
             foreach (var mouthIndex in tributaryMouths)
@@ -236,8 +188,8 @@ internal sealed class RiverSegmentExtractor
             .Where(i => riverTopology.Contains(i) && !visited[i])
             .Where(i => HasImmediateRenderableOutlet(i, riverTopology, flowDirections, lakeIds, mask, topology, visited, width, height, riverTopology.GridTopology) ||
                         upstreamDepths[i] >= 6)
-            .OrderByDescending(i => upstreamDepths[i])
-            .ThenByDescending(i => accumulation[i])
+            .OrderByDescending(i => accumulation[i])
+            .ThenByDescending(i => upstreamDepths[i])
             .ToList();
         foreach (var mouthIndex in remainingBranches)
         {
@@ -251,17 +203,13 @@ internal sealed class RiverSegmentExtractor
             .ThenBy(r => r.Id)
             .ToList();
 
-        bool TryAddRiverFromMouth(int mouthIndex, bool isTributary, IReadOnlyList<int>? forcedPath = null, bool forceLong = false)
+        bool TryAddRiverFromMouth(int mouthIndex, bool isTributary)
         {
             if (rivers.Count >= maxRivers || visited[mouthIndex] && !isTributary)
                 return false;
 
-            var minSourceAccumulation = Math.Max(3.0, accumulation[mouthIndex] * (isTributary ? 0.022 : 0.008));
-            var path = forcedPath is null
-                ? BuildMainstemPath(mouthIndex, upstream, upstreamDepths, accumulation, visited, riverTopology, lakeIds, minSourceAccumulation, width, preferDepth: true, riverTopology.GridTopology)
-                : forcedPath.Where(i => riverTopology.Contains(i) && (!visited[i] || i == mouthIndex)).ToList();
-            if (forcedPath is not null && !IsValidMouthToSourcePath(path, riverTopology))
-                path = BuildMainstemPath(mouthIndex, upstream, upstreamDepths, accumulation, visited, riverTopology, lakeIds, minSourceAccumulation, width, preferDepth: true, riverTopology.GridTopology);
+            var minSourceAccumulation = Math.Max(2.0, accumulation[mouthIndex] * (isTributary ? 0.015 : 0.006));
+            var path = BuildMainstemPath(mouthIndex, upstream, upstreamDepths, accumulation, visited, riverTopology, lakeIds, minSourceAccumulation, width, preferDepth: true, riverTopology.GridTopology);
             if (path.Count == 0)
                 return false;
 
@@ -269,7 +217,7 @@ internal sealed class RiverSegmentExtractor
             var cells = path.Select(i => new GridPoint(i % width, i / width)).ToList();
             var source = cells[0];
             var dryMouthCell = cells[^1];
-            var segmentOutletIndex = FindSegmentOutletIndex(mouthIndex, riverTopology, flowDirections, lakeIds, mask, topology, visited, width, height);
+            var segmentOutletIndex = FindSegmentOutletIndex(mouthIndex, riverTopology, flowDirections, lakeIds, mask, topology, visited, width, height, riverTopology.GridTopology);
             var segmentOutlet = new GridPoint(segmentOutletIndex % width, segmentOutletIndex / width);
             if (segmentOutletIndex != mouthIndex)
             {
@@ -285,6 +233,7 @@ internal sealed class RiverSegmentExtractor
                 }
                 dryMouthCell = cells[^1];
             }
+
             var segmentEndsInWater = segmentOutletIndex != mouthIndex && IsWaterTarget(segmentOutlet, mask, topology, lakeIds);
             var segmentEndsInConfluence = segmentOutletIndex != mouthIndex && !segmentEndsInWater;
             var terminalIndex = FindMouthTargetIndex(mouthIndex, flowDirections, lakeIds, mask, topology, width, height, riverTopology.GridTopology);
@@ -297,16 +246,16 @@ internal sealed class RiverSegmentExtractor
             var minLength = target.Kind == DrainageTargetKind.EndorheicDryBasin ? 8 : 12;
             if (cells.Count < minLength && target.Kind == DrainageTargetKind.EndorheicDryBasin && !EndsInWater(dryMouthCell, mask, topology, lakeIds))
                 return false;
-            if (!forceLong && isTributary && cells.Count < 4 && !segmentEndsInWater)
+            if (isTributary && cells.Count < 4 && !segmentEndsInWater)
                 return false;
-            if (!forceLong && cells.Count < 3 && segmentEndsInWater && accumulation[mouthIndex] < 70.0)
+            if (cells.Count < 3 && segmentEndsInWater && accumulation[mouthIndex] < 60.0)
                 return false;
-            if (!forceLong && cells.Count < 3 && !segmentEndsInWater && !segmentEndsInConfluence)
+            if (cells.Count < 3 && !segmentEndsInWater && !segmentEndsInConfluence)
                 return false;
-            if (!forceLong && cells.Count <= 2 && Distance(source, segmentOutlet, riverTopology.GridTopology) > 2.25)
+            if (cells.Count <= 2 && Distance(source, segmentOutlet, riverTopology.GridTopology) > 2.25)
                 return false;
-            var dynamicShortLimit = Math.Clamp((int)Math.Round(Math.Sqrt(width * height) / 34.0), 5, 8);
-            if (!forceLong && cells.Count <= dynamicShortLimit && accumulation[mouthIndex] < 120.0 && !segmentEndsInConfluence)
+            var dynamicShortLimit = Math.Clamp((int)Math.Round(Math.Sqrt(width * height) / 38.0), 4, 8);
+            if (cells.Count <= dynamicShortLimit && accumulation[mouthIndex] < 85.0 && !segmentEndsInConfluence)
                 return false;
 
             var discharge = accumulation[mouthIndex];
@@ -467,20 +416,6 @@ internal sealed class RiverSegmentExtractor
         return path;
     }
 
-    internal static bool IsValidMouthToSourcePath(IReadOnlyList<int> path, RiverTopologyGraph riverTopology)
-    {
-        if (path.Count == 0)
-            return false;
-
-        for (var i = 1; i < path.Count; i++)
-        {
-            if (riverTopology.GetDownstream(path[i]) != path[i - 1])
-                return false;
-        }
-
-        return true;
-    }
-
     internal static bool CanAddRiverForComponent(
         int componentId,
         Dictionary<int, LandComponent> componentById,
@@ -515,22 +450,22 @@ internal sealed class RiverSegmentExtractor
         var mountain = cells.Count == 0 ? 0 : cells.Average(p =>
             elevation.GetTerrainClass(p) is TerrainClassKind.Mountain or TerrainClassKind.Highland ? 1.0 : 0.0);
         var delta = cells.Count > 0 && elevation.GetTerrainClass(cells[^1]) == TerrainClassKind.DeltaCandidate;
-        if (delta && discharge > 150)
+        if (delta && discharge > 120)
             return RiverKind.Deltaic;
         if (mountain > 0.45 || meanSlope > 16.0)
             return RiverKind.Mountain;
         var riftish = cells.Count == 0 ? 0 : cells.Average(p => elevation.GetBasinInfluence(p) * 0.45 + elevation.GetFoothillInfluence(p) * 0.20);
-        return riftish > 0.46 && discharge > 80 ? RiverKind.Rift : RiverKind.Plain;
+        return riftish > 0.46 && discharge > 65 ? RiverKind.Rift : RiverKind.Plain;
     }
 
     internal static RiverMouthKind ClassifyMouth(ElevationMap elevation, GridPoint terminal, DrainageTargetKind targetKind, double discharge, double meanSlope, HydrologyGenerationOptions options)
     {
         if (targetKind is DrainageTargetKind.Lake or DrainageTargetKind.InlandSea or DrainageTargetKind.EndorheicDryBasin)
-            return discharge > 110 && meanSlope < 8.0 ? RiverMouthKind.InlandDelta : RiverMouthKind.SimpleMouth;
+            return discharge > 90 && meanSlope < 8.0 ? RiverMouthKind.InlandDelta : RiverMouthKind.SimpleMouth;
 
         var terrain = elevation.GetTerrainClass(Math.Clamp(terminal.X, 0, elevation.Width - 1), Math.Clamp(terminal.Y, 0, elevation.Height - 1));
         var deltaScore = (terrain == TerrainClassKind.DeltaCandidate ? 0.45 : 0.0)
-                         + Math.Clamp(discharge / 380.0, 0, 0.55)
+                         + Math.Clamp(discharge / 320.0, 0, 0.55)
                          + (meanSlope < 4.5 ? 0.22 : 0.0)
                          + options.DeltaFrequency * 0.12;
         if (deltaScore >= 0.82)
@@ -562,18 +497,6 @@ internal sealed class RiverSegmentExtractor
         }
 
         return result;
-    }
-
-    internal static double ComputeMeanSlope(ElevationMap elevation, IReadOnlyList<GridPoint> cells, GridPoint terminal, DrainageTargetKind targetKind)
-    {
-        if (cells.Count < 2)
-            return 0;
-
-        var source = elevation.GetHydrologyHeight(cells[0]);
-        var mouth = targetKind == DrainageTargetKind.Ocean
-            ? 0.0
-            : elevation.GetHydrologyHeight(terminal);
-        return Math.Max(0.0, source - mouth) / Math.Max(1, cells.Count - 1);
     }
 
     internal static bool EndsInWater(GridPoint point, MapMask mask, WaterBodyTopology topology, int[] lakeIds)
@@ -637,5 +560,4 @@ internal sealed class RiverSegmentExtractor
 
         return current;
     }
-
 }

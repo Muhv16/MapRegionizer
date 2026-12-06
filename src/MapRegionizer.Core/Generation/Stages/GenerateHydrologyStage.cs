@@ -1,3 +1,4 @@
+using MapRegionizer.Core.Climate;
 using MapRegionizer.Core.Terrain;
 
 namespace MapRegionizer.Core.Generation.Stages;
@@ -35,6 +36,21 @@ public sealed class GenerateHydrologyStage : IMapGenerationStage, ISpatialBounda
         var waterBodyTopology = context.WaterBodyTopology ?? throw new InvalidOperationException("Water body topology is required.");
         var generatedLakes = context.GeneratedLakes ?? throw new InvalidOperationException("Generated lakes are required.");
         var seed = context.Options.Seed ?? 0;
+
+        // Compute pre-hydrology climate precipitation, temperature, and rain-shadow fields
+        // so runoff, arid evaporation loss, lake water balance, and endorheic basins are climate-driven.
+        var climateGenerator = new ClimateGenerator(unchecked(seed * 397 ^ 0x5C11A7E));
+        var climateEstimate = climateGenerator.EstimatePreHydrologyClimate(
+            context.Mask,
+            baseElevation,
+            waterBodyTopology,
+            waterSurfaces,
+            context.SpatialContext,
+            context.Options.Climate,
+            context.ClimateWorldContext?.Boundary ?? context.ClimateBoundary,
+            context.WorldOriginX,
+            context.WorldOriginY);
+
         var generator = new HydrologyGenerator(unchecked(seed * 397 ^ 0x48D1F1));
         context.Hydrology = generator.Generate(
             context.Mask,
@@ -47,7 +63,8 @@ public sealed class GenerateHydrologyStage : IMapGenerationStage, ISpatialBounda
             out var carvedElevation,
             context.HydrologyBoundary,
             context.WorldOriginX,
-            context.WorldOriginY);
+            context.WorldOriginY,
+            climateEstimate);
 
         context.Elevation = carvedElevation ?? baseElevation;
     }

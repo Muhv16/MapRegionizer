@@ -1,3 +1,4 @@
+using MapRegionizer.Core.Climate;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Spatial;
 using static MapRegionizer.Core.Terrain.HydrologyGridMath;
@@ -7,7 +8,12 @@ namespace MapRegionizer.Core.Terrain;
 
 internal sealed class FlowAccumulationSolver
 {
-    internal static double[] BuildLocalRunoff(MapMask mask, ElevationMap elevation, WaterBodyTopology topology, GeneratedLakeMap generatedLakes)
+    internal static double[] BuildLocalRunoff(
+        MapMask mask,
+        ElevationMap elevation,
+        WaterBodyTopology topology,
+        GeneratedLakeMap generatedLakes,
+        ClimateRunoffEstimate? climate = null)
     {
         var runoff = new double[mask.Width * mask.Height];
         for (var y = 0; y < mask.Height; y++)
@@ -21,14 +27,39 @@ internal sealed class FlowAccumulationSolver
 
                 if (elevation.HasWaterSurface(point) && !generatedLakes.Contains(point) && !mask.IsLand(point))
                 {
-                    runoff[index] = 0.25;
+                    runoff[index] = climate is null
+                        ? 0.25
+                        : Math.Clamp(climate.Precipitation[index] * 0.45, 0.02, 0.45);
                     continue;
                 }
 
                 var height = Math.Max(0.0, elevation.GetBedElevation(point));
                 var terrain = elevation.GetTerrainClass(point);
-                var altitude = Math.Clamp(height / 2600.0, 0, 1) * 0.78;
-                var foothill = elevation.GetFoothillInfluence(point) * 0.58;
+                var altitude = Math.Clamp(height / 2600.0, 0, 1);
+
+                if (climate is not null)
+                {
+                    var physicalWetness = climate.GetPhysicalWetness(index);
+                    var temperature = climate.MeanAnnualTemperature[index];
+                    var aridity = climate.GetAridity(index);
+
+                    var foothill = elevation.GetFoothillInfluence(point);
+                    var basin = elevation.GetBasinInfluence(point);
+
+                    // Steep wet catchments shed a larger fraction of precipitation as surface runoff;
+                    // arid interiors lose most rainfall to evapotranspiration.
+                    var runoffEfficiency = Math.Clamp(0.72 + altitude * 0.62 + foothill * 0.24 - basin * 0.10, 0.45, 1.55);
+                    var effectiveRunoff = physicalWetness * 1.25 * runoffEfficiency * (1.0 - aridity * 0.62);
+
+                    // Frozen polar interiors release less liquid runoff than temperate/alpine meltwater zones.
+                    if (temperature < -12.0)
+                        effectiveRunoff *= Math.Clamp(1.0 + (temperature + 12.0) / 24.0, 0.28, 1.0);
+
+                    runoff[index] = Math.Clamp(effectiveRunoff, 0.02, 2.85);
+                    continue;
+                }
+
+                var foothillFallback = elevation.GetFoothillInfluence(point) * 0.58;
                 var pass = elevation.GetMountainPassPotential(point) * 0.42;
                 var rough = Math.Clamp(1.0 - Math.Abs(elevation.GetRoughness(point) - 0.48) * 1.45, 0.12, 1.0) * 0.32;
                 var basinEdge = elevation.GetBasinInfluence(point) * (terrain is TerrainClassKind.DryBasin ? -0.34 : 0.24);
@@ -43,11 +74,42 @@ internal sealed class FlowAccumulationSolver
                     TerrainClassKind.DesertPlateauCandidate => -0.22,
                     _ => 0.0
                 };
-                runoff[index] = Math.Clamp(0.42 + altitude + foothill + pass + rough + basinEdge + terrainBonus - ridgePenalty, 0.04, 2.75);
+                runoff[index] = Math.Clamp(0.42 + altitude * 0.78 + foothillFallback + pass + rough + basinEdge + terrainBonus - ridgePenalty, 0.04, 2.75);
             }
         }
 
         return runoff;
+    }
+
+    internal static double[] BuildTransmissionRetention(
+        MapMask mask,
+        int[] lakeIds,
+        ClimateRunoffEstimate? climate)
+    {
+        var length = mask.Width * mask.Height;
+        var retention = new double[length];
+        Array.Fill(retention, 1.0);
+        if (climate is null)
+            return retention;
+
+        for (var y = 0; y < mask.Height; y++)
+        {
+            var row = y * mask.Width;
+            for (var x = 0; x < mask.Width; x++)
+            {
+                var idx = row + x;
+                if (lakeIds[idx] > 0 || !mask.IsLand(new GridPoint(x, y)))
+                    continue;
+
+                // Channels crossing hot arid belts experience gradual evaporative transmission loss
+                // (~2.4%/cell in extreme desert, 0% in humid climates).
+                var aridity = climate.GetAridity(idx);
+                if (aridity > 0.15)
+                    retention[idx] = 1.0 - (aridity - 0.15) / 0.85 * 0.024;
+            }
+        }
+
+        return retention;
     }
 
     internal static double[] AccumulateFlow(int[] flowDirections, double[] localRunoff, int width, int height, IGridTopology? topology = null)

@@ -39,6 +39,7 @@ internal sealed class FluvialErosionSolver
         IReadOnlyList<LakeOutlet> outlets,
         Dictionary<int, List<GridPoint>> lakeCells,
         double[] localRunoff,
+        double[] transmissionRetention,
         IReadOnlySet<int> endorheicSinks)
     {
         var width = context.Width;
@@ -88,7 +89,7 @@ internal sealed class FluvialErosionSolver
                 context.WorldOriginY,
                 endorheicSinks);
 
-            AccumulateFromPopOrder(flood.FlowDirections, flood.PopOrder, flood.PopCount, localRunoff, accumulation, gridTopology);
+            AccumulateFromPopOrder(flood.FlowDirections, flood.PopOrder, flood.PopCount, localRunoff, transmissionRetention, accumulation, gridTopology);
 
             // Implicit Braun-Willett Stream Power incision along downstream-before-upstream popOrder.
             for (var p = 0; p < flood.PopCount; p++)
@@ -171,7 +172,7 @@ internal sealed class FluvialErosionSolver
             context.WorldOriginY,
             endorheicSinks);
 
-        AccumulateFromPopOrder(flood.FlowDirections, flood.PopOrder, flood.PopCount, localRunoff, accumulation, gridTopology);
+        AccumulateFromPopOrder(flood.FlowDirections, flood.PopOrder, flood.PopCount, localRunoff, transmissionRetention, accumulation, gridTopology);
 
         return new FluvialErosionResult(
             finalHydroSurface,
@@ -189,6 +190,7 @@ internal sealed class FluvialErosionSolver
         IReadOnlyList<LakeOutlet> outlets,
         Dictionary<int, List<GridPoint>> lakeCells,
         double[] localRunoff,
+        double[] transmissionRetention,
         double[] jitterX,
         double[] jitterY,
         IReadOnlySet<int> endorheicSinks)
@@ -213,7 +215,7 @@ internal sealed class FluvialErosionSolver
             endorheicSinks);
 
         var accumulation = new double[hydroSurface.Length];
-        AccumulateFromPopOrder(flood.FlowDirections, flood.PopOrder, flood.PopCount, localRunoff, accumulation, context.GridTopology);
+        AccumulateFromPopOrder(flood.FlowDirections, flood.PopOrder, flood.PopCount, localRunoff, transmissionRetention, accumulation, context.GridTopology);
 
         return new FluvialErosionResult(
             hydroSurface,
@@ -235,7 +237,8 @@ internal sealed class FluvialErosionSolver
             hydroSurface,
             lakeIds,
             context.Options,
-            context.GridTopology);
+            context.GridTopology,
+            context.Climate);
 
     internal static ElevationMap BuildCarvedElevation(
         ElevationMap original,
@@ -572,6 +575,7 @@ internal sealed class FluvialErosionSolver
         int[] popOrder,
         int popCount,
         double[] localRunoff,
+        double[] transmissionRetention,
         double[] accumulation,
         IGridTopology gridTopology)
     {
@@ -586,7 +590,7 @@ internal sealed class FluvialErosionSolver
 
             var v = DownstreamIndex(u, dir, gridTopology);
             if (v >= 0)
-                accumulation[v] += accumulation[u];
+                accumulation[v] += accumulation[u] * transmissionRetention[u];
         }
     }
 

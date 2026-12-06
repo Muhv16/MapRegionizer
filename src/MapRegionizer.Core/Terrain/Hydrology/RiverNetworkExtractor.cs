@@ -5,7 +5,7 @@ namespace MapRegionizer.Core.Terrain;
 
 internal sealed class RiverNetworkExtractor
 {
-    private readonly RiverSourceSelector _sourceSelector;
+    private readonly NaturalRiverNetworkSelector _networkSelector;
     private readonly RiverSegmentExtractor _segmentExtractor;
     private readonly RiverMeanderSimulator _meanderSimulator;
     private readonly IGridTopology _gridTopology;
@@ -13,62 +13,22 @@ internal sealed class RiverNetworkExtractor
     public RiverNetworkExtractor(int seed, IGridTopology? gridTopology = null)
     {
         _gridTopology = gridTopology ?? new CylindricalXTopology(1, 1);
-        _sourceSelector = new RiverSourceSelector(seed);
+        _networkSelector = new NaturalRiverNetworkSelector();
         _segmentExtractor = new RiverSegmentExtractor(gridTopology);
         _meanderSimulator = new RiverMeanderSimulator(seed, _gridTopology);
     }
 
     public byte[] SelectRiverCells(
         HydrologyGenerationContext context,
+        double[] hydroSurface,
         double[] accumulation,
         int[] flowDirections,
         int[] basinIds,
         HashSet<int> allowedRiverBasins,
         int[] lakeIds,
         LandComponentMap landComponents,
-        List<int>[]? upstreamCache = null) =>
-        _sourceSelector.SelectRiverCells(context.Mask, context.Elevation, context.Topology, context.GeneratedLakes, accumulation, flowDirections, basinIds, allowedRiverBasins, lakeIds, landComponents, context.Options, upstreamCache, context.GridTopology);
-
-    public void EnsureInlandSeaInflowRiverCells(
-        HydrologyGenerationContext context,
-        int[] flowDirections,
-        double[] accumulation,
-        int[] basinIds,
-        HashSet<int> allowedRiverBasins,
-        int[] lakeIds,
-        byte[] riverCells,
-        List<int>[]? upstreamCache = null,
-        int[]? upstreamDepthsCache = null) =>
-        ForcedLongRiverPlanner.EnsureInlandSeaInflowRiverCells(context.Mask, context.Topology, context.WaterSurfaces, flowDirections, accumulation, basinIds, allowedRiverBasins, lakeIds, riverCells, context.Options, upstreamCache, upstreamDepthsCache, context.GridTopology);
-
-    public IReadOnlyDictionary<int, IReadOnlyList<int>> BuildForcedLongRiverPaths(
-        HydrologyGenerationContext context,
-        int[] flowDirections,
-        double[] accumulation,
-        int[] basinIds,
-        IReadOnlyList<DrainageBasin> basins,
-        HashSet<int> allowedRiverBasins,
-        int[] lakeIds,
-        byte[] riverCells,
-        List<int>[]? upstreamCache = null,
-        int[]? upstreamDepthsCache = null) =>
-        ForcedLongRiverPlanner.BuildForcedLongRiverPaths(context.Mask, context.Topology, flowDirections, accumulation, basinIds, basins, allowedRiverBasins, lakeIds, riverCells, context.Options, upstreamCache, upstreamDepthsCache, context.GridTopology);
-
-    public void MarkForcedLongRiverCells(IReadOnlyDictionary<int, IReadOnlyList<int>> forcedLongPaths, byte[] riverCells, int[] lakeIds) =>
-        ForcedLongRiverPlanner.MarkForcedLongRiverCells(forcedLongPaths, riverCells, lakeIds);
-
-    public void AddMajorRiverTributaryCells(
-        HydrologyGenerationContext context,
-        int[] flowDirections,
-        double[] accumulation,
-        int[] basinIds,
-        HashSet<int> allowedRiverBasins,
-        int[] lakeIds,
-        byte[] riverCells,
-        IReadOnlyDictionary<int, IReadOnlyList<int>> forcedLongPaths,
-        List<int>[]? upstreamCache = null,
-        int[]? upstreamDepthsCache = null) =>
-        MajorTributaryInjector.AddMajorRiverTributaryCells(context.Mask, context.Topology, flowDirections, accumulation, basinIds, allowedRiverBasins, lakeIds, riverCells, forcedLongPaths, context.Options, upstreamCache, upstreamDepthsCache, context.GridTopology);
+        List<int>[] upstream) =>
+        _networkSelector.SelectRiverCells(context, hydroSurface, accumulation, flowDirections, basinIds, allowedRiverBasins, lakeIds, landComponents, upstream);
 
     public RiverTopologyGraph BuildTopology(int[] flowDirections, byte[] riverCells, int[] lakeIds, int width, int height) =>
         RiverTopologyGraph.Build(width, height, flowDirections, riverCells, lakeIds, _segmentExtractor.GridTopology);
@@ -84,9 +44,8 @@ internal sealed class RiverNetworkExtractor
         LandComponentMap landComponents,
         HashSet<int> validEndorheicBasins,
         List<RiverMouth> mouths,
-        IReadOnlyDictionary<int, IReadOnlyList<int>> forcedLongPaths,
         IReadOnlyList<LakeOutlet> outlets) =>
-        _segmentExtractor.ExtractRivers(context.Mask, context.Elevation, context.Topology, context.WaterSurfaces, topologyGraph, hydroSurface, flowDirections, accumulation, basinIds, lakeIds, landComponents, validEndorheicBasins, context.Options, mouths, forcedLongPaths, outlets);
+        _segmentExtractor.ExtractRivers(context.Mask, context.Elevation, context.Topology, context.WaterSurfaces, topologyGraph, hydroSurface, flowDirections, accumulation, basinIds, lakeIds, landComponents, validEndorheicBasins, context.Options, mouths, outlets);
 
     public List<RiverSegment> SimulateMeanders(
         HydrologyGenerationContext context,

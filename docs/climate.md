@@ -7,11 +7,12 @@ Climate is generated as a raster stage after hydrology. The model is intentional
 ```text
 Elevation
  -> WaterSurfaces
- -> Hydrology
- -> Climate
+ -> ClimateWorldContext
+ -> Hydrology (uses pre-hydrology climate precipitation/moisture/temperature estimate)
+ -> Climate (full climate with river corridors, wetlands, biomes)
 ```
 
-`GenerateClimateStage` depends on final terrain, water-body classification, water-surface metadata, and hydrology. It produces `ClimateMap`, which is exposed on `GeneratedMap.Climate` and `MapGenerationSession.Climate`.
+`GenerateClimateStage` depends on final terrain, water-body classification, water-surface metadata, and hydrology. It produces `ClimateMap`, which is exposed on `GeneratedMap.Climate` and `MapGenerationSession.Climate`. Before `GenerateClimateStage`, `GenerateHydrologyStage` invokes `ClimateGenerator.EstimatePreHydrologyClimate` (without river-corridor feedback) so river runoff, arid evaporation loss, lake outlets, and endorheic basins align with the world's physical precipitation, wind belts, and rain shadows.
 
 ## Domain Model
 

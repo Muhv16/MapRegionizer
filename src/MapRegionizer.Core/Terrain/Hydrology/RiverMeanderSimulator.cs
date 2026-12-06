@@ -168,7 +168,7 @@ internal sealed class RiverMeanderSimulator
             return curve;
 
         // 1. Taubin smoothing + lateral valley-floor snapping to remove raw grid stair-stepping.
-        SmoothAndSnapToValley(curve, mask, topology, hydroSurface, lakeIds, width, height, passes: 4);
+        SmoothAndSnapToValley(curve, river.Mouth, mask, topology, hydroSurface, lakeIds, width, height, passes: 4);
 
         // Build arc-parameterized reference baseline (initial valley centerline + floor elevations + discharge).
         var baseline = curve.ToList();
@@ -323,8 +323,8 @@ internal sealed class RiverMeanderSimulator
         }
 
         // Final light curvature polish (2 passes) so vertices flow seamlessly including
-        // after oxbow cutoffs and near confluence anchors.
-        PolishCurve(curve, mask, topology, lakeIds, width, height, passes: 2);
+        // after oxbow cutoffs, near confluence anchors, and entering water mouths.
+        PolishCurve(curve, river.Mouth, mask, topology, lakeIds, width, height, passes: 2);
 
         // Mild collinearity thinning while preserving smooth curvature (~0.5-1.2 cell spacing).
         return ThinNearlyCollinear(curve, maxDeviation: 0.025, maxSegmentLength: 1.25);
@@ -375,7 +375,11 @@ internal sealed class RiverMeanderSimulator
             var target = confluenceAnchor.Value;
             var prev = raw[^2];
             var dx = GridTopologyMath.WrappedDeltaX(_gridTopology, target.X - prev.X);
-            raw[^1] = new MapPoint(prev.X + dx, target.Y);
+            var snapped = new MapPoint(prev.X + dx, target.Y);
+            // Avoid a tiny hairpin back-step if the parent meandered right over the penultimate cell.
+            if (raw.Count >= 3 && Dist(prev, snapped) < 0.45)
+                raw.RemoveAt(raw.Count - 2);
+            raw[^1] = snapped;
         }
         else if (river.Mouth != cells[^1] && raw.Count >= 1)
         {
@@ -391,6 +395,7 @@ internal sealed class RiverMeanderSimulator
 
     private void SmoothAndSnapToValley(
         List<MapPoint> curve,
+        GridPoint mouthCell,
         MapMask mask,
         WaterBodyTopology topology,
         double[] hydroSurface,
@@ -436,7 +441,8 @@ internal sealed class RiverMeanderSimulator
                 }
 
                 var cand = new MapPoint(sx, sy);
-                buffer[i] = IsOnRenderableLand(cand, mask, topology, lakeIds, width, height) ? cand : curr;
+                var allowMouth = i >= count - 3;
+                buffer[i] = IsOnRenderableLandOrMouth(cand, mouthCell, allowMouth, mask, topology, lakeIds, width, height) ? cand : curr;
             }
 
             for (var i = 1; i < count - 1; i++)
@@ -456,7 +462,8 @@ internal sealed class RiverMeanderSimulator
                     curr.X - (avgX - curr.X) * 0.36,
                     curr.Y - (avgY - curr.Y) * 0.36);
 
-                buffer[i] = IsOnRenderableLand(cand, mask, topology, lakeIds, width, height) ? cand : curr;
+                var allowMouth = i >= count - 3;
+                buffer[i] = IsOnRenderableLandOrMouth(cand, mouthCell, allowMouth, mask, topology, lakeIds, width, height) ? cand : curr;
             }
 
             for (var i = 1; i < count - 1; i++)
@@ -773,6 +780,7 @@ internal sealed class RiverMeanderSimulator
 
     private void PolishCurve(
         List<MapPoint> curve,
+        GridPoint mouthCell,
         MapMask mask,
         WaterBodyTopology topology,
         int[] lakeIds,
@@ -794,7 +802,16 @@ internal sealed class RiverMeanderSimulator
                 var cand = new MapPoint(
                     curve[i - 1].X * 0.22 + curve[i].X * 0.56 + curve[i + 1].X * 0.22,
                     curve[i - 1].Y * 0.22 + curve[i].Y * 0.56 + curve[i + 1].Y * 0.22);
-                temp[i] = IsOnRenderableLand(cand, mask, topology, lakeIds, width, height) ? cand : curve[i];
+                var allowMouth = i >= count - 3;
+                if (IsOnRenderableLandOrMouth(cand, mouthCell, allowMouth, mask, topology, lakeIds, width, height))
+                {
+                    temp[i] = cand;
+                }
+                else
+                {
+                    var half = Lerp(curve[i], cand, 0.5);
+                    temp[i] = IsOnRenderableLandOrMouth(half, mouthCell, allowMouth, mask, topology, lakeIds, width, height) ? half : curve[i];
+                }
             }
 
             for (var i = 1; i < count - 1; i++)
@@ -962,6 +979,29 @@ internal sealed class RiverMeanderSimulator
             .ThenByDescending(r => r.Discharge)
             .ThenBy(r => r.Id)
             .ToList();
+    }
+
+    private bool IsOnRenderableLandOrMouth(
+        MapPoint pt,
+        GridPoint mouthCell,
+        bool allowMouthCell,
+        MapMask mask,
+        WaterBodyTopology topology,
+        int[] lakeIds,
+        int width,
+        int height)
+    {
+        if (IsOnRenderableLand(pt, mask, topology, lakeIds, width, height))
+            return true;
+        if (!allowMouthCell)
+            return false;
+        if (pt.Y < 0.05 || pt.Y > height - 0.05)
+            return false;
+        if (_gridTopology is not CylindricalXTopology && (pt.X < 0.05 || pt.X > width - 0.05))
+            return false;
+
+        var (cx, cy) = ResolveCellCoords(pt, width, height);
+        return cx == mouthCell.X && cy == mouthCell.Y;
     }
 
     private bool IsOnRenderableLand(
