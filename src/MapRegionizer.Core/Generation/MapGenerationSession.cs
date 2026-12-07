@@ -100,6 +100,7 @@ public sealed class MapGenerationSession
     public IReadOnlyList<Landmass> Landmasses => _context.Landmasses;
     public IReadOnlyList<WaterBody> WaterBodies => _context.WaterBodies;
     public WaterBodyTopology? WaterBodyTopology => _context.WaterBodyTopology;
+    public MaritimeZoneMap? MaritimeZones => _context.MaritimeZones;
     public IReadOnlyList<MapRegion> RawRegions => _context.RawRegions;
     public RegionDraft? RegionDraft => _context.RegionDraft;
     public bool UsesExternalRegionDraft => _context.ExternalRegionDraft is not null;

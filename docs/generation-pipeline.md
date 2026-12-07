@@ -460,6 +460,7 @@ The following sections describe the built-in Core pipeline. They are a reference
 | `Landmasses`               | Extracted land geometry.                                  |
 | `WaterBodies`              | Extracted water geometry.                                 |
 | `WaterBodyTopology`        | Classification and topology of water bodies.              |
+| `MaritimeZones`            | Segmented oceans, seas, gulfs, straits, and polygons.     |
 | `TectonicHistory`          | Generated tectonic history.                               |
 | `CrustFields`              | Generated crust properties.                               |
 | `PlateDomains`             | Tectonic plate-domain data.                               |
@@ -487,6 +488,7 @@ The default pipeline registers the following stages:
 ExtractLandmassesStage
 ExtractWaterBodiesStage
 ClassifyWaterBodiesStage
+GenerateMaritimeZonesStage
 
 GenerateTectonicWorldContextStage
 GenerateTectonicHistoryStage
@@ -521,6 +523,7 @@ DistortRegionBoundariesStage
 | `ExtractLandmassesStage`             | `Mask`, `SpatialContext`                                                                                                                                                           | `Landmasses`                 |
 | `ExtractWaterBodiesStage`            | `Landmasses`, `SpatialContext`                                                                                                                                                     | `WaterBodies`                |
 | `ClassifyWaterBodiesStage`           | `Mask`, `Landmasses`, `WaterBodies`, `SpatialContext`                                                                                                                              | `WaterBodyTopology`          |
+| `GenerateMaritimeZonesStage`         | `Mask`, `WaterBodyTopology`, `SpatialContext`                                                                                                                                      | `MaritimeZones`              |
 | `GenerateTectonicWorldContextStage`  | `SpatialContext`, `WorldSeed`                                                                                                                                                      | `TectonicWorldContext`       |
 | `GenerateTectonicHistoryStage`       | `Mask`, `Landmasses`, `WaterBodies`, `SpatialContext`, `TectonicWorldContext`                                                                                                      | `TectonicHistory`            |
 | `GenerateCrustFieldsStage`           | `Mask`, `TectonicHistory`, `SpatialContext`, `TectonicWorldContext`                                                                                                                | `CrustFields`                |

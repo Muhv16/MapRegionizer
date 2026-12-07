@@ -67,6 +67,15 @@ public static class MapImageRenderer
         return RenderedImage.FromImageSharp(image);
     }
 
+    public static void RenderMaritimeZonesToFile(GeneratedMap map, string filePath, MaritimeZoneRenderOptions? options = null, AvifEncodeOptions? avifOptions = null)
+        => MaritimeZoneRenderer.RenderMaritimeZonesToFile(map, filePath, options, avifOptions);
+
+    public static RenderedImage RenderMaritimeZones(GeneratedMap map, MaritimeZoneRenderOptions? options = null)
+    {
+        using var image = MaritimeZoneRenderer.RenderMaritimeZones(map, options);
+        return RenderedImage.FromImageSharp(image);
+    }
+
     public static void RenderElevationDebugToFiles(
         GeneratedMap map,
         string outputDirectory,

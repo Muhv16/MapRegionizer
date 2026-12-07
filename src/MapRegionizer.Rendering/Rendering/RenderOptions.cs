@@ -279,6 +279,21 @@ public sealed class TectonicFeatureRenderOptions : TectonicPlateRenderOptions
     public RgbaColor UnknownFeatureColor { get; init; } = RgbaColor.LightGray;
 }
 
+public sealed class MaritimeZoneRenderOptions
+{
+    public float Scale { get; init; } = 1;
+    public float ZoneBorderWidth { get; init; } = 1.25f;
+    public bool DrawZoneBorders { get; init; } = true;
+    public RgbaColor LandColor { get; init; } = RenderingColor.FromRgb(234, 229, 214);
+    public RgbaColor InlandWaterColor { get; init; } = RenderingColor.FromRgb(105, 134, 152);
+    public RgbaColor OceanColor { get; init; } = RenderingColor.FromRgb(26, 72, 134);
+    public RgbaColor SeaColor { get; init; } = RenderingColor.FromRgb(49, 132, 178);
+    public RgbaColor GulfColor { get; init; } = RenderingColor.FromRgb(88, 184, 188);
+    public RgbaColor StraitColor { get; init; } = RenderingColor.FromRgb(232, 154, 62);
+    public RgbaColor ZoneBorderColor { get; init; } = RenderingColor.FromRgba(245, 250, 255, 210);
+    public RgbaColor CoastlineColor { get; init; } = RenderingColor.FromRgb(92, 86, 74);
+}
+
 public readonly record struct RiverWidthScale(double Low, double High);
 
 public enum ClimateRenderMode

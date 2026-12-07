@@ -43,7 +43,9 @@ public sealed record MapGenerationArtifactPaths(
     string? RegionsSummaryJson,
     string SummaryJson,
     string? RegionDraftGeoJson = null,
-    string? MapPackageJson = null);
+    string? MapPackageJson = null,
+    string? MaritimeZonesImage = null,
+    string? MaritimeZonesGeoJson = null);
 
 public sealed record MapGenerationRunSummary(
     DateTimeOffset GeneratedAtUtc,
@@ -120,4 +122,9 @@ public sealed record MapGenerationMapSummary(
     int? RegionRasterWidth,
     int? RegionRasterHeight,
     int? RegionRasterAssignedLandPixelCount,
-    int? RegionRasterWaterOrOutsidePixelCount);
+    int? RegionRasterWaterOrOutsidePixelCount,
+    int? MaritimeZoneCount = null,
+    int? MaritimeOceanCount = null,
+    int? MaritimeSeaCount = null,
+    int? MaritimeGulfCount = null,
+    int? MaritimeStraitCount = null);

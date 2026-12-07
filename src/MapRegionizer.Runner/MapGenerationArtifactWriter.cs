@@ -63,6 +63,7 @@ public static class MapGenerationArtifactWriter
         var hasHydrology = map.Hydrology is not null;
         var hasClimate = map.Climate is not null;
         var hasRegionRaster = map.RegionRaster is not null;
+        var hasMaritimeZones = map.MaritimeZones is not null;
         var imageExtension = imageFormat switch
         {
             RenderedImageFormat.Png => ".png",
@@ -105,7 +106,9 @@ public static class MapGenerationArtifactWriter
             RegionsBin: hasRegionRaster ? Path.Combine(outputDirectory, "regions.bin") : null,
             RegionsSummaryJson: hasRegionRaster ? Path.Combine(outputDirectory, "regions.summary.json") : null,
             SummaryJson: Path.Combine(outputDirectory, "summary.json"),
-            MapPackageJson: Path.Combine(outputDirectory, "map-package.json"));
+            MapPackageJson: Path.Combine(outputDirectory, "map-package.json"),
+            MaritimeZonesImage: hasMaritimeZones ? Path.Combine(outputDirectory, $"maritime-zones{imageExtension}") : null,
+            MaritimeZonesGeoJson: hasMaritimeZones ? Path.Combine(outputDirectory, "maritime-zones.geojson") : null);
     }
 
     private static void WriteArtifacts(
@@ -200,6 +203,14 @@ public static class MapGenerationArtifactWriter
         GeoJsonMapWriter.WriteRegionsToFile(map, artifacts.RegionsGeoJson, outputOptions);
         GeoJsonMapWriter.WriteLandmassesToFile(map, artifacts.LandmassesGeoJson, outputOptions);
         GeoJsonMapWriter.WriteWaterBodiesToFile(map, artifacts.WaterBodiesGeoJson, outputOptions);
+        if (map.MaritimeZones is not null)
+        {
+            MapImageRenderer.RenderMaritimeZonesToFile(map, artifacts.MaritimeZonesImage!, new MaritimeZoneRenderOptions
+            {
+                Scale = renderOptions.Scale
+            }, avifOptions);
+            GeoJsonMapWriter.WriteMaritimeZonesToFile(map, artifacts.MaritimeZonesGeoJson!, outputOptions);
+        }
         MapPackageWriter.WriteToFile(map, artifacts.MapPackageJson!);
 
         if (map.RegionRaster is not null)
@@ -314,7 +325,12 @@ public static class MapGenerationArtifactWriter
                 map.RegionRaster?.Width,
                 map.RegionRaster?.Height,
                 assignedRegionPixels,
-                waterOrOutsidePixels),
+                waterOrOutsidePixels,
+                map.MaritimeZones?.Zones.Count,
+                map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Ocean),
+                map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Sea),
+                map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Gulf),
+                map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Strait)),
             artifacts);
     }
 

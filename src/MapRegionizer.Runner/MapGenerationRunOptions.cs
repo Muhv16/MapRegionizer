@@ -100,6 +100,20 @@ public sealed class MapGenerationRunOptions
     public double OceanSeaMinAreaRatio { get; set; } = 0.12;
     public double InlandSeaMinAreaRatio { get; set; } = 0.015;
     public int OceanSeaNearOceanMaxDistanceCells { get; set; } = 13;
+    public double MaritimeMaxStraitWidthRatio { get; set; } = 0.042;
+    public double MaritimeSameLandmassStraitDetourRatio { get; set; } = 4.0;
+    public double MaritimeStraitGrowthWidthMultiplier { get; set; } = 1.55;
+    public double MaritimeMinBarrierIslandAreaRatio { get; set; } = 0.0004;
+    public double MaritimeBasinMergeConstrictionRatio { get; set; } = 0.74;
+    public double MaritimeMinBasinAreaRatio { get; set; } = 0.0035;
+    public double MaritimeOceanMinAreaRatio { get; set; } = 0.10;
+    public double MaritimeOceanMinClearanceRatio { get; set; } = 0.075;
+    public double MaritimeOceanMaxEnclosure { get; set; } = 0.56;
+    public double MaritimeGulfMaxAreaRatio { get; set; } = 0.065;
+    public double MaritimeGulfMinEnclosure { get; set; } = 0.45;
+    public double MaritimeEnclosureHorizonRatio { get; set; } = 0.18;
+    public int MaritimeMaxAnalysisDimension { get; set; } = 1024;
+    public int MaritimeInternalBoundarySmoothingIterations { get; set; } = 2;
     public int? PlateCount { get; set; }
     public int? HotspotCount { get; set; }
     public double ContinentalSeedRatio { get; set; } = 0.4;
@@ -245,6 +259,23 @@ public sealed class MapGenerationRunOptions
                 OceanSeaMinAreaRatio = OceanSeaMinAreaRatio,
                 InlandSeaMinAreaRatio = InlandSeaMinAreaRatio,
                 OceanSeaNearOceanMaxDistanceCells = OceanSeaNearOceanMaxDistanceCells
+            },
+            MaritimeZones = new MaritimeZoneGenerationOptions
+            {
+                MaxStraitWidthRatio = MaritimeMaxStraitWidthRatio,
+                SameLandmassStraitDetourRatio = MaritimeSameLandmassStraitDetourRatio,
+                StraitGrowthWidthMultiplier = MaritimeStraitGrowthWidthMultiplier,
+                MinBarrierIslandAreaRatio = MaritimeMinBarrierIslandAreaRatio,
+                BasinMergeConstrictionRatio = MaritimeBasinMergeConstrictionRatio,
+                MinBasinAreaRatio = MaritimeMinBasinAreaRatio,
+                OceanMinAreaRatio = MaritimeOceanMinAreaRatio,
+                OceanMinClearanceRatio = MaritimeOceanMinClearanceRatio,
+                OceanMaxEnclosure = MaritimeOceanMaxEnclosure,
+                GulfMaxAreaRatio = MaritimeGulfMaxAreaRatio,
+                GulfMinEnclosure = MaritimeGulfMinEnclosure,
+                EnclosureHorizonRatio = MaritimeEnclosureHorizonRatio,
+                MaxAnalysisDimension = MaritimeMaxAnalysisDimension,
+                InternalBoundarySmoothingIterations = MaritimeInternalBoundarySmoothingIterations
             },
             Boundaries = new BoundaryDistortionOptions
             {

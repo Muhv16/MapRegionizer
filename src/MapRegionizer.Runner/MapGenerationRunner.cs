@@ -179,6 +179,7 @@ public sealed class MapGenerationRunner
             Debug = options.Debug,
             ShapeExtraction = options.ShapeExtraction,
             WaterBodies = options.WaterBodies,
+            MaritimeZones = options.MaritimeZones,
             Regions = options.Regions,
             ProjectionMode = options.ProjectionMode,
             TectonicPlates = options.TectonicPlates,

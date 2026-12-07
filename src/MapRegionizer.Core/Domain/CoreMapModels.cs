@@ -78,7 +78,8 @@ public sealed record GeneratedMap
         RegionRaster? RegionRaster = null,
         MapSpatialReference? SpatialReference = null,
         RequestedDomain? RequestedDomain = null,
-        WorkingDomain? WorkingDomain = null)
+        WorkingDomain? WorkingDomain = null,
+        MaritimeZoneMap? MaritimeZones = null)
         : this(
             Bounds,
             Landmasses,
@@ -95,6 +96,7 @@ public sealed record GeneratedMap
             SpatialReference,
             RequestedDomain,
             WorkingDomain,
+            MaritimeZones,
             isLegacyCompatibilityRequest: false,
             initializeCanonical: true)
     {
@@ -116,6 +118,7 @@ public sealed record GeneratedMap
         MapSpatialReference? SpatialReference,
         RequestedDomain? RequestedDomain,
         WorkingDomain? WorkingDomain,
+        MaritimeZoneMap? MaritimeZones,
         bool isLegacyCompatibilityRequest)
         : this(
             Bounds,
@@ -133,6 +136,7 @@ public sealed record GeneratedMap
             SpatialReference,
             RequestedDomain,
             WorkingDomain,
+            MaritimeZones,
             isLegacyCompatibilityRequest,
             initializeCanonical: true)
     {
@@ -154,6 +158,7 @@ public sealed record GeneratedMap
         MapSpatialReference? SpatialReference,
         RequestedDomain? RequestedDomain,
         WorkingDomain? WorkingDomain,
+        MaritimeZoneMap? MaritimeZones,
         bool isLegacyCompatibilityRequest,
         bool initializeCanonical)
     {
@@ -171,6 +176,7 @@ public sealed record GeneratedMap
         this.SpatialReference = SpatialReference;
         this.RequestedDomain = RequestedDomain;
         this.WorkingDomain = WorkingDomain;
+        this.MaritimeZones = MaritimeZones;
         if (!Enum.IsDefined(WorldContextMode))
             throw new ArgumentOutOfRangeException(nameof(WorldContextMode));
         this.WorldContextMode = WorldContextMode;
@@ -211,6 +217,7 @@ public sealed record GeneratedMap
             SpatialReference,
             RequestedDomain,
             WorkingDomain,
+            MaritimeZones: null,
             GenerationMode == RegionalGenerationMode.Legacy,
             initializeCanonical: true)
     {
@@ -223,6 +230,7 @@ public sealed record GeneratedMap
     public TectonicPlateMap? TectonicPlates { get; init; }
     public ElevationMap? Elevation { get; init; }
     public WaterBodyTopology? WaterBodyTopology { get; init; }
+    public MaritimeZoneMap? MaritimeZones { get; init; }
     public WaterSurfaceMap? WaterSurfaces { get; init; }
     public HydrologyMap? Hydrology { get; init; }
     public ClimateMap? Climate { get; init; }

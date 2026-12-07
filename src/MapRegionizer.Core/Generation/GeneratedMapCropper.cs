@@ -35,6 +35,7 @@ internal static class GeneratedMapCropper
                 RequestedSpatialReference(context, requested),
                 requested,
                 working,
+                CloneMaritimeZones(context.MaritimeZones),
                 context.IsLegacyCompatibilityRequest);
         }
 
@@ -55,6 +56,7 @@ internal static class GeneratedMapCropper
             RequestedSpatialReference(context, requested),
             requested,
             working,
+            CropMaritimeZones(context.MaritimeZones, context, requested),
             context.IsLegacyCompatibilityRequest);
     }
 
@@ -698,6 +700,114 @@ internal static class GeneratedMapCropper
             return null;
         var arrays = CropOffsets(source.Width, source.Height, context, requested);
         return new RegionRaster(requested.Width, requested.Height, Crop(source.RegionIdsSpan, source.Width, arrays));
+    }
+
+    private static MaritimeZoneMap? CloneMaritimeZones(MaritimeZoneMap? source)
+    {
+        if (source is null)
+            return null;
+
+        var zones = source.Zones
+            .Select(zone => zone with
+            {
+                Shape = zone.Shape.Copy(),
+                NeighborIds = zone.NeighborIds.ToArray()
+            })
+            .ToArray();
+        return new MaritimeZoneMap(
+            source.Width,
+            source.Height,
+            source.ZoneIdsSpan.ToArray(),
+            source.ZoneKindsSpan.ToArray(),
+            zones,
+            source.Connections.ToArray());
+    }
+
+    private static MaritimeZoneMap? CropMaritimeZones(MaritimeZoneMap? source, MapGenerationContext context, RequestedDomain requested)
+    {
+        if (source is null)
+            return null;
+
+        var arrays = CropOffsets(source.Width, source.Height, context, requested);
+        var croppedIds = Crop(source.ZoneIdsSpan, source.Width, arrays);
+        var croppedKinds = Crop(source.ZoneKindsSpan, source.Width, arrays);
+        var units = context.SpatialReference.UnitsPerCell;
+        var envelope = new Envelope(
+            arrays.OffsetX * units,
+            (arrays.OffsetX + requested.Width) * units,
+            arrays.OffsetY * units,
+            (arrays.OffsetY + requested.Height) * units);
+        var clipBox = context.GeometryFactory.ToGeometry(envelope);
+
+        var counts = new Dictionary<int, int>();
+        var totalOceanic = 0;
+        for (var i = 0; i < croppedIds.Length; i++)
+        {
+            var zid = croppedIds[i];
+            if (zid <= 0)
+                continue;
+            counts[zid] = counts.GetValueOrDefault(zid) + 1;
+            totalOceanic++;
+        }
+
+        var survivingIds = new HashSet<int>();
+        var croppedZones = new List<MaritimeZone>();
+        foreach (var zone in source.Zones)
+        {
+            if (!counts.TryGetValue(zone.Id.Value, out var cellCount) || cellCount <= 0)
+                continue;
+
+            var clipped = zone.Shape.Intersection(clipBox);
+            var polygons = EnumeratePolygons(clipped)
+                .Where(poly => !poly.IsEmpty && poly.Area > 1e-10)
+                .Select(poly => TranslatePolygon(poly, -arrays.OffsetX * units, -arrays.OffsetY * units, context.GeometryFactory))
+                .ToArray();
+
+            if (polygons.Length == 0)
+                continue;
+
+            Geometry shape = polygons.Length == 1
+                ? polygons[0]
+                : context.GeometryFactory.CreateMultiPolygon(polygons);
+
+            var translatedLabel = new MapPoint(
+                zone.LabelPoint.X - arrays.OffsetX * units,
+                zone.LabelPoint.Y - arrays.OffsetY * units);
+            if (translatedLabel.X < 0 || translatedLabel.X > requested.Width * units ||
+                translatedLabel.Y < 0 || translatedLabel.Y > requested.Height * units)
+            {
+                var interior = shape.InteriorPoint;
+                translatedLabel = new MapPoint(interior.X, interior.Y);
+            }
+
+            survivingIds.Add(zone.Id.Value);
+            croppedZones.Add(zone with
+            {
+                Shape = shape,
+                CellCount = cellCount,
+                AreaRatio = totalOceanic > 0 ? cellCount / (double)totalOceanic : 0.0,
+                LabelPoint = translatedLabel
+            });
+        }
+
+        var croppedConnections = source.Connections
+            .Where(conn => survivingIds.Contains(conn.ZoneA.Value) && survivingIds.Contains(conn.ZoneB.Value))
+            .ToArray();
+
+        var filteredZones = croppedZones
+            .Select(zone => zone with
+            {
+                NeighborIds = zone.NeighborIds.Where(n => survivingIds.Contains(n.Value)).ToArray()
+            })
+            .ToArray();
+
+        return new MaritimeZoneMap(
+            requested.Width,
+            requested.Height,
+            croppedIds,
+            croppedKinds,
+            filteredZones,
+            croppedConnections);
     }
 
     private static (int OffsetX, int OffsetY, int Width, int Height) CropOffsets(int sourceWidth, int sourceHeight, MapGenerationContext context, RequestedDomain requested)

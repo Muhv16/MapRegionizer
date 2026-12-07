@@ -32,6 +32,8 @@ regions.geojson
 region-draft.geojson (when requested)
 landmasses.geojson
 water-bodies.geojson
+maritime-zones.png
+maritime-zones.geojson
 map-package.json
 tectonic-plates.json
 elevation.json
@@ -121,6 +123,13 @@ The default and `-Full` modes restore, verify formatting, build, test, generate 
 --max-offset <number>
 --min-line-length-to-curve <number>
 --projection equirectangular-world|flat|regional
+--maritime-max-strait-width-ratio <number>
+--maritime-strait-detour-ratio <number>
+--maritime-basin-merge-ratio <0..1>
+--maritime-min-basin-area-ratio <number>
+--maritime-ocean-min-area-ratio <number>
+--maritime-gulf-max-area-ratio <number>
+--maritime-max-analysis-dimension <int>
 --plate-count <int>
 --hotspot-count <int>
 --generate-small-lakes <bool>

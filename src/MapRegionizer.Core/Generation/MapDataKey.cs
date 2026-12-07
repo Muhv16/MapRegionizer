@@ -19,6 +19,7 @@ public static class MapDataKeys
     public static readonly MapDataKey Landmasses = new("landmasses");
     public static readonly MapDataKey WaterBodies = new("waterBodies");
     public static readonly MapDataKey WaterBodyTopology = new("waterBodyTopology");
+    public static readonly MapDataKey MaritimeZones = new("maritimeZones");
     public static readonly MapDataKey RegionDraft = new("regionDraft");
     public static readonly MapDataKey RawRegions = new("rawRegions");
     public static readonly MapDataKey Regions = new("regions");
@@ -44,6 +45,7 @@ public static class MapStageIds
     public const string ExtractLandmasses = "extractLandmasses";
     public const string ExtractWaterBodies = "extractWaterBodies";
     public const string ClassifyWaterBodies = "classifyWaterBodies";
+    public const string GenerateMaritimeZones = "generateMaritimeZones";
     public const string GenerateRegions = "generateRegions";
     public const string CanonicalizeRegionDraft = "canonicalizeRegionDraft";
     public const string DistortRegionBoundaries = "distortRegionBoundaries";

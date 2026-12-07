@@ -226,6 +226,7 @@ public sealed class MapGenerationContext
     public IReadOnlyList<Landmass>? ExternalLandmasses { get; private set; }
     public List<WaterBody> WaterBodies { get; } = [];
     public WaterBodyTopology? WaterBodyTopology { get; set; }
+    public MaritimeZoneMap? MaritimeZones { get; set; }
     public List<MapRegion> RawRegions { get; } = [];
     public RegionDraft? RegionDraft { get; set; }
     public RegionDraft? ExternalRegionDraft { get; private set; }
@@ -345,6 +346,8 @@ public sealed class MapGenerationContext
             WaterBodies.Clear();
         else if (key == MapDataKeys.WaterBodyTopology)
             WaterBodyTopology = null;
+        else if (key == MapDataKeys.MaritimeZones)
+            MaritimeZones = null;
         else if (key == MapDataKeys.RawRegions)
         {
             RawRegions.Clear();

@@ -32,6 +32,7 @@ public sealed class MapGenerationOptions
     public bool Debug { get; init; }
     public ShapeExtractionOptions ShapeExtraction { get; init; } = new();
     public WaterBodyClassificationOptions WaterBodies { get; init; } = new();
+    public MaritimeZoneGenerationOptions MaritimeZones { get; init; } = new();
     public RegionGenerationOptions Regions { get; init; } = new();
     public BoundaryDistortionOptions Boundaries { get; init; } = new();
     [Obsolete("Use Spatial.Projection is represented by WorldModel, Coverage, GridMapping, and Topology.")]
@@ -63,6 +64,7 @@ public sealed class MapGenerationOptions
             Debug = Debug,
             ShapeExtraction = ShapeExtraction,
             WaterBodies = WaterBodies,
+            MaritimeZones = MaritimeZones,
             Regions = Regions,
             Boundaries = Boundaries,
             ProjectionMode = ProjectionMode,
@@ -87,6 +89,7 @@ public sealed class MapGenerationOptions
         EffectiveSpatial.Validate();
         ShapeExtraction.Validate();
         WaterBodies.Validate();
+        MaritimeZones.Validate();
         Regions.Validate();
         Boundaries.Validate();
         TectonicPlates.Validate();

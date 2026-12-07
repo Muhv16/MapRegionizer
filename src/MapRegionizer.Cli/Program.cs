@@ -38,6 +38,8 @@ static int Run(string[] args)
         Console.WriteLine($"Regions: {result.Summary.Map.RegionCount}");
         Console.WriteLine($"Landmasses: {result.Summary.Map.LandmassCount}");
         Console.WriteLine($"Water bodies: {result.Summary.Map.WaterBodyCount}");
+        if (result.Summary.Map.MaritimeZoneCount is { } maritimeCount)
+            Console.WriteLine($"Maritime zones: {maritimeCount} (oceans: {result.Summary.Map.MaritimeOceanCount}, seas: {result.Summary.Map.MaritimeSeaCount}, gulfs: {result.Summary.Map.MaritimeGulfCount}, straits: {result.Summary.Map.MaritimeStraitCount})");
         if (result.Summary.Map.TectonicPlateCount is { } plates)
             Console.WriteLine($"Tectonic plates: {plates}");
         if (result.Summary.Map.MinElevationMeters is { } minElevation &&
@@ -244,6 +246,27 @@ static MapGenerationRunOptions ParseGenerateOptions(string[] args)
                 break;
             case "plate-count":
                 options.PlateCount = ParseInt(value, name);
+                break;
+            case "maritime-max-strait-width-ratio":
+                options.MaritimeMaxStraitWidthRatio = ParseDouble(value, name);
+                break;
+            case "maritime-strait-detour-ratio":
+                options.MaritimeSameLandmassStraitDetourRatio = ParseDouble(value, name);
+                break;
+            case "maritime-basin-merge-ratio":
+                options.MaritimeBasinMergeConstrictionRatio = ParseDouble(value, name);
+                break;
+            case "maritime-min-basin-area-ratio":
+                options.MaritimeMinBasinAreaRatio = ParseDouble(value, name);
+                break;
+            case "maritime-ocean-min-area-ratio":
+                options.MaritimeOceanMinAreaRatio = ParseDouble(value, name);
+                break;
+            case "maritime-gulf-max-area-ratio":
+                options.MaritimeGulfMaxAreaRatio = ParseDouble(value, name);
+                break;
+            case "maritime-max-analysis-dimension":
+                options.MaritimeMaxAnalysisDimension = ParseInt(value, name);
                 break;
             case "hotspot-count":
                 options.HotspotCount = ParseInt(value, name);
@@ -510,6 +533,13 @@ static void PrintGenerateUsage()
     Console.WriteLine("  --max-offset <number>            Boundary max offset. Default: 3.25.");
     Console.WriteLine("  --min-line-length-to-curve <n>   Boundary curve threshold. Default: 7.");
     Console.WriteLine("  --projection <mode>              equirectangular-world, flat, regional.");
+    Console.WriteLine("  --maritime-max-strait-width-ratio <number>  Max strait width as fraction of sqrt(W*H). Default: 0.042.");
+    Console.WriteLine("  --maritime-strait-detour-ratio <number>     Min coast-arc/chord ratio for same-landmass straits. Default: 4.");
+    Console.WriteLine("  --maritime-basin-merge-ratio <0..1>         Watershed constriction ratio for merging basins. Default: 0.74.");
+    Console.WriteLine("  --maritime-min-basin-area-ratio <number>    Min basin area share of oceanic water. Default: 0.0035.");
+    Console.WriteLine("  --maritime-ocean-min-area-ratio <number>    Min ocean area share of oceanic water. Default: 0.10.");
+    Console.WriteLine("  --maritime-gulf-max-area-ratio <number>     Max gulf area share of oceanic water. Default: 0.065.");
+    Console.WriteLine("  --maritime-max-analysis-dimension <int>     Max working grid dimension for maritime analysis (0 = full). Default: 1024.");
     Console.WriteLine("  --plate-count <int>              Override generated tectonic plate count.");
     Console.WriteLine("  --hotspot-count <int>            Override generated hotspot count.");
     Console.WriteLine("  --generate-small-lakes <bool>    Generate small terrain-derived lakes. Default: true.");

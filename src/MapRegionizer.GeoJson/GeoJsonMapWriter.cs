@@ -37,6 +37,9 @@ public static class GeoJsonMapWriter
     public static string WriteWaterBodies(GeneratedMap map, MapOutputOptions options) =>
         SerializeWithSpatialReference(map, map.WaterBodies.Select(w => w.Shape), options);
 
+    public static string WriteMaritimeZones(GeneratedMap map, MapOutputOptions? options = null) =>
+        MaritimeZoneJsonWriter.Write(map, options);
+
     [Obsolete("Use the overload accepting MapOutputOptions to select and label an output coordinate system.")]
     public static void WriteRegionsToFile(GeneratedMap map, string filePath) => File.WriteAllText(filePath, WriteRegions(map));
 
@@ -54,6 +57,9 @@ public static class GeoJsonMapWriter
 
     public static void WriteWaterBodiesToFile(GeneratedMap map, string filePath, MapOutputOptions options) =>
         File.WriteAllText(filePath, WriteWaterBodies(map, options));
+
+    public static void WriteMaritimeZonesToFile(GeneratedMap map, string filePath, MapOutputOptions? options = null) =>
+        MaritimeZoneJsonWriter.WriteToFile(map, filePath, options);
 
     private static string SerializeWithSpatialReference(
         GeneratedMap map,
