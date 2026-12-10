@@ -247,6 +247,15 @@ static MapGenerationRunOptions ParseGenerateOptions(string[] args)
             case "plate-count":
                 options.PlateCount = ParseInt(value, name);
                 break;
+            case "maritime-ocean-min-continent-area-ratio":
+                options.MaritimeOceanMinContinentAreaRatio = ParseDouble(value, name);
+                break;
+            case "maritime-ocean-merge-ratio":
+                options.MaritimeOceanMergeConstrictionRatio = ParseDouble(value, name);
+                break;
+            case "maritime-ocean-min-area-ratio":
+                options.MaritimeOceanMinAreaRatio = ParseDouble(value, name);
+                break;
             case "maritime-max-strait-width-ratio":
                 options.MaritimeMaxStraitWidthRatio = ParseDouble(value, name);
                 break;
@@ -259,11 +268,17 @@ static MapGenerationRunOptions ParseGenerateOptions(string[] args)
             case "maritime-min-basin-area-ratio":
                 options.MaritimeMinBasinAreaRatio = ParseDouble(value, name);
                 break;
-            case "maritime-ocean-min-area-ratio":
-                options.MaritimeOceanMinAreaRatio = ParseDouble(value, name);
+            case "maritime-sea-max-area-ratio":
+                options.MaritimeSeaMaxAreaRatio = ParseDouble(value, name);
+                break;
+            case "maritime-sea-min-enclosure":
+                options.MaritimeSeaMinEnclosure = ParseDouble(value, name);
                 break;
             case "maritime-gulf-max-area-ratio":
                 options.MaritimeGulfMaxAreaRatio = ParseDouble(value, name);
+                break;
+            case "maritime-sheltered-bay-min-enclosure":
+                options.MaritimeShelteredBayMinEnclosure = ParseDouble(value, name);
                 break;
             case "maritime-max-analysis-dimension":
                 options.MaritimeMaxAnalysisDimension = ParseInt(value, name);
@@ -533,12 +548,17 @@ static void PrintGenerateUsage()
     Console.WriteLine("  --max-offset <number>            Boundary max offset. Default: 3.25.");
     Console.WriteLine("  --min-line-length-to-curve <n>   Boundary curve threshold. Default: 7.");
     Console.WriteLine("  --projection <mode>              equirectangular-world, flat, regional.");
-    Console.WriteLine("  --maritime-max-strait-width-ratio <number>  Max strait width as fraction of sqrt(W*H). Default: 0.042.");
+    Console.WriteLine("  --maritime-ocean-min-continent-area-ratio <n> Min continent area share for ocean basins. Default: 0.012.");
+    Console.WriteLine("  --maritime-ocean-merge-ratio <0..1>         Watershed constriction ratio for merging oceans. Default: 0.72.");
+    Console.WriteLine("  --maritime-ocean-min-area-ratio <number>    Min ocean area share of oceanic water. Default: 0.09.");
+    Console.WriteLine("  --maritime-max-strait-width-ratio <number>  Max strait width as fraction of sqrt(W*H). Default: 0.028.");
     Console.WriteLine("  --maritime-strait-detour-ratio <number>     Min coast-arc/chord ratio for same-landmass straits. Default: 4.");
-    Console.WriteLine("  --maritime-basin-merge-ratio <0..1>         Watershed constriction ratio for merging basins. Default: 0.74.");
-    Console.WriteLine("  --maritime-min-basin-area-ratio <number>    Min basin area share of oceanic water. Default: 0.0035.");
-    Console.WriteLine("  --maritime-ocean-min-area-ratio <number>    Min ocean area share of oceanic water. Default: 0.10.");
-    Console.WriteLine("  --maritime-gulf-max-area-ratio <number>     Max gulf area share of oceanic water. Default: 0.065.");
+    Console.WriteLine("  --maritime-basin-merge-ratio <0..1>         Watershed constriction ratio for merging sub-zones. Default: 0.74.");
+    Console.WriteLine("  --maritime-min-basin-area-ratio <number>    Min sea/gulf area share of oceanic water. Default: 0.0035.");
+    Console.WriteLine("  --maritime-sea-max-area-ratio <number>      Max sea area share before treating as open ocean. Default: 0.09.");
+    Console.WriteLine("  --maritime-sea-min-enclosure <0..1>         Min angular land enclosure for a sea. Default: 0.56.");
+    Console.WriteLine("  --maritime-gulf-max-area-ratio <number>     Max gulf area share of oceanic water. Default: 0.045.");
+    Console.WriteLine("  --maritime-sheltered-bay-min-enclosure <n>  Min local enclosure for carving sheltered bays/seas (1 = off). Default: 0.62.");
     Console.WriteLine("  --maritime-max-analysis-dimension <int>     Max working grid dimension for maritime analysis (0 = full). Default: 1024.");
     Console.WriteLine("  --plate-count <int>              Override generated tectonic plate count.");
     Console.WriteLine("  --hotspot-count <int>            Override generated hotspot count.");

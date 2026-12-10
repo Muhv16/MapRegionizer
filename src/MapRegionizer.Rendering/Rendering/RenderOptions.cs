@@ -282,15 +282,18 @@ public sealed class TectonicFeatureRenderOptions : TectonicPlateRenderOptions
 public sealed class MaritimeZoneRenderOptions
 {
     public float Scale { get; init; } = 1;
+    public float OceanBorderWidth { get; init; } = 1.5f;
     public float ZoneBorderWidth { get; init; } = 1.25f;
+    public bool DrawOceanBorders { get; init; } = true;
     public bool DrawZoneBorders { get; init; } = true;
     public RgbaColor LandColor { get; init; } = RenderingColor.FromRgb(234, 229, 214);
     public RgbaColor InlandWaterColor { get; init; } = RenderingColor.FromRgb(105, 134, 152);
-    public RgbaColor OceanColor { get; init; } = RenderingColor.FromRgb(26, 72, 134);
-    public RgbaColor SeaColor { get; init; } = RenderingColor.FromRgb(49, 132, 178);
-    public RgbaColor GulfColor { get; init; } = RenderingColor.FromRgb(88, 184, 188);
+    public RgbaColor OceanColor { get; init; } = RenderingColor.FromRgb(24, 64, 118);
+    public RgbaColor SeaColor { get; init; } = RenderingColor.FromRgb(49, 138, 182);
+    public RgbaColor GulfColor { get; init; } = RenderingColor.FromRgb(88, 190, 190);
     public RgbaColor StraitColor { get; init; } = RenderingColor.FromRgb(232, 154, 62);
-    public RgbaColor ZoneBorderColor { get; init; } = RenderingColor.FromRgba(245, 250, 255, 210);
+    public RgbaColor OceanBorderColor { get; init; } = RenderingColor.FromRgba(175, 208, 240, 175);
+    public RgbaColor ZoneBorderColor { get; init; } = RenderingColor.FromRgba(245, 250, 255, 220);
     public RgbaColor CoastlineColor { get; init; } = RenderingColor.FromRgb(92, 86, 74);
 }
 

@@ -707,19 +707,22 @@ internal static class GeneratedMapCropper
         if (source is null)
             return null;
 
-        var zones = source.Zones
-            .Select(zone => zone with
-            {
-                Shape = zone.Shape.Copy(),
-                NeighborIds = zone.NeighborIds.ToArray()
-            })
-            .ToArray();
+        static MaritimeZone CloneZone(MaritimeZone zone) => zone with
+        {
+            Shape = zone.Shape.Copy(),
+            NeighborIds = zone.NeighborIds.ToArray(),
+            ConnectedOceanIds = zone.ConnectedOceanIds?.ToArray()
+        };
+
         return new MaritimeZoneMap(
             source.Width,
             source.Height,
-            source.ZoneIdsSpan.ToArray(),
-            source.ZoneKindsSpan.ToArray(),
-            zones,
+            source.OceanIdsSpan.ToArray(),
+            source.SubZoneIdsSpan.ToArray(),
+            source.SubZoneKindsSpan.ToArray(),
+            source.Oceans.Select(CloneZone).ToArray(),
+            source.SubZones.Select(CloneZone).ToArray(),
+            source.OceanConnections.ToArray(),
             source.Connections.ToArray());
     }
 
@@ -729,8 +732,9 @@ internal static class GeneratedMapCropper
             return null;
 
         var arrays = CropOffsets(source.Width, source.Height, context, requested);
-        var croppedIds = Crop(source.ZoneIdsSpan, source.Width, arrays);
-        var croppedKinds = Crop(source.ZoneKindsSpan, source.Width, arrays);
+        var croppedOceanIds = Crop(source.OceanIdsSpan, source.Width, arrays);
+        var croppedSubZoneIds = Crop(source.SubZoneIdsSpan, source.Width, arrays);
+        var croppedSubZoneKinds = Crop(source.SubZoneKindsSpan, source.Width, arrays);
         var units = context.SpatialReference.UnitsPerCell;
         var envelope = new Envelope(
             arrays.OffsetX * units,
@@ -739,23 +743,29 @@ internal static class GeneratedMapCropper
             (arrays.OffsetY + requested.Height) * units);
         var clipBox = context.GeometryFactory.ToGeometry(envelope);
 
-        var counts = new Dictionary<int, int>();
+        var oceanCounts = new Dictionary<int, int>();
+        var subCounts = new Dictionary<int, int>();
         var totalOceanic = 0;
-        for (var i = 0; i < croppedIds.Length; i++)
+        for (var i = 0; i < croppedOceanIds.Length; i++)
         {
-            var zid = croppedIds[i];
-            if (zid <= 0)
+            var oid = croppedOceanIds[i];
+            if (oid <= 0)
                 continue;
-            counts[zid] = counts.GetValueOrDefault(zid) + 1;
+            oceanCounts[oid] = oceanCounts.GetValueOrDefault(oid) + 1;
             totalOceanic++;
+
+            var sid = croppedSubZoneIds[i];
+            if (sid > 0)
+                subCounts[sid] = subCounts.GetValueOrDefault(sid) + 1;
         }
 
-        var survivingIds = new HashSet<int>();
-        var croppedZones = new List<MaritimeZone>();
-        foreach (var zone in source.Zones)
+        var survivingOceanIds = new HashSet<int>();
+        var survivingSubIds = new HashSet<int>();
+
+        MaritimeZone? CropOne(MaritimeZone zone, Dictionary<int, int> counts)
         {
             if (!counts.TryGetValue(zone.Id.Value, out var cellCount) || cellCount <= 0)
-                continue;
+                return null;
 
             var clipped = zone.Shape.Intersection(clipBox);
             var polygons = EnumeratePolygons(clipped)
@@ -764,7 +774,7 @@ internal static class GeneratedMapCropper
                 .ToArray();
 
             if (polygons.Length == 0)
-                continue;
+                return null;
 
             Geometry shape = polygons.Length == 1
                 ? polygons[0]
@@ -780,33 +790,78 @@ internal static class GeneratedMapCropper
                 translatedLabel = new MapPoint(interior.X, interior.Y);
             }
 
-            survivingIds.Add(zone.Id.Value);
-            croppedZones.Add(zone with
+            return zone with
             {
                 Shape = shape,
                 CellCount = cellCount,
                 AreaRatio = totalOceanic > 0 ? cellCount / (double)totalOceanic : 0.0,
                 LabelPoint = translatedLabel
-            });
+            };
         }
 
-        var croppedConnections = source.Connections
-            .Where(conn => survivingIds.Contains(conn.ZoneA.Value) && survivingIds.Contains(conn.ZoneB.Value))
+        var croppedOceans = new List<MaritimeZone>();
+        foreach (var ocean in source.Oceans)
+        {
+            var cropped = CropOne(ocean, oceanCounts);
+            if (cropped is null)
+                continue;
+            survivingOceanIds.Add(cropped.Id.Value);
+            croppedOceans.Add(cropped);
+        }
+
+        var croppedSubZones = new List<MaritimeZone>();
+        foreach (var sub in source.SubZones)
+        {
+            var cropped = CropOne(sub, subCounts);
+            if (cropped is null)
+                continue;
+            survivingSubIds.Add(cropped.Id.Value);
+            croppedSubZones.Add(cropped);
+        }
+
+        var allSurvivingIds = new HashSet<int>(survivingOceanIds);
+        allSurvivingIds.UnionWith(survivingSubIds);
+
+        var croppedOceanConnections = source.OceanConnections
+            .Where(conn => survivingOceanIds.Contains(conn.ZoneA.Value) && survivingOceanIds.Contains(conn.ZoneB.Value))
             .ToArray();
 
-        var filteredZones = croppedZones
+        var croppedConnections = source.Connections
+            .Where(conn => allSurvivingIds.Contains(conn.ZoneA.Value) && allSurvivingIds.Contains(conn.ZoneB.Value))
+            .ToArray();
+
+        var filteredOceans = croppedOceans
             .Select(zone => zone with
             {
-                NeighborIds = zone.NeighborIds.Where(n => survivingIds.Contains(n.Value)).ToArray()
+                NeighborIds = zone.NeighborIds.Where(n => allSurvivingIds.Contains(n.Value)).ToArray()
+            })
+            .ToArray();
+
+        var filteredSubZones = croppedSubZones
+            .Select(zone => zone with
+            {
+                NeighborIds = zone.NeighborIds.Where(n => allSurvivingIds.Contains(n.Value)).ToArray(),
+                ParentOceanId = zone.ParentOceanId.HasValue && survivingOceanIds.Contains(zone.ParentOceanId.Value.Value)
+                    ? zone.ParentOceanId
+                    : null,
+                ParentSeaId = zone.ParentSeaId.HasValue && survivingSubIds.Contains(zone.ParentSeaId.Value.Value)
+                    ? zone.ParentSeaId
+                    : null,
+                ConnectedOceanIds = zone.EffectiveConnectedOceanIds
+                    .Where(id => survivingOceanIds.Contains(id.Value))
+                    .ToArray()
             })
             .ToArray();
 
         return new MaritimeZoneMap(
             requested.Width,
             requested.Height,
-            croppedIds,
-            croppedKinds,
-            filteredZones,
+            croppedOceanIds,
+            croppedSubZoneIds,
+            croppedSubZoneKinds,
+            filteredOceans,
+            filteredSubZones,
+            croppedOceanConnections,
             croppedConnections);
     }
 

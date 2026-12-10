@@ -13,7 +13,8 @@ internal static class MaritimePolygonizer
         double unitsPerCell,
         double simplifyTolerance,
         int internalSmoothingIterations,
-        GeometryFactory geometryFactory)
+        GeometryFactory geometryFactory,
+        bool[]? waterBackgroundMask = null)
     {
         var result = PolygonizeInternal(
             width,
@@ -23,6 +24,7 @@ internal static class MaritimePolygonizer
             simplifyTolerance,
             internalSmoothingIterations,
             geometryFactory,
+            waterBackgroundMask,
             out var anyInvalid);
 
         if (anyInvalid && internalSmoothingIterations > 0)
@@ -36,6 +38,7 @@ internal static class MaritimePolygonizer
                 simplifyTolerance,
                 internalSmoothingIterations: 0,
                 geometryFactory,
+                waterBackgroundMask,
                 out _);
         }
 
@@ -63,17 +66,23 @@ internal static class MaritimePolygonizer
         double simplifyTolerance,
         int internalSmoothingIterations,
         GeometryFactory geometryFactory,
+        bool[]? waterBackgroundMask,
         out bool anyRepaired)
     {
         anyRepaired = false;
         var vw = width + 1;
         var vh = height + 1;
 
+        // Label semantics: >0 = polygonized zone, -2 = uncovered open ocean water, 0 = land/inland, -1 = outside map.
         int CellLabel(int x, int y)
         {
             if (x < 0 || x >= width || y < 0 || y >= height)
                 return -1;
-            return zoneIds[y * width + x];
+            var idx = y * width + x;
+            var z = zoneIds[idx];
+            if (z > 0)
+                return z;
+            return waterBackgroundMask is not null && waterBackgroundMask[idx] ? -2 : 0;
         }
 
         // 1. Identify junction vertices (degree >= 3 distinct labels or diagonal pinch).
@@ -272,10 +281,11 @@ internal static class MaritimePolygonizer
 
         foreach (var arc in arcs)
         {
-            var isInternalWaterBorder = arc.RightZone > 0 && arc.LeftZone > 0;
+            var isWaterWaterBorder = (arc.RightZone > 0 || arc.RightZone == -2) &&
+                                     (arc.LeftZone > 0 || arc.LeftZone == -2);
             var raw = CollapseCollinear(arc.GridVertices, unitsPerCell);
 
-            if (isInternalWaterBorder && !arc.IsClosedLoop && internalSmoothingIterations > 0 && raw.Length >= 3)
+            if (isWaterWaterBorder && !arc.IsClosedLoop && internalSmoothingIterations > 0 && raw.Length >= 3)
             {
                 var smoothed = ChaikinSmoothPinned(raw, internalSmoothingIterations);
                 arc.Coordinates = SimplifyPinnedPolyline(smoothed, internalTolerance);

@@ -45,32 +45,37 @@ internal static class MaritimeZoneGenerator
         }
 
         if (fullOceanicCount == 0)
-            return new MaritimeZoneMap(width, height, new int[length], new byte[length], [], []);
+            return new MaritimeZoneMap(width, height, new int[length], new int[length], new byte[length], [], [], [], []);
 
         var effectiveTopology = spatialContext.SpatialReference.LegacyCompatibility is (LegacyCompatibilityProfile.Flat or LegacyCompatibilityProfile.Regional)
             ? new OpenRectangularTopology(width, height)
             : spatialContext.GridTopology;
         var wrapX = effectiveTopology is CylindricalXTopology;
-        var isGlobalCoverage = spatialContext.SpatialReference.Coverage.Kind == MapCoverageKind.Global;
 
-        // Determine working analysis resolution for speed on very large maps.
         var maxDim = Math.Max(width, height);
         var scale = maritimeOptions.MaxAnalysisDimension > 0 && maxDim > maritimeOptions.MaxAnalysisDimension
             ? (int)Math.Ceiling(maxDim / (double)maritimeOptions.MaxAnalysisDimension)
             : 1;
 
-        SegmentedMaritimeGrid segmented;
-        int[] fullZoneIds;
-        byte[] fullZoneKinds;
+        SegmentedOceanGrid segmentedOceans;
+        SegmentedSubZoneGrid segmentedSubZones;
+        int[] fullOceanIds;
+        int[] fullSubZoneIds;
+        byte[] fullSubZoneKinds;
 
         if (scale <= 1)
         {
             var rowScaleX = MaritimeDistanceFieldBuilder.BuildRowScaleX(spatialContext, width, height);
-            var field = MaritimeDistanceFieldBuilder.Build(width, height, fullOceanic, wrapX, rowScaleX, maritimeOptions);
-            var (straitIds, straits) = MaritimeStraitDetector.Detect(field, maritimeOptions);
-            segmented = MaritimeBasinSegmenter.Segment(field, straitIds, straits, maritimeOptions, isGlobalCoverage);
-            fullZoneIds = segmented.ZoneIds;
-            fullZoneKinds = segmented.ZoneKinds;
+            var fullField = MaritimeDistanceFieldBuilder.Build(width, height, fullOceanic, wrapX, rowScaleX, maritimeOptions);
+            var macroField = MaritimeDistanceFieldBuilder.BuildForMacroContinents(width, height, fullOceanic, wrapX, rowScaleX, maritimeOptions);
+
+            segmentedOceans = MaritimeOceanSegmenter.Segment(macroField, fullField, maritimeOptions);
+            var (straitIds, straits) = MaritimeStraitDetector.Detect(fullField, maritimeOptions);
+            segmentedSubZones = MaritimeBasinSegmenter.SegmentSubZones(fullField, segmentedOceans, straitIds, straits, maritimeOptions);
+
+            fullOceanIds = segmentedOceans.OceanIds;
+            fullSubZoneIds = segmentedSubZones.SubZoneIds;
+            fullSubZoneKinds = segmentedSubZones.SubZoneKinds;
         }
         else
         {
@@ -79,39 +84,51 @@ internal static class MaritimeZoneGenerator
             var coarseOceanic = DownsampleOceanicMask(fullOceanic, width, height, coarseW, coarseH, scale);
             var coarseRowScaleX = MaritimeDistanceFieldBuilder.BuildRowScaleX(spatialContext, coarseW, coarseH);
 
-            var field = MaritimeDistanceFieldBuilder.Build(coarseW, coarseH, coarseOceanic, wrapX, coarseRowScaleX, maritimeOptions);
-            var (straitIds, straits) = MaritimeStraitDetector.Detect(field, maritimeOptions);
-            segmented = MaritimeBasinSegmenter.Segment(field, straitIds, straits, maritimeOptions, isGlobalCoverage);
+            var fullField = MaritimeDistanceFieldBuilder.Build(coarseW, coarseH, coarseOceanic, wrapX, coarseRowScaleX, maritimeOptions);
+            var macroField = MaritimeDistanceFieldBuilder.BuildForMacroContinents(coarseW, coarseH, coarseOceanic, wrapX, coarseRowScaleX, maritimeOptions);
 
-            (fullZoneIds, fullZoneKinds) = UpsampleLabelsToFullMask(
-                segmented,
-                fullOceanic,
-                width,
-                height,
-                coarseW,
-                coarseH,
-                scale,
-                wrapX);
+            segmentedOceans = MaritimeOceanSegmenter.Segment(macroField, fullField, maritimeOptions);
+            var (straitIds, straits) = MaritimeStraitDetector.Detect(fullField, maritimeOptions);
+            segmentedSubZones = MaritimeBasinSegmenter.SegmentSubZones(fullField, segmentedOceans, straitIds, straits, maritimeOptions);
+
+            fullOceanIds = UpsampleOceanLabels(segmentedOceans, fullOceanic, width, height, coarseW, coarseH, scale, wrapX);
+            (fullSubZoneIds, fullSubZoneKinds) = UpsampleSubZoneLabels(segmentedSubZones, fullOceanic, width, height, coarseW, coarseH, scale);
         }
 
-        if (segmented.Zones.Count == 0)
-            return new MaritimeZoneMap(width, height, fullZoneIds, fullZoneKinds, [], []);
+        if (segmentedOceans.Oceans.Count == 0)
+            return new MaritimeZoneMap(width, height, fullOceanIds, fullSubZoneIds, fullSubZoneKinds, [], [], [], []);
 
-        // Vectorize full-resolution zone labels into valid NTS Polygons / MultiPolygons in GridMapUnits.
+        // Vectorize Layer 1 (Oceans: 100% oceanic partition) and Layer 2 (SubZones: nested overlay with smoothed water edges).
         var unitsPerCell = options.EffectiveSpatial.UnitsPerCell;
-        var geometries = MaritimePolygonizer.Polygonize(
+        var oceanGeometries = MaritimePolygonizer.Polygonize(
             width,
             height,
-            fullZoneIds,
+            fullOceanIds,
             unitsPerCell,
             options.ShapeExtraction.SimplifyTolerance,
             maritimeOptions.InternalBoundarySmoothingIterations,
             geometryFactory);
 
-        // Compute exact full-resolution counts, dominant WaterBodyId, seam-wrapping, and neighbor lists.
-        var fullCounts = new Dictionary<int, int>(segmented.Zones.Count);
-        var wrapsSeamFull = new HashSet<int>();
-        var waterBodyVotes = new Dictionary<int, Dictionary<int, int>>(segmented.Zones.Count);
+        var subZoneGeometries = segmentedSubZones.SubZones.Count > 0
+            ? MaritimePolygonizer.Polygonize(
+                width,
+                height,
+                fullSubZoneIds,
+                unitsPerCell,
+                options.ShapeExtraction.SimplifyTolerance,
+                maritimeOptions.InternalBoundarySmoothingIterations,
+                geometryFactory,
+                waterBackgroundMask: fullOceanic)
+            : [];
+
+        // Gather full-resolution metrics for both layers.
+        var oceanCounts = new Dictionary<int, int>(segmentedOceans.Oceans.Count);
+        var oceanWrapsSeam = new HashSet<int>();
+        var oceanWaterBodyVotes = new Dictionary<int, Dictionary<int, int>>(segmentedOceans.Oceans.Count);
+
+        var subCounts = new Dictionary<int, int>(segmentedSubZones.SubZones.Count);
+        var subWrapsSeam = new HashSet<int>();
+        var subWaterBodyVotes = new Dictionary<int, Dictionary<int, int>>(segmentedSubZones.SubZones.Count);
 
         for (var y = 0; y < height; y++)
         {
@@ -119,88 +136,168 @@ internal static class MaritimeZoneGenerator
             for (var x = 0; x < width; x++)
             {
                 var idx = row + x;
-                var zid = fullZoneIds[idx];
-                if (zid <= 0)
+                var oid = fullOceanIds[idx];
+                if (oid <= 0)
                     continue;
 
-                fullCounts[zid] = fullCounts.GetValueOrDefault(zid) + 1;
-                if (wrapX && x == 0 && fullZoneIds[row + width - 1] == zid)
-                    wrapsSeamFull.Add(zid);
+                oceanCounts[oid] = oceanCounts.GetValueOrDefault(oid) + 1;
+                if (wrapX && x == 0 && fullOceanIds[row + width - 1] == oid)
+                    oceanWrapsSeam.Add(oid);
 
                 var wbId = waterBodyTopology.GetWaterBodyId(x, y);
                 if (wbId.HasValue)
-                {
-                    if (!waterBodyVotes.TryGetValue(zid, out var votes))
-                    {
-                        votes = [];
-                        waterBodyVotes[zid] = votes;
-                    }
+                    AddVote(oceanWaterBodyVotes, oid, wbId.Value.Value);
 
-                    votes[wbId.Value.Value] = votes.GetValueOrDefault(wbId.Value.Value) + 1;
+                var sid = fullSubZoneIds[idx];
+                if (sid > 0)
+                {
+                    subCounts[sid] = subCounts.GetValueOrDefault(sid) + 1;
+                    if (wrapX && x == 0 && fullSubZoneIds[row + width - 1] == sid)
+                        subWrapsSeam.Add(sid);
+                    if (wbId.HasValue)
+                        AddVote(subWaterBodyVotes, sid, wbId.Value.Value);
                 }
             }
         }
 
-        // Build neighbor lookup from connections.
-        var neighborMap = new Dictionary<int, List<MaritimeZoneId>>();
-        foreach (var summary in segmented.Zones)
-            neighborMap[summary.ZoneId] = [];
+        // Assemble surviving OceanConnections and effective navigation Connections.
+        var oceanNeighbors = new Dictionary<int, List<MaritimeZoneId>>();
+        foreach (var o in segmentedOceans.Oceans)
+            oceanNeighbors[o.OceanId] = [];
 
-        var validConnections = new List<MaritimeZoneConnection>(segmented.Connections.Count);
-        foreach (var conn in segmented.Connections)
+        var validOceanConnections = new List<MaritimeZoneConnection>(segmentedOceans.OceanConnections.Count);
+        foreach (var conn in segmentedOceans.OceanConnections)
         {
-            if (!geometries.ContainsKey(conn.ZoneA.Value) || !geometries.ContainsKey(conn.ZoneB.Value))
+            if (!oceanGeometries.ContainsKey(conn.ZoneA.Value) || !oceanGeometries.ContainsKey(conn.ZoneB.Value))
                 continue;
 
-            var scaledConn = scale > 1
-                ? conn with { ThroatWidthCells = Math.Round(conn.ThroatWidthCells * scale, 2) }
-                : conn;
-            validConnections.Add(scaledConn);
-            neighborMap[conn.ZoneA.Value].Add(conn.ZoneB);
-            neighborMap[conn.ZoneB.Value].Add(conn.ZoneA);
+            var scaled = scale > 1 ? conn with { ThroatWidthCells = Math.Round(conn.ThroatWidthCells * scale, 2) } : conn;
+            validOceanConnections.Add(scaled);
+            oceanNeighbors[conn.ZoneA.Value].Add(conn.ZoneB);
+            oceanNeighbors[conn.ZoneB.Value].Add(conn.ZoneA);
         }
 
-        foreach (var list in neighborMap.Values)
+        var effectiveNeighbors = new Dictionary<int, List<MaritimeZoneId>>();
+        foreach (var o in segmentedOceans.Oceans)
+            effectiveNeighbors[o.OceanId] = [];
+        foreach (var s in segmentedSubZones.SubZones)
+            effectiveNeighbors[s.ZoneId] = [];
+
+        bool HasValidGeometry(int id) => oceanGeometries.ContainsKey(id) || subZoneGeometries.ContainsKey(id);
+
+        var validConnections = new List<MaritimeZoneConnection>(segmentedSubZones.Connections.Count);
+        foreach (var conn in segmentedSubZones.Connections)
+        {
+            if (!HasValidGeometry(conn.ZoneA.Value) || !HasValidGeometry(conn.ZoneB.Value))
+                continue;
+
+            var scaled = scale > 1 ? conn with { ThroatWidthCells = Math.Round(conn.ThroatWidthCells * scale, 2) } : conn;
+            validConnections.Add(scaled);
+            effectiveNeighbors[conn.ZoneA.Value].Add(conn.ZoneB);
+            effectiveNeighbors[conn.ZoneB.Value].Add(conn.ZoneA);
+        }
+
+        foreach (var list in oceanNeighbors.Values)
+            list.Sort((a, b) => a.Value.CompareTo(b.Value));
+        foreach (var list in effectiveNeighbors.Values)
             list.Sort((a, b) => a.Value.CompareTo(b.Value));
 
-        var zones = new List<MaritimeZone>(segmented.Zones.Count);
-        foreach (var summary in segmented.Zones)
+        var oceans = new List<MaritimeZone>(segmentedOceans.Oceans.Count);
+        foreach (var summary in segmentedOceans.Oceans)
         {
-            if (!geometries.TryGetValue(summary.ZoneId, out var shape))
+            if (!oceanGeometries.TryGetValue(summary.OceanId, out var shape))
                 continue;
-
-            var cellCount = fullCounts.GetValueOrDefault(summary.ZoneId);
-            if (cellCount <= 0)
+            var count = oceanCounts.GetValueOrDefault(summary.OceanId);
+            if (count <= 0)
                 continue;
-
-            WaterBodyId? dominantWaterBodyId = null;
-            if (waterBodyVotes.TryGetValue(summary.ZoneId, out var votes) && votes.Count > 0)
-            {
-                var bestWb = votes
-                    .OrderByDescending(v => v.Value)
-                    .ThenBy(v => v.Key)
-                    .First().Key;
-                dominantWaterBodyId = new WaterBodyId(bestWb);
-            }
 
             var labelX = Math.Clamp((summary.LabelCellX + 0.5) * scale, 0.5, width - 0.5) * unitsPerCell;
             var labelY = Math.Clamp((summary.LabelCellY + 0.5) * scale, 0.5, height - 0.5) * unitsPerCell;
+            var neighbors = effectiveNeighbors[summary.OceanId].Count > 0
+                ? effectiveNeighbors[summary.OceanId]
+                : oceanNeighbors[summary.OceanId];
 
-            zones.Add(new MaritimeZone(
-                new MaritimeZoneId(summary.ZoneId),
-                summary.Kind,
-                dominantWaterBodyId,
+            oceans.Add(new MaritimeZone(
+                new MaritimeZoneId(summary.OceanId),
+                MaritimeZoneKind.Ocean,
+                DominantWaterBody(oceanWaterBodyVotes, summary.OceanId),
                 shape,
-                cellCount,
-                cellCount / (double)fullOceanicCount,
+                count,
+                count / (double)fullOceanicCount,
                 Math.Round(summary.MaxClearanceCells * scale, 2),
                 Math.Round(summary.MeanEnclosure, 4),
                 new MapPoint(labelX, labelY),
-                wrapsSeamFull.Contains(summary.ZoneId) || summary.WrapsCylindricalSeam,
-                neighborMap[summary.ZoneId]));
+                oceanWrapsSeam.Contains(summary.OceanId) || summary.WrapsCylindricalSeam,
+                neighbors));
         }
 
-        return new MaritimeZoneMap(width, height, fullZoneIds, fullZoneKinds, zones, validConnections);
+        var subZones = new List<MaritimeZone>(segmentedSubZones.SubZones.Count);
+        foreach (var summary in segmentedSubZones.SubZones)
+        {
+            if (!subZoneGeometries.TryGetValue(summary.ZoneId, out var shape))
+                continue;
+            var count = subCounts.GetValueOrDefault(summary.ZoneId);
+            if (count <= 0)
+                continue;
+
+            var labelX = Math.Clamp((summary.LabelCellX + 0.5) * scale, 0.5, width - 0.5) * unitsPerCell;
+            var labelY = Math.Clamp((summary.LabelCellY + 0.5) * scale, 0.5, height - 0.5) * unitsPerCell;
+            var connectedOceans = summary.ConnectedOceanIds
+                .Where(oceanGeometries.ContainsKey)
+                .Select(id => new MaritimeZoneId(id))
+                .ToArray();
+
+            var parentSeaId = summary.ParentSeaId.HasValue && subZoneGeometries.ContainsKey(summary.ParentSeaId.Value)
+                ? new MaritimeZoneId(summary.ParentSeaId.Value)
+                : (MaritimeZoneId?)null;
+
+            subZones.Add(new MaritimeZone(
+                new MaritimeZoneId(summary.ZoneId),
+                summary.Kind,
+                DominantWaterBody(subWaterBodyVotes, summary.ZoneId),
+                shape,
+                count,
+                count / (double)fullOceanicCount,
+                Math.Round(summary.MaxClearanceCells * scale, 2),
+                Math.Round(summary.MeanEnclosure, 4),
+                new MapPoint(labelX, labelY),
+                subWrapsSeam.Contains(summary.ZoneId) || summary.WrapsCylindricalSeam,
+                effectiveNeighbors[summary.ZoneId],
+                ParentOceanId: new MaritimeZoneId(summary.ParentOceanId),
+                ParentSeaId: parentSeaId,
+                ConnectedOceanIds: connectedOceans));
+        }
+
+        return new MaritimeZoneMap(
+            width,
+            height,
+            fullOceanIds,
+            fullSubZoneIds,
+            fullSubZoneKinds,
+            oceans,
+            subZones,
+            validOceanConnections,
+            validConnections);
+    }
+
+    private static void AddVote(Dictionary<int, Dictionary<int, int>> table, int zoneId, int waterBodyId)
+    {
+        if (!table.TryGetValue(zoneId, out var votes))
+        {
+            votes = [];
+            table[zoneId] = votes;
+        }
+
+        votes[waterBodyId] = votes.GetValueOrDefault(waterBodyId) + 1;
+    }
+
+    private static WaterBodyId? DominantWaterBody(Dictionary<int, Dictionary<int, int>> table, int zoneId)
+    {
+        if (!table.TryGetValue(zoneId, out var votes) || votes.Count == 0)
+            return null;
+
+        var best = votes.OrderByDescending(p => p.Value).ThenBy(p => p.Key).First().Key;
+        return new WaterBodyId(best);
     }
 
     private static bool[] DownsampleOceanicMask(
@@ -233,7 +330,6 @@ internal static class MaritimeZoneGenerator
                     }
                 }
 
-                // Preserve narrow channels by treating blocks with >= 50% oceanic cells as oceanic.
                 coarse[cy * coarseW + cx] = oceanCells * 2 >= totalCells;
             }
         }
@@ -241,8 +337,8 @@ internal static class MaritimeZoneGenerator
         return coarse;
     }
 
-    private static (int[] FullZoneIds, byte[] FullZoneKinds) UpsampleLabelsToFullMask(
-        SegmentedMaritimeGrid coarse,
+    private static int[] UpsampleOceanLabels(
+        SegmentedOceanGrid coarse,
         bool[] fullOceanic,
         int width,
         int height,
@@ -252,9 +348,7 @@ internal static class MaritimeZoneGenerator
         bool wrapX)
     {
         var length = width * height;
-        var fullZoneIds = new int[length];
-        var fullZoneKinds = new byte[length];
-        var kindById = coarse.Zones.ToDictionary(z => z.ZoneId, z => (byte)z.Kind);
+        var fullIds = new int[length];
         var queue = new Queue<int>();
 
         for (var y = 0; y < height; y++)
@@ -269,22 +363,19 @@ internal static class MaritimeZoneGenerator
                     continue;
 
                 var cx = Math.Min(coarseW - 1, x / scale);
-                var zid = coarse.ZoneIds[coarseRow + cx];
-                if (zid > 0)
+                var oid = coarse.OceanIds[coarseRow + cx];
+                if (oid > 0)
                 {
-                    fullZoneIds[idx] = zid;
-                    fullZoneKinds[idx] = kindById[zid];
+                    fullIds[idx] = oid;
                     queue.Enqueue(idx);
                 }
             }
         }
 
-        // Propagate labels to any fine-resolution coastal oceanic cells whose coarse block was majority-land.
         while (queue.Count > 0)
         {
             var curr = queue.Dequeue();
-            var zid = fullZoneIds[curr];
-            var zkind = fullZoneKinds[curr];
+            var oid = fullIds[curr];
             var cx = curr % width;
             var cy = curr / width;
 
@@ -303,30 +394,64 @@ internal static class MaritimeZoneGenerator
                 }
 
                 var next = ny * width + nx;
-                if (!fullOceanic[next] || fullZoneIds[next] != 0)
+                if (!fullOceanic[next] || fullIds[next] != 0)
                     continue;
 
-                fullZoneIds[next] = zid;
-                fullZoneKinds[next] = zkind;
+                fullIds[next] = oid;
                 queue.Enqueue(next);
             }
         }
 
-        // Fallback in case an isolated tiny oceanic pixel wasn't 4-connected to any coarse oceanic block.
-        if (coarse.Zones.Count > 0)
+        if (coarse.Oceans.Count > 0)
         {
-            var fallbackId = coarse.Zones[0].ZoneId;
-            var fallbackKind = (byte)coarse.Zones[0].Kind;
+            var fallbackId = coarse.Oceans[0].OceanId;
             for (var i = 0; i < length; i++)
             {
-                if (fullOceanic[i] && fullZoneIds[i] == 0)
+                if (fullOceanic[i] && fullIds[i] == 0)
+                    fullIds[i] = fallbackId;
+            }
+        }
+
+        return fullIds;
+    }
+
+    private static (int[] FullSubZoneIds, byte[] FullSubZoneKinds) UpsampleSubZoneLabels(
+        SegmentedSubZoneGrid coarse,
+        bool[] fullOceanic,
+        int width,
+        int height,
+        int coarseW,
+        int coarseH,
+        int scale)
+    {
+        var length = width * height;
+        var fullIds = new int[length];
+        var fullKinds = new byte[length];
+        var kindById = coarse.SubZones.ToDictionary(z => z.ZoneId, z => (byte)z.Kind);
+
+        // Copy direct coarse sub-zone labels strictly onto fine oceanic cells;
+        // uncovered cells (coarse == 0) intentionally remain Open Ocean (0).
+        for (var y = 0; y < height; y++)
+        {
+            var cy = Math.Min(coarseH - 1, y / scale);
+            var row = y * width;
+            var coarseRow = cy * coarseW;
+            for (var x = 0; x < width; x++)
+            {
+                var idx = row + x;
+                if (!fullOceanic[idx])
+                    continue;
+
+                var cx = Math.Min(coarseW - 1, x / scale);
+                var sid = coarse.SubZoneIds[coarseRow + cx];
+                if (sid > 0 && kindById.TryGetValue(sid, out var kind))
                 {
-                    fullZoneIds[i] = fallbackId;
-                    fullZoneKinds[i] = fallbackKind;
+                    fullIds[idx] = sid;
+                    fullKinds[idx] = kind;
                 }
             }
         }
 
-        return (fullZoneIds, fullZoneKinds);
+        return (fullIds, fullKinds);
     }
 }

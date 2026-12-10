@@ -11,7 +11,7 @@ namespace MapRegionizer.Core.Tests;
 public sealed class MaritimeZoneContractTests
 {
     [Fact]
-    public void SyntheticWorldClassifiesOceansSeasGulfsStraitsAndValidPolygons()
+    public void SyntheticWorldBuildsTwoLevelOceansAndNestedSubZonesWithValidPolygons()
     {
         var mask = BuildSyntheticMaritimeMask();
         var options = new MapGenerationOptions
@@ -41,39 +41,79 @@ public sealed class MaritimeZoneContractTests
         var topology = session.WaterBodyTopology!;
         var maritime = session.MaritimeZones!;
 
-        Assert.Contains(maritime.Zones, z => z.Kind == MaritimeZoneKind.Ocean);
-        Assert.Contains(maritime.Zones, z => z.Kind == MaritimeZoneKind.Strait);
-        Assert.Contains(maritime.Zones, z => z.Kind is MaritimeZoneKind.Gulf or MaritimeZoneKind.Sea);
+        Assert.NotEmpty(maritime.Oceans);
+        Assert.All(maritime.Oceans, o =>
+        {
+            Assert.Equal(MaritimeZoneKind.Ocean, o.Kind);
+            Assert.Null(o.ParentOceanId);
+        });
+        Assert.Contains(maritime.SubZones, z => z.Kind == MaritimeZoneKind.Strait);
+        Assert.Contains(maritime.SubZones, z => z.Kind is MaritimeZoneKind.Gulf or MaritimeZoneKind.Sea);
         Assert.NotEmpty(maritime.Connections);
 
-        // Verify 100% coverage of oceanic cells and 0% coverage of land and inland water.
-        var assignedCells = 0;
+        // Layer 1 (Oceans) must cover 100% of oceanic water; Layer 2 (SubZones) is a partial nested overlay leaving open ocean uncovered.
+        var oceanicCells = 0;
+        var openOceanCells = 0;
+        var subZoneCells = 0;
         for (var y = 0; y < mask.Height; y++)
         {
             for (var x = 0; x < mask.Width; x++)
             {
                 var isOceanic = topology.IsOceanicWater(x, y);
-                var zoneId = maritime.GetZoneId(x, y);
+                var oceanId = maritime.GetOceanId(x, y);
+                var subId = maritime.GetSubZoneId(x, y);
+                var effectiveId = maritime.GetZoneId(x, y);
+
                 if (isOceanic)
                 {
-                    Assert.NotNull(zoneId);
-                    Assert.NotNull(maritime.GetZone(zoneId.Value));
-                    assignedCells++;
+                    Assert.NotNull(oceanId);
+                    Assert.NotNull(effectiveId);
+                    Assert.NotNull(maritime.GetZone(oceanId.Value));
+                    oceanicCells++;
+
+                    if (subId.HasValue)
+                    {
+                        Assert.Equal(subId, effectiveId);
+                        Assert.False(maritime.IsOpenOcean(x, y));
+                        subZoneCells++;
+                    }
+                    else
+                    {
+                        Assert.Equal(oceanId, effectiveId);
+                        Assert.True(maritime.IsOpenOcean(x, y));
+                        openOceanCells++;
+                    }
                 }
                 else
                 {
-                    Assert.Null(zoneId);
+                    Assert.Null(oceanId);
+                    Assert.Null(subId);
+                    Assert.Null(effectiveId);
+                    Assert.False(maritime.IsOpenOcean(x, y));
                 }
             }
         }
 
-        Assert.Equal(assignedCells, maritime.Zones.Sum(z => z.CellCount));
+        Assert.Equal(oceanicCells, maritime.Oceans.Sum(z => z.CellCount));
+        Assert.Equal(subZoneCells, maritime.SubZones.Sum(z => z.CellCount));
+        Assert.True(openOceanCells > 0, "Expected open pelagic water to remain uncovered by nested seas/gulfs/straits.");
+
+        // Every nested sub-zone must belong to a valid macro ocean basin.
+        var oceanIdSet = maritime.Oceans.Select(o => o.Id).ToHashSet();
+        foreach (var sub in maritime.SubZones)
+        {
+            Assert.NotEqual(MaritimeZoneKind.Ocean, sub.Kind);
+            Assert.NotNull(sub.ParentOceanId);
+            Assert.Contains(sub.ParentOceanId!.Value, oceanIdSet);
+            Assert.Contains(sub.ParentOceanId.Value, sub.EffectiveConnectedOceanIds);
+        }
 
         // Verify inland lake inside western continent was excluded.
         Assert.True(topology.IsInlandWater(24, 34));
+        Assert.Null(maritime.GetOceanId(24, 34));
         Assert.Null(maritime.GetZoneId(24, 34));
 
-        // Verify vector polygon validity and non-overlapping geometry.
+        // Verify vector polygon validity across both layers and non-overlapping geometry within each layer.
         foreach (var zone in maritime.Zones)
         {
             Assert.False(zone.Shape.IsEmpty);
@@ -82,16 +122,8 @@ public sealed class MaritimeZoneContractTests
             Assert.NotEmpty(zone.EnumeratePolygons());
         }
 
-        for (var i = 0; i < maritime.Zones.Count; i++)
-        {
-            for (var j = i + 1; j < maritime.Zones.Count; j++)
-            {
-                var overlap = maritime.Zones[i].Shape.Intersection(maritime.Zones[j].Shape);
-                Assert.True(
-                    overlap.Area <= 1e-2,
-                    $"Maritime zones {maritime.Zones[i].Id.Value} and {maritime.Zones[j].Id.Value} overlap by {overlap.Area}.");
-            }
-        }
+        AssertNonOverlapping(maritime.Oceans);
+        AssertNonOverlapping(maritime.SubZones);
 
         // Verify adjacency graph consistency.
         foreach (var conn in maritime.Connections)
@@ -110,7 +142,6 @@ public sealed class MaritimeZoneContractTests
     public void GlobalCylindricalOceanWrapsAcrossSeamAsSingleZone()
     {
         var land = new HashSet<GridPoint>();
-        // Central vertical continent spanning full height except small polar gaps, plus a wide open ocean wrapping X.
         FillRect(land, 34, 14, 62, 50);
 
         var mask = new MapMask(96, 64, land);
@@ -132,8 +163,8 @@ public sealed class MaritimeZoneContractTests
         session.RunUntil(MapDataKeys.MaritimeZones);
 
         var maritime = session.MaritimeZones!;
-        var leftEdgeId = maritime.GetZoneId(0, 32);
-        var rightEdgeId = maritime.GetZoneId(95, 32);
+        var leftEdgeId = maritime.GetOceanId(0, 32);
+        var rightEdgeId = maritime.GetOceanId(95, 32);
 
         Assert.NotNull(leftEdgeId);
         Assert.Equal(leftEdgeId, rightEdgeId);
@@ -148,7 +179,6 @@ public sealed class MaritimeZoneContractTests
     public void RegionalOpenTopologyDoesNotWrapLeftAndRightEdges()
     {
         var land = new HashSet<GridPoint>();
-        // Full-height central barrier splitting the regional water into completely separate west and east basins.
         FillRect(land, 40, 0, 56, 64);
 
         var mask = new MapMask(96, 64, land);
@@ -170,8 +200,8 @@ public sealed class MaritimeZoneContractTests
         session.RunUntil(MapDataKeys.MaritimeZones);
 
         var maritime = session.MaritimeZones!;
-        var westId = maritime.GetZoneId(10, 32);
-        var eastId = maritime.GetZoneId(85, 32);
+        var westId = maritime.GetOceanId(10, 32);
+        var eastId = maritime.GetOceanId(85, 32);
 
         Assert.NotNull(westId);
         Assert.NotNull(eastId);
@@ -180,12 +210,10 @@ public sealed class MaritimeZoneContractTests
     }
 
     [Fact]
-    public void DeepDeadEndBayIsClassifiedAsGulfRatherThanStrait()
+    public void DeepDeadEndBayIsClassifiedAsGulfInsideParentOcean()
     {
         var land = new HashSet<GridPoint>();
-        // Large continent with a deep C-shaped bay indented into its eastern side.
         FillRect(land, 20, 12, 92, 68);
-        // Carve interior bay cavity and narrower mouth opening east to the open ocean.
         CarveRect(land, 54, 24, 80, 56);
         CarveRect(land, 78, 34, 93, 46);
 
@@ -205,6 +233,7 @@ public sealed class MaritimeZoneContractTests
             MaritimeZones = new MaritimeZoneGenerationOptions
             {
                 MaxStraitWidthRatio = 0.04,
+                SeaMaxAreaRatio = 0.20,
                 GulfMaxAreaRatio = 0.15
             }
         };
@@ -213,16 +242,17 @@ public sealed class MaritimeZoneContractTests
         session.RunUntil(MapDataKeys.MaritimeZones);
 
         var maritime = session.MaritimeZones!;
-        var bayCenterId = maritime.GetZoneId(66, 40);
-        Assert.NotNull(bayCenterId);
+        var baySubId = maritime.GetSubZoneId(66, 40);
+        var bayOceanId = maritime.GetOceanId(66, 40);
+        Assert.NotNull(baySubId);
+        Assert.NotNull(bayOceanId);
 
-        var bayZone = maritime.GetZone(bayCenterId!.Value)!;
+        var bayZone = maritime.GetZone(baySubId!.Value)!;
         Assert.Equal(MaritimeZoneKind.Gulf, bayZone.Kind);
+        Assert.Equal(bayOceanId, bayZone.ParentOceanId);
 
-        var openOceanId = maritime.GetZoneId(5, 40);
-        Assert.NotNull(openOceanId);
-        Assert.NotEqual(bayCenterId, openOceanId);
-        Assert.Equal(MaritimeZoneKind.Ocean, maritime.GetZone(openOceanId!.Value)!.Kind);
+        Assert.True(maritime.IsOpenOcean(5, 40));
+        Assert.Equal(MaritimeZoneKind.Ocean, maritime.GetKind(5, 40));
     }
 
     [Fact]
@@ -242,8 +272,10 @@ public sealed class MaritimeZoneContractTests
 
         Assert.NotNull(mapA.MaritimeZones);
         Assert.NotNull(mapB.MaritimeZones);
-        Assert.True(mapA.MaritimeZones!.ZoneIdsSpan.SequenceEqual(mapB.MaritimeZones!.ZoneIdsSpan));
-        Assert.True(mapA.MaritimeZones.ZoneKindsSpan.SequenceEqual(mapB.MaritimeZones.ZoneKindsSpan));
+        Assert.True(mapA.MaritimeZones!.OceanIdsSpan.SequenceEqual(mapB.MaritimeZones!.OceanIdsSpan));
+        Assert.True(mapA.MaritimeZones.SubZoneIdsSpan.SequenceEqual(mapB.MaritimeZones.SubZoneIdsSpan));
+        Assert.True(mapA.MaritimeZones.ZoneIdsSpan.SequenceEqual(mapB.MaritimeZones.ZoneIdsSpan));
+        Assert.Equal(mapA.MaritimeZones.OceanConnections, mapB.MaritimeZones.OceanConnections);
         Assert.Equal(mapA.MaritimeZones.Connections, mapB.MaritimeZones.Connections);
 
         var geoJsonGrid = MaritimeZoneJsonWriter.Write(mapA, new MapOutputOptions { CoordinateSystem = OutputCoordinateSystem.GridMapUnits });
@@ -254,8 +286,15 @@ public sealed class MaritimeZoneContractTests
         {
             Assert.Equal("FeatureCollection", doc.RootElement.GetProperty("type").GetString());
             Assert.Equal(mapA.MaritimeZones.Zones.Count, doc.RootElement.GetProperty("features").GetArrayLength());
+            Assert.Equal(mapA.MaritimeZones.OceanConnections.Count, doc.RootElement.GetProperty("oceanConnections").GetArrayLength());
             Assert.Equal(mapA.MaritimeZones.Connections.Count, doc.RootElement.GetProperty("connections").GetArrayLength());
             Assert.True(doc.RootElement.TryGetProperty("spatialReference", out _));
+
+            var features = doc.RootElement.GetProperty("features").EnumerateArray().ToList();
+            Assert.Contains(features, f => f.GetProperty("properties").GetProperty("layer").GetString() == "OceanBasin");
+            Assert.Contains(features, f =>
+                f.GetProperty("properties").GetProperty("layer").GetString() == "MaritimeFeature" &&
+                f.GetProperty("properties").GetProperty("parentOceanId").ValueKind == JsonValueKind.Number);
         }
 
         var geoJsonLonLat = MaritimeZoneJsonWriter.Write(mapA, new MapOutputOptions { CoordinateSystem = OutputCoordinateSystem.GeographicLongitudeLatitude });
@@ -298,7 +337,7 @@ public sealed class MaritimeZoneContractTests
         Assert.NotNull(cropped);
         Assert.Equal(requested.Width, cropped!.Width);
         Assert.Equal(requested.Height, cropped.Height);
-        Assert.NotEmpty(cropped.Zones);
+        Assert.NotEmpty(cropped.Oceans);
 
         foreach (var zone in cropped.Zones)
         {
@@ -310,43 +349,141 @@ public sealed class MaritimeZoneContractTests
     }
 
     [Fact]
+    public void ForkedIslandChannelsSplitIntoSeparateAtomicStraitsAndInnerSea()
+    {
+        // U-shaped continent opening south with a large island blocking the mouth, creating
+        // an enclosed inner sea connected to the open ocean by TWO separate narrow channels (west and east).
+        var land = new HashSet<GridPoint>();
+        FillRect(land, 30, 12, 114, 72);
+        // Carve the inner sea + southern exit corridor
+        CarveRect(land, 50, 24, 94, 52);
+        CarveRect(land, 54, 50, 90, 73);
+        // Place an island splitting the southern exit into a west channel (x=54..57) and east channel (x=86..89)
+        FillRect(land, 58, 52, 86, 70);
+
+        var mask = new MapMask(144, 96, land);
+        var options = new MapGenerationOptions
+        {
+            Seed = 19,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Global(),
+                GridMapping = GridMappingKind.Equirectangular,
+                Topology = GridTopologyKind.CylindricalX,
+                UnitsPerCell = 1.0,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            }
+        };
+
+        var session = MapGenerationSession.Create(MapGenerationRequest.Isolated(new RequestedDomain(mask.Window), mask, options));
+        session.RunUntil(MapDataKeys.MaritimeZones);
+
+        var maritime = session.MaritimeZones!;
+        var innerSeaId = maritime.GetSubZoneId(72, 36);
+        var westStraitId = maritime.GetSubZoneId(56, 61);
+        var eastStraitId = maritime.GetSubZoneId(88, 61);
+
+        Assert.NotNull(innerSeaId);
+        Assert.NotNull(westStraitId);
+        Assert.NotNull(eastStraitId);
+        Assert.Equal(MaritimeZoneKind.Sea, maritime.GetZone(innerSeaId!.Value)!.Kind);
+        Assert.Equal(MaritimeZoneKind.Strait, maritime.GetZone(westStraitId!.Value)!.Kind);
+        Assert.Equal(MaritimeZoneKind.Strait, maritime.GetZone(eastStraitId!.Value)!.Kind);
+        Assert.NotEqual(westStraitId, eastStraitId);
+        Assert.True(maritime.IsOpenOcean(10, 48));
+    }
+
+    [Fact]
+    public void WideMouthConcaveHookBayIsCarvedFromOpenOceanAsGulf()
+    {
+        // Continent with a wide-mouthed concave U-bay opening east (no narrow strait neck),
+        // while the straight western outer coast faces open ocean.
+        var land = new HashSet<GridPoint>();
+        FillRect(land, 30, 14, 88, 82);
+        // Carve a broad open-mouthed concave bay (20 cells tall, 32 cells deep) on the east side
+        CarveRect(land, 56, 38, 89, 58);
+
+        var mask = new MapMask(160, 96, land);
+        var options = new MapGenerationOptions
+        {
+            Seed = 23,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Global(),
+                GridMapping = GridMappingKind.Equirectangular,
+                Topology = GridTopologyKind.CylindricalX,
+                UnitsPerCell = 1.0,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            },
+            MaritimeZones = new MaritimeZoneGenerationOptions
+            {
+                GulfMaxAreaRatio = 0.15
+            }
+        };
+
+        var session = MapGenerationSession.Create(MapGenerationRequest.Isolated(new RequestedDomain(mask.Window), mask, options));
+        session.RunUntil(MapDataKeys.MaritimeZones);
+
+        var maritime = session.MaritimeZones!;
+        var baySubId = maritime.GetSubZoneId(68, 47);
+        Assert.NotNull(baySubId);
+        Assert.Equal(MaritimeZoneKind.Gulf, maritime.GetZone(baySubId!.Value)!.Kind);
+
+        // Straight western coast and distant open water must remain open ocean.
+        Assert.True(maritime.IsOpenOcean(22, 47));
+        Assert.True(maritime.IsOpenOcean(130, 47));
+    }
+
+    [Fact]
     public void InvalidMaritimeOptionsThrow()
     {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MaritimeZoneGenerationOptions { OceanMinContinentAreaRatio = -0.1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MaritimeZoneGenerationOptions { OceanMergeConstrictionRatio = 1.0 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new MaritimeZoneGenerationOptions { MaxStraitWidthRatio = 0 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new MaritimeZoneGenerationOptions { BasinMergeConstrictionRatio = 1.0 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new MaritimeZoneGenerationOptions { SameLandmassStraitDetourRatio = 1.0 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MaritimeZoneGenerationOptions { SeaMaxAreaRatio = 0 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MaritimeZoneGenerationOptions { ShelteredBayMinEnclosure = 0.4 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new MaritimeZoneGenerationOptions { MaxAnalysisDimension = -1 }.Validate());
+    }
+
+    private static void AssertNonOverlapping(IReadOnlyList<MaritimeZone> layer)
+    {
+        for (var i = 0; i < layer.Count; i++)
+        {
+            for (var j = i + 1; j < layer.Count; j++)
+            {
+                var overlap = layer[i].Shape.Intersection(layer[j].Shape);
+                Assert.True(
+                    overlap.Area <= 1e-2,
+                    $"Maritime zones {layer[i].Id.Value} ({layer[i].Kind}) and {layer[j].Id.Value} ({layer[j].Kind}) overlap by {overlap.Area}.");
+            }
+        }
     }
 
     private static MapMask BuildSyntheticMaritimeMask()
     {
-        // 144x96 world with:
-        // - Western continent (x=14..46, y=16..74) containing an inland lake (x=21..28, y=30..38)
-        // - Eastern continent (x=76..118, y=14..78) with a narrow strait at y=42..46? No, strait between continents & islands:
-        // - Central peninsula / island chain separating a semi-enclosed sea from the northern ocean
-        // - Offshore island creating a narrow island-channel strait (cycle)
-        // - Deep gulf carved into eastern continent
         var land = new HashSet<GridPoint>();
 
-        // Western continent
+        // Western continent with an inland lake
         FillRect(land, 14, 16, 46, 74);
-        // Inland lake inside western continent
         CarveRect(land, 21, 30, 28, 39);
 
-        // Island chain across the north between western and eastern continents (leaving narrow 3-4 cell straits)
+        // Island chain across the north between western and eastern continents
         FillRect(land, 50, 18, 60, 25);
         FillRect(land, 64, 18, 72, 25);
 
-        // Eastern continent
+        // Eastern continent with a deep gulf carved into its southwest
         FillRect(land, 76, 16, 118, 76);
-        // Deep gulf carved into the south-west of eastern continent
         CarveRect(land, 86, 44, 108, 66);
         CarveRect(land, 75, 51, 87, 58);
 
-        // Offshore island east of eastern continent creating a 3-cell strait channel (cycle)
+        // Offshore island east of eastern continent creating an island-channel strait (cycle)
         FillRect(land, 121, 32, 131, 56);
 
-        // Tiny 2x2 micro-islet in open southern water (should be ignored as a macro barrier)
+        // Tiny 2x2 micro-islet in open southern water
         FillRect(land, 58, 84, 60, 86);
 
         return new MapMask(144, 96, land);

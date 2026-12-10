@@ -106,8 +106,63 @@ internal static class MaritimeDistanceFieldBuilder
         }
 
         var minBarrierCells = Math.Max(4, (int)Math.Round(oceanicCount * options.MinBarrierIslandAreaRatio));
+        return BuildForMinBarrierCells(width, height, isOceanic, wrapX, rowScaleX, minBarrierCells, indexCoastRings: true);
+    }
+
+    public static MaritimeDistanceField BuildForMacroContinents(
+        int width,
+        int height,
+        bool[] isOceanic,
+        bool wrapX,
+        double[] rowScaleX,
+        MaritimeZoneGenerationOptions options)
+    {
+        var totalCells = width * height;
+        var minContinentCells = Math.Max(16, (int)Math.Round(totalCells * options.OceanMinContinentAreaRatio));
+        var field = BuildForMinBarrierCells(width, height, isOceanic, wrapX, rowScaleX, minContinentCells, indexCoastRings: false);
+
+        // If no landmass met the macro-continent threshold (e.g. an archipelago-only map),
+        // fall back to regular barrier filtering so ocean basins still respect island barriers.
+        var hasBarrier = false;
+        for (var i = 0; i < field.BarrierComponentIds.Length; i++)
+        {
+            if (field.BarrierComponentIds[i] > 0)
+            {
+                hasBarrier = true;
+                break;
+            }
+        }
+
+        if (!hasBarrier)
+        {
+            var fallbackMin = Math.Max(4, (int)Math.Round(field.OceanicCellCount * options.MinBarrierIslandAreaRatio));
+            return BuildForMinBarrierCells(width, height, isOceanic, wrapX, rowScaleX, fallbackMin, indexCoastRings: false);
+        }
+
+        return field;
+    }
+
+    private static MaritimeDistanceField BuildForMinBarrierCells(
+        int width,
+        int height,
+        bool[] isOceanic,
+        bool wrapX,
+        double[] rowScaleX,
+        int minBarrierCells,
+        bool indexCoastRings)
+    {
+        var length = width * height;
+        var oceanicCount = 0;
+        for (var i = 0; i < length; i++)
+        {
+            if (isOceanic[i])
+                oceanicCount++;
+        }
+
         var barrierComponentIds = LabelSignificantBarriers(width, height, isOceanic, wrapX, minBarrierCells);
-        var (coastRingIds, coastArcPos, coastRingLengths) = IndexCoastlineRings(width, height, barrierComponentIds, wrapX);
+        var (coastRingIds, coastArcPos, coastRingLengths) = indexCoastRings
+            ? IndexCoastlineRings(width, height, barrierComponentIds, wrapX)
+            : (new int[length], new int[length], new int[] { 0 });
         var (clearance, nearestBarrier) = ComputeExactDistanceAndFeatureTransform(width, height, barrierComponentIds, wrapX, rowScaleX);
 
         return new MaritimeDistanceField(

@@ -7,7 +7,17 @@ namespace MapRegionizer.Rendering;
 
 internal static class MaritimeZoneRenderer
 {
-    private static readonly (int Dr, int Dg, int Db)[] PaletteShifts =
+    private static readonly (int Dr, int Dg, int Db)[] OceanShifts =
+    [
+        (0, 0, 0),
+        (-10, 14, 18),
+        (12, -6, 16),
+        (-8, -10, 22),
+        (14, 12, -8),
+        (-12, 16, 4)
+    ];
+
+    private static readonly (int Dr, int Dg, int Db)[] SubZoneShifts =
     [
         (0, 0, 0),
         (-14, 10, 18),
@@ -43,23 +53,43 @@ internal static class MaritimeZoneRenderer
         var bg = options.InlandWaterColor;
         var image = new Image<Rgba32>(width, height, new Rgba32(bg.R, bg.G, bg.B, bg.A));
 
-        foreach (var zone in map.MaritimeZones.Zones)
+        // Layer 1: Macro Ocean basins (100% oceanic partition).
+        foreach (var ocean in map.MaritimeZones.Oceans)
         {
-            var fillColor = ResolveZoneColor(zone, options);
-            foreach (var polygon in zone.EnumeratePolygons())
+            var fillColor = ResolveZoneColor(ocean, options);
+            foreach (var polygon in ocean.EnumeratePolygons())
+                RenderingGeometry.FillPolygon(image, polygon, fillColor, options.Scale);
+        }
+
+        if (options.DrawOceanBorders && options.OceanBorderWidth > 0)
+        {
+            var oceanBorderColor = options.OceanBorderColor.ToImageSharpColor();
+            foreach (var ocean in map.MaritimeZones.Oceans)
+            {
+                foreach (var polygon in ocean.EnumeratePolygons())
+                    DrawRingOutline(image, polygon.ExteriorRing.Coordinates, oceanBorderColor, options.OceanBorderWidth, options.Scale);
+            }
+        }
+
+        // Layer 2: Nested Seas, Gulfs, and Straits overlaid on top of their parent oceans.
+        foreach (var subZone in map.MaritimeZones.SubZones)
+        {
+            var fillColor = ResolveZoneColor(subZone, options);
+            foreach (var polygon in subZone.EnumeratePolygons())
                 RenderingGeometry.FillPolygon(image, polygon, fillColor, options.Scale);
         }
 
         if (options.DrawZoneBorders && options.ZoneBorderWidth > 0)
         {
             var borderColor = options.ZoneBorderColor.ToImageSharpColor();
-            foreach (var zone in map.MaritimeZones.Zones)
+            foreach (var subZone in map.MaritimeZones.SubZones)
             {
-                foreach (var polygon in zone.EnumeratePolygons())
+                foreach (var polygon in subZone.EnumeratePolygons())
                     DrawRingOutline(image, polygon.ExteriorRing.Coordinates, borderColor, options.ZoneBorderWidth, options.Scale);
             }
         }
 
+        // Landmasses and crisp coastline outlines on top.
         var coastColor = options.CoastlineColor.ToImageSharpColor();
         var coastWidth = Math.Max(0.75f, options.Scale * 0.6f);
         foreach (var landmass in map.Landmasses)
@@ -104,7 +134,8 @@ internal static class MaritimeZoneRenderer
             _ => options.SeaColor
         };
 
-        var shift = PaletteShifts[Math.Abs(zone.Id.Value - 1) % PaletteShifts.Length];
+        var shifts = zone.Kind == MaritimeZoneKind.Ocean ? OceanShifts : SubZoneShifts;
+        var shift = shifts[Math.Abs(zone.Id.Value - 1) % shifts.Length];
         return new RgbaColor(
             (byte)Math.Clamp(baseColor.R + shift.Dr, 0, 255),
             (byte)Math.Clamp(baseColor.G + shift.Dg, 0, 255),

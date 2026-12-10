@@ -28,11 +28,16 @@ public static class MaritimeZoneJsonWriter
         {
             var transformedGeometry = transformer.Transform(zone.Shape);
             var transformedLabel = transformer.Transform(zone.LabelPoint);
+            var layer = zone.Kind == MaritimeZoneKind.Ocean ? "OceanBasin" : "MaritimeFeature";
 
             var properties = new JObject
             {
                 ["zoneId"] = zone.Id.Value,
+                ["layer"] = layer,
                 ["kind"] = zone.Kind.ToString(),
+                ["parentOceanId"] = zone.ParentOceanId?.Value,
+                ["parentSeaId"] = zone.ParentSeaId?.Value,
+                ["connectedOceanIds"] = new JArray(zone.EffectiveConnectedOceanIds.Select(id => id.Value)),
                 ["waterBodyId"] = zone.WaterBodyId?.Value,
                 ["cellCount"] = zone.CellCount,
                 ["areaRatio"] = Math.Round(zone.AreaRatio, 6),
@@ -53,23 +58,14 @@ public static class MaritimeZoneJsonWriter
             });
         }
 
-        var connections = new JArray();
-        foreach (var conn in maritime.Connections)
-        {
-            connections.Add(new JObject
-            {
-                ["zoneA"] = conn.ZoneA.Value,
-                ["zoneB"] = conn.ZoneB.Value,
-                ["boundaryKind"] = conn.BoundaryKind.ToString(),
-                ["throatWidthCells"] = Math.Round(conn.ThroatWidthCells, 3),
-                ["wrapsCylindricalSeam"] = conn.WrapsCylindricalSeam
-            });
-        }
+        var oceanConnections = SerializeConnections(maritime.OceanConnections);
+        var connections = SerializeConnections(maritime.Connections);
 
         var document = new JObject
         {
             ["type"] = "FeatureCollection",
             ["features"] = features,
+            ["oceanConnections"] = oceanConnections,
             ["connections"] = connections,
             ["spatialReference"] = BuildSpatialReferenceJson(reference, options)
         };
@@ -79,6 +75,24 @@ public static class MaritimeZoneJsonWriter
 
     public static void WriteToFile(GeneratedMap map, string filePath, MapOutputOptions? options = null) =>
         File.WriteAllText(filePath, Write(map, options));
+
+    private static JArray SerializeConnections(IReadOnlyList<MaritimeZoneConnection> list)
+    {
+        var array = new JArray();
+        foreach (var conn in list)
+        {
+            array.Add(new JObject
+            {
+                ["zoneA"] = conn.ZoneA.Value,
+                ["zoneB"] = conn.ZoneB.Value,
+                ["boundaryKind"] = conn.BoundaryKind.ToString(),
+                ["throatWidthCells"] = Math.Round(conn.ThroatWidthCells, 3),
+                ["wrapsCylindricalSeam"] = conn.WrapsCylindricalSeam
+            });
+        }
+
+        return array;
+    }
 
     private static string SerializeSingle(Geometry geometry)
     {
