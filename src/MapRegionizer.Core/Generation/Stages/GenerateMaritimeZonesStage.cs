@@ -9,6 +9,7 @@ public sealed class GenerateMaritimeZonesStage : IMapGenerationStage
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Mask,
+        MapDataKeys.Landmasses,
         MapDataKeys.WaterBodyTopology,
         MapDataKeys.SpatialContext
     };
@@ -25,6 +26,7 @@ public sealed class GenerateMaritimeZonesStage : IMapGenerationStage
 
         context.MaritimeZones = MaritimeZoneGenerator.Generate(
             context.Mask,
+            context.Landmasses,
             context.WaterBodyTopology,
             context.Options,
             context.SpatialContext,

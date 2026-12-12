@@ -437,6 +437,133 @@ public sealed class MaritimeZoneContractTests
     }
 
     [Fact]
+    public void MaritimeZonesCoastlinesMatchSimplifiedLandmassesWithoutOverlapsOrGaps()
+    {
+        // Build a mask with diagonal/curved coastlines (where SimplifyTolerance = 1 moves coastline
+        // segments relative to raw pixel steps), an offshore island forming straits, an enclosed
+        // sea/gulf, and an inland lake.
+        var land = new HashSet<GridPoint>();
+        for (var y = 0; y < 96; y++)
+        {
+            for (var x = 0; x < 144; x++)
+            {
+                // Western continent with a curved diagonal coastline and an inland lake
+                var dxW = (x - 32) / 22.0;
+                var dyW = (y - 48) / 34.0;
+                if (dxW * dxW + dyW * dyW <= 1.0)
+                    land.Add(new GridPoint(x, y));
+
+                // Eastern continent with a curved diagonal coastline and a concave bay/sea facing west
+                var dxE = (x - 104) / 26.0;
+                var dyE = (y - 48) / 34.0;
+                if (dxE * dxE + dyE * dyE <= 1.0)
+                    land.Add(new GridPoint(x, y));
+
+                // Curved offshore island in the middle creating narrow straits and a sheltered sea
+                var dxI = (x - 66) / 9.0;
+                var dyI = (y - 48) / 14.0;
+                if (dxI * dxI + dyI * dyI <= 1.0)
+                    land.Add(new GridPoint(x, y));
+            }
+        }
+
+        // Carve an inland lake inside the western continent and a curved bay inside the eastern continent
+        CarveRect(land, 26, 40, 36, 54);
+        for (var y = 34; y < 62; y++)
+        {
+            for (var x = 76; x < 102; x++)
+            {
+                var dxB = (x - 89) / 13.0;
+                var dyB = (y - 48) / 13.0;
+                if (dxB * dxB + dyB * dyB <= 1.0)
+                    land.Remove(new GridPoint(x, y));
+            }
+        }
+
+        var mask = new MapMask(144, 96, land);
+        var options = new MapGenerationOptions
+        {
+            Seed = 42,
+            ShapeExtraction = new ShapeExtractionOptions { SimplifyTolerance = 1.0 },
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Global(),
+                GridMapping = GridMappingKind.Equirectangular,
+                Topology = GridTopologyKind.CylindricalX,
+                UnitsPerCell = 1.0,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            }
+        };
+
+        var session = MapGenerationSession.Create(MapGenerationRequest.Isolated(new RequestedDomain(mask.Window), mask, options));
+        session.RunUntil(MapDataKeys.MaritimeZones);
+
+        var maritime = session.MaritimeZones!;
+        var landmasses = session.Landmasses;
+        var topology = session.WaterBodyTopology!;
+        Assert.NotEmpty(maritime.Oceans);
+        Assert.NotEmpty(maritime.SubZones);
+        Assert.NotEmpty(landmasses);
+
+        // 1. Neither Layer 1 Oceans nor Layer 2 SubZones (Seas/Gulfs/Straits) may overlap any simplified Landmass.
+        foreach (var zone in maritime.Zones)
+        {
+            foreach (var landmass in landmasses)
+            {
+                var overlap = zone.Shape.Intersection(landmass.Shape);
+                Assert.True(
+                    overlap.Area <= 1e-4,
+                    $"Maritime zone #{zone.Id.Value} ({zone.Kind}) overlaps Landmass #{landmass.Id.Value} by {overlap.Area:F4} sq units.");
+            }
+        }
+
+        // 2. Layer 1 Oceans must match the exact oceanic complement of simplified Landmasses (zero gap, zero overlap).
+        var factory = NetTopologySuite.NtsGeometryServices.Instance.CreateGeometryFactory();
+        var fullMap = factory.CreatePolygon(
+        [
+            new NetTopologySuite.Geometries.Coordinate(0, 0),
+            new NetTopologySuite.Geometries.Coordinate(mask.Width, 0),
+            new NetTopologySuite.Geometries.Coordinate(mask.Width, mask.Height),
+            new NetTopologySuite.Geometries.Coordinate(0, mask.Height),
+            new NetTopologySuite.Geometries.Coordinate(0, 0)
+        ]);
+        var landUnion = NetTopologySuite.Operation.Union.CascadedPolygonUnion.Union(
+            landmasses.Select(l => (NetTopologySuite.Geometries.Geometry)l.Shape).ToList());
+        var waterDomain = fullMap.Difference(landUnion);
+        var oceanicPolys = new List<NetTopologySuite.Geometries.Geometry>();
+        for (var i = 0; i < waterDomain.NumGeometries; i++)
+        {
+            var g = waterDomain.GetGeometryN(i);
+            if (g is not NetTopologySuite.Geometries.Polygon poly || poly.IsEmpty)
+                continue;
+            var pt = poly.InteriorPoint;
+            var gx = Math.Clamp((int)Math.Floor(pt.X), 0, mask.Width - 1);
+            var gy = Math.Clamp((int)Math.Floor(pt.Y), 0, mask.Height - 1);
+            if (topology.IsOceanicWater(gx, gy))
+                oceanicPolys.Add(poly);
+        }
+
+        var expectedOceanic = NetTopologySuite.Operation.Union.CascadedPolygonUnion.Union(oceanicPolys);
+        var actualOceanUnion = NetTopologySuite.Operation.Union.CascadedPolygonUnion.Union(
+            maritime.Oceans.Select(o => o.Shape).ToList());
+
+        var oceanDiff = expectedOceanic.SymmetricDifference(actualOceanUnion);
+        Assert.True(
+            oceanDiff.Area <= 1e-3,
+            $"Layer 1 Oceans diverge from simplified Landmasses complement by {oceanDiff.Area:F4} sq units.");
+
+        // 3. Every Layer 2 SubZone must lie strictly inside the oceanic complement (zero land protrusion).
+        foreach (var sub in maritime.SubZones)
+        {
+            var outside = sub.Shape.Difference(expectedOceanic);
+            Assert.True(
+                outside.Area <= 1e-4,
+                $"SubZone #{sub.Id.Value} ({sub.Kind}) protrudes outside oceanic water by {outside.Area:F4} sq units.");
+        }
+    }
+
+    [Fact]
     public void MutualSmallFragmentMergesTerminateWithoutCycling()
     {
         // Two symmetric water chambers separated by a narrow constriction so each chamber is ~50%

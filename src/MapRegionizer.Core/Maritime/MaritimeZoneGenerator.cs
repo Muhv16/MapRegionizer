@@ -14,12 +14,14 @@ internal static class MaritimeZoneGenerator
 
     public static MaritimeZoneMap Generate(
         MapMask mask,
+        IReadOnlyList<Landmass> landmasses,
         WaterBodyTopology waterBodyTopology,
         MapGenerationOptions options,
         MapSpatialContext spatialContext,
         GeometryFactory geometryFactory)
     {
         ArgumentNullException.ThrowIfNull(mask);
+        ArgumentNullException.ThrowIfNull(landmasses);
         ArgumentNullException.ThrowIfNull(waterBodyTopology);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(spatialContext);
@@ -98,28 +100,136 @@ internal static class MaritimeZoneGenerator
         if (segmentedOceans.Oceans.Count == 0)
             return new MaritimeZoneMap(width, height, fullOceanIds, fullSubZoneIds, fullSubZoneKinds, [], [], [], []);
 
-        // Vectorize Layer 1 (Oceans: 100% oceanic partition) and Layer 2 (SubZones: nested overlay with smoothed water edges).
+        // Vectorize Layer 1 (Oceans) and Layer 2 (SubZones) synchronized to canonical simplified Landmasses:
+        // dilate labels into a small land collar, polygonize with smooth water-water borders, then clip
+        // against simplified Landmasses + inland water so every coastline matches Landmasses with zero overlap/gap.
         var unitsPerCell = options.EffectiveSpatial.UnitsPerCell;
-        var oceanGeometries = MaritimePolygonizer.Polygonize(
+        var simplifyTolerance = options.ShapeExtraction.SimplifyTolerance;
+        var blockers = MaritimeCoastlineClipper.BuildCoastlineBlockers(
+            landmasses,
+            fullOceanic,
             width,
             height,
-            fullOceanIds,
             unitsPerCell,
-            options.ShapeExtraction.SimplifyTolerance,
-            maritimeOptions.InternalBoundarySmoothingIterations,
             geometryFactory);
 
-        var subZoneGeometries = segmentedSubZones.SubZones.Count > 0
-            ? MaritimePolygonizer.Polygonize(
+        Dictionary<int, Geometry> oceanGeometries;
+        Dictionary<int, Geometry> subZoneGeometries;
+
+        if (blockers.Count > 0)
+        {
+            var collarRadius = MaritimeCoastlineClipper.ComputeCollarRadius(simplifyTolerance, unitsPerCell);
+            var dilatedOceanIds = MaritimeCoastlineClipper.DilateLabelsIntoLand(
+                fullOceanIds,
+                fullOceanic,
+                mask,
                 width,
                 height,
-                fullSubZoneIds,
+                wrapX,
+                collarRadius);
+
+            var rawOceanGeometries = MaritimePolygonizer.Polygonize(
+                width,
+                height,
+                dilatedOceanIds,
                 unitsPerCell,
-                options.ShapeExtraction.SimplifyTolerance,
+                simplifyTolerance: 0.0,
                 maritimeOptions.InternalBoundarySmoothingIterations,
-                geometryFactory,
-                waterBackgroundMask: fullOceanic)
-            : [];
+                geometryFactory);
+
+            oceanGeometries = MaritimeCoastlineClipper.ClipZonesToCoastline(
+                rawOceanGeometries,
+                blockers,
+                fullOceanIds,
+                width,
+                height,
+                unitsPerCell,
+                reassignOrphanSliversToNeighbor: true,
+                geometryFactory);
+
+            if (segmentedSubZones.SubZones.Count > 0)
+            {
+                var layer2Seeds = new int[length];
+                for (var i = 0; i < length; i++)
+                {
+                    if (!fullOceanic[i])
+                        continue;
+                    layer2Seeds[i] = fullSubZoneIds[i] > 0 ? fullSubZoneIds[i] : -2;
+                }
+
+                var dilatedLayer2 = MaritimeCoastlineClipper.DilateLabelsIntoLand(
+                    layer2Seeds,
+                    fullOceanic,
+                    mask,
+                    width,
+                    height,
+                    wrapX,
+                    collarRadius);
+
+                var dilatedSubZoneIds = new int[length];
+                var dilatedWaterBackground = new bool[length];
+                for (var i = 0; i < length; i++)
+                {
+                    var v = dilatedLayer2[i];
+                    if (v > 0)
+                    {
+                        dilatedSubZoneIds[i] = v;
+                        dilatedWaterBackground[i] = true;
+                    }
+                    else if (v == -2)
+                    {
+                        dilatedWaterBackground[i] = true;
+                    }
+                }
+
+                var rawSubZoneGeometries = MaritimePolygonizer.Polygonize(
+                    width,
+                    height,
+                    dilatedSubZoneIds,
+                    unitsPerCell,
+                    simplifyTolerance: 0.0,
+                    maritimeOptions.InternalBoundarySmoothingIterations,
+                    geometryFactory,
+                    waterBackgroundMask: dilatedWaterBackground);
+
+                subZoneGeometries = MaritimeCoastlineClipper.ClipZonesToCoastline(
+                    rawSubZoneGeometries,
+                    blockers,
+                    fullSubZoneIds,
+                    width,
+                    height,
+                    unitsPerCell,
+                    reassignOrphanSliversToNeighbor: false,
+                    geometryFactory);
+            }
+            else
+            {
+                subZoneGeometries = [];
+            }
+        }
+        else
+        {
+            oceanGeometries = MaritimePolygonizer.Polygonize(
+                width,
+                height,
+                fullOceanIds,
+                unitsPerCell,
+                simplifyTolerance,
+                maritimeOptions.InternalBoundarySmoothingIterations,
+                geometryFactory);
+
+            subZoneGeometries = segmentedSubZones.SubZones.Count > 0
+                ? MaritimePolygonizer.Polygonize(
+                    width,
+                    height,
+                    fullSubZoneIds,
+                    unitsPerCell,
+                    simplifyTolerance,
+                    maritimeOptions.InternalBoundarySmoothingIterations,
+                    geometryFactory,
+                    waterBackgroundMask: fullOceanic)
+                : [];
+        }
 
         // Gather full-resolution metrics for both layers.
         var oceanCounts = new Dictionary<int, int>(segmentedOceans.Oceans.Count);

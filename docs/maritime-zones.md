@@ -17,7 +17,7 @@ Mask
      -> MaritimeZones
 ```
 
-Because `GenerateMaritimeZonesStage` depends only on `Mask`, `WaterBodyTopology`, and `SpatialContext`, it executes without requiring tectonics, elevation, hydrology, or climate generation, and is not invalidated when terrain or climate options change. Inland lakes and inland seas (`WaterBodyKind.InlandLake`, `WaterBodyKind.InlandSea`) remain excluded from `MaritimeZones`.
+Because `GenerateMaritimeZonesStage` depends only on `Mask`, `Landmasses`, `WaterBodyTopology`, and `SpatialContext`, it executes without requiring tectonics, elevation, hydrology, or climate generation, and is not invalidated when terrain or climate options change. Inland lakes and inland seas (`WaterBodyKind.InlandLake`, `WaterBodyKind.InlandSea`) remain excluded from `MaritimeZones`.
 
 ## Algorithm Overview
 
@@ -40,9 +40,10 @@ Segmentation is completely deterministic (no random stream is used) and executes
    - Classifies surviving single-exit, single-landmass enclosed basins as `Gulf` (`areaRatio <= GulfMaxAreaRatio`, `enclosure >= GulfMinEnclosure`, with optional `ParentSeaId`), keeping multi-exit or multi-landmass basins as `Sea`.
    - Assigns every sub-zone its dominant `ParentOceanId` and `ConnectedOceanIds`, and builds the effective navigation graph `Connections`.
 
-4. **Shared-Arc Vector Polygonization (`MaritimePolygonizer`)**
-   - Vectorizes Layer 1 (`Oceans`) and Layer 2 (`SubZones`) independently in $O(W \cdot H)$ via canonical shared boundary arcs with pinned junction vertices.
-   - Smooths internal water-water boundaries (including borders where seas, gulfs, or straits meet open ocean) with `InternalBoundarySmoothingIterations` Chaikin passes while keeping coastline arcs snapped to land, with automatic fallback if a narrow pinch would invalidate geometry.
+4. **Coastline-Synchronized Shared-Arc Vector Polygonization (`MaritimePolygonizer` + `MaritimeCoastlineClipper`)**
+   - Dilates Layer 1 (`Oceans`) and Layer 2 (`SubZones` + Open Ocean) labels into a narrow coastal land collar proportional to `ShapeExtractionOptions.SimplifyTolerance` so every simplified coastline shift is covered without bleeding into inland water.
+   - Vectorizes Layer 1 and Layer 2 independently in $O(W \cdot H)$ via canonical shared boundary arcs with pinned junction vertices, smoothing internal water-water boundaries (including borders where seas, gulfs, or straits meet open ocean) with `InternalBoundarySmoothingIterations` Chaikin passes (with automatic fallback if a narrow pinch would invalidate geometry).
+   - Clips both layers against the canonical simplified `Landmasses` and inland-water polygons so every oceanic coastline matches `Landmasses` with zero overlap and zero gap across both layers, reassigning or pruning any disconnected cross-peninsula slivers.
    - Produces valid `Polygon` / `MultiPolygon` geometries in canonical `GridMapUnits`.
 
 On very large maps (`max(Width, Height) > MaxAnalysisDimension`), topological analysis runs at an integer downsampled working scale and labels are propagated back to the full-resolution oceanic mask before vector polygonization.
