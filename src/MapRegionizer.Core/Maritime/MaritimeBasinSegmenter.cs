@@ -1453,26 +1453,13 @@ internal static class MaritimeBasinSegmenter
                     .ThenBy(pair => pair.Key)
                     .First().Key;
 
-                while (mergeMap.TryGetValue(bestTarget, out var nextTarget) && nextTarget != sb)
-                    bestTarget = nextTarget;
-
-                if (bestTarget != sb)
-                    mergeMap[sb] = bestTarget;
+                MaritimeLabelMerger.TryAddMerge(mergeMap, sb, bestTarget);
             }
 
             if (mergeMap.Count == 0)
                 break;
 
-            for (var i = 0; i < length; i++)
-            {
-                var b = basinLabels[i];
-                if (b > 0 && mergeMap.TryGetValue(b, out var target))
-                {
-                    while (mergeMap.TryGetValue(target, out var chained))
-                        target = chained;
-                    basinLabels[i] = target;
-                }
-            }
+            MaritimeLabelMerger.Apply(basinLabels, mergeMap);
         }
     }
 
@@ -1770,26 +1757,13 @@ internal static class MaritimeBasinSegmenter
                     .ThenBy(pair => pair.Key)
                     .First().Key;
 
-                while (mergeMap.TryGetValue(target, out var nextTarget) && nextTarget != sz)
-                    target = nextTarget;
-
-                if (target != sz)
-                    mergeMap[sz] = target;
+                MaritimeLabelMerger.TryAddMerge(mergeMap, sz, target);
             }
 
             if (mergeMap.Count == 0)
                 break;
 
-            for (var i = 0; i < length; i++)
-            {
-                var z = tempZoneIds[i];
-                if (z > 0 && mergeMap.TryGetValue(z, out var target))
-                {
-                    while (mergeMap.TryGetValue(target, out var chained))
-                        target = chained;
-                    tempZoneIds[i] = target;
-                }
-            }
+            MaritimeLabelMerger.Apply(tempZoneIds, mergeMap);
         }
     }
 

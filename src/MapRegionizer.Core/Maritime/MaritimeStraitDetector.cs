@@ -717,26 +717,13 @@ internal static class MaritimeStraitDetector
                 if (bestTarget <= 0)
                     continue;
 
-                while (mergeMap.TryGetValue(bestTarget, out var chained) && chained != tid)
-                    bestTarget = chained;
-
-                if (bestTarget != tid)
-                    mergeMap[tid] = bestTarget;
+                MaritimeLabelMerger.TryAddMerge(mergeMap, tid, bestTarget);
             }
 
             if (mergeMap.Count == 0)
                 break;
 
-            for (var i = 0; i < length; i++)
-            {
-                var g = provisionalIds[i];
-                if (g > 0 && mergeMap.TryGetValue(g, out var target))
-                {
-                    while (mergeMap.TryGetValue(target, out var chained))
-                        target = chained;
-                    provisionalIds[i] = target;
-                }
-            }
+            MaritimeLabelMerger.Apply(provisionalIds, mergeMap);
         }
     }
 

@@ -437,6 +437,53 @@ public sealed class MaritimeZoneContractTests
     }
 
     [Fact]
+    public void MutualSmallFragmentMergesTerminateWithoutCycling()
+    {
+        // Two symmetric water chambers separated by a narrow constriction so each chamber is ~50%
+        // of oceanic water and its sole neighbor is the other chamber. Setting high minimum area
+        // thresholds forces both chambers into the small-fragment merge pass simultaneously (A <-> B),
+        // which previously created an A -> B -> A cycle in mergeMap.
+        var land = new HashSet<GridPoint>();
+        FillRect(land, 0, 0, 96, 48);
+        // Left chamber (28x32) and right chamber (28x32) joined by a narrow neck (x=36..60, y=21..27)
+        CarveRect(land, 8, 8, 36, 40);
+        CarveRect(land, 60, 8, 88, 40);
+        CarveRect(land, 36, 21, 60, 27);
+
+        var mask = new MapMask(96, 48, land);
+        var options = new MapGenerationOptions
+        {
+            Seed = 1517648556,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-20, 20), -10, 10),
+                GridMapping = GridMappingKind.Equirectangular,
+                Topology = GridTopologyKind.OpenRectangular,
+                UnitsPerCell = 1.0,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            },
+            MaritimeZones = new MaritimeZoneGenerationOptions
+            {
+                OceanMinContinentAreaRatio = 0.01,
+                OceanMergeConstrictionRatio = 0.90,
+                OceanMinAreaRatio = 0.65,
+                MaxStraitWidthRatio = 0.01,
+                BasinMergeConstrictionRatio = 0.90,
+                MinBasinAreaRatio = 0.50
+            }
+        };
+
+        var session = MapGenerationSession.Create(MapGenerationRequest.Isolated(new RequestedDomain(mask.Window), mask, options));
+        session.RunUntil(MapDataKeys.MaritimeZones);
+
+        var maritime = session.MaritimeZones!;
+        Assert.Single(maritime.Oceans);
+        Assert.Equal(maritime.GetOceanId(20, 24), maritime.GetOceanId(74, 24));
+        Assert.True(maritime.Oceans[0].Shape.IsValid);
+    }
+
+    [Fact]
     public void InvalidMaritimeOptionsThrow()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new MaritimeZoneGenerationOptions { OceanMinContinentAreaRatio = -0.1 }.Validate());

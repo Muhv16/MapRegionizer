@@ -482,26 +482,13 @@ internal static class MaritimeOceanSegmenter
                     .ThenBy(p => p.Key)
                     .First().Key;
 
-                while (mergeMap.TryGetValue(target, out var nextTarget) && nextTarget != id)
-                    target = nextTarget;
-
-                if (target != id)
-                    mergeMap[id] = target;
+                MaritimeLabelMerger.TryAddMerge(mergeMap, id, target);
             }
 
             if (mergeMap.Count == 0)
                 break;
 
-            for (var i = 0; i < length; i++)
-            {
-                var id = labels[i];
-                if (id > 0 && mergeMap.TryGetValue(id, out var target))
-                {
-                    while (mergeMap.TryGetValue(target, out var chained))
-                        target = chained;
-                    labels[i] = target;
-                }
-            }
+            MaritimeLabelMerger.Apply(labels, mergeMap);
         }
     }
 
