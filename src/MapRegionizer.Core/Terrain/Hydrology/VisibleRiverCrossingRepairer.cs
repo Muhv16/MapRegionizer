@@ -27,8 +27,10 @@ internal static class VisibleRiverCrossingRepairer
 
             var value = contact.Value;
             var weak = ChooseWeakRiver(value.First.River, value.Second.River);
-            var weakSegment = weak.Id == value.First.River.Id ? value.First : value.Second;
             var strong = weak.Id == value.First.River.Id ? value.Second.River : value.First.River;
+            if (WouldCreateParentCycle(weak.Id, strong.Id, result))
+                (weak, strong) = (strong, weak);
+            var weakSegment = weak.Id == value.First.River.Id ? value.First : value.Second;
             var repaired = ConvertCrossingToConfluence(weak, weakSegment, strong, value.Point, width, gridTopology);
             var index = result.FindIndex(r => r.Id == weak.Id);
             if (index < 0)
@@ -162,9 +164,35 @@ internal static class VisibleRiverCrossingRepairer
             DrainageTerminal = strong.DrainageTerminal,
             TargetKind = strong.TargetKind,
             TargetId = strong.TargetId,
+            TargetMaritimeZoneId = strong.TargetMaritimeZoneId,
             LengthCells = Math.Round((double)cells.Count, 2),
-            MouthKind = RiverMouthKind.SimpleMouth
+            MouthKind = null,
+            ParentRiverId = strong.Id,
+            TributarySide = null
         };
+    }
+
+    private static bool WouldCreateParentCycle(int childId, int candidateParentId, IReadOnlyList<RiverSegment> rivers)
+    {
+        if (childId == candidateParentId)
+            return true;
+
+        var parentById = new Dictionary<int, int?>(rivers.Count);
+        foreach (var river in rivers)
+            parentById[river.Id] = river.ParentRiverId;
+
+        var current = (int?)candidateParentId;
+        var guard = 0;
+        while (current.HasValue && guard++ < rivers.Count)
+        {
+            if (current.Value == childId)
+                return true;
+            if (!parentById.TryGetValue(current.Value, out var next))
+                break;
+            current = next;
+        }
+
+        return false;
     }
 
     private static int ChooseWeakCutIndex(RiverSegment weak, MapPoint crossing, int width, IGridTopology gridTopology)

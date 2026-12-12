@@ -13,6 +13,7 @@ public sealed class GenerateHydrologyStage : IMapGenerationStage, ISpatialBounda
         MapDataKeys.Elevation,
         MapDataKeys.WaterSurfaces,
         MapDataKeys.WaterBodyTopology,
+        MapDataKeys.MaritimeZones,
         MapDataKeys.GeneratedLakes,
         MapDataKeys.SpatialContext,
         MapDataKeys.HydrologyBoundaryContext
@@ -64,7 +65,8 @@ public sealed class GenerateHydrologyStage : IMapGenerationStage, ISpatialBounda
             context.HydrologyBoundary,
             context.WorldOriginX,
             context.WorldOriginY,
-            climateEstimate);
+            climateEstimate,
+            context.MaritimeZones);
 
         context.Elevation = carvedElevation ?? baseElevation;
     }

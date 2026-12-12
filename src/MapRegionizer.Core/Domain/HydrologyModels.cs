@@ -100,7 +100,14 @@ public sealed record RiverSegment(
     bool IsMajor = false,
     double VisibleRank = 0.0,
     int? ParentRiverId = null,
-    IReadOnlyList<int>? TributaryIds = null);
+    IReadOnlyList<int>? TributaryIds = null,
+    MaritimeZoneId? TargetMaritimeZoneId = null,
+    WaterBodyId? SourceLakeId = null,
+    RiverTributarySide? TributarySide = null,
+    double SourceElevationMeters = 0.0,
+    double MouthElevationMeters = 0.0,
+    double EstimatedWidthMeters = 0.0,
+    double EstimatedDepthMeters = 0.0);
 
 public sealed record RiverMouth(
     int RiverId,
@@ -108,7 +115,8 @@ public sealed record RiverMouth(
     DrainageTargetKind TargetKind,
     int? TargetId,
     RiverMouthKind Kind,
-    double Discharge);
+    double Discharge,
+    MaritimeZoneId? TargetMaritimeZoneId = null);
 
 public sealed record LakeOutlet(
     WaterBodyId LakeId,
@@ -125,7 +133,14 @@ public sealed record DrainageBasin(
     int? TargetId,
     GridPoint TerminalCell,
     int CellCount,
-    double TotalRunoff);
+    double TotalRunoff,
+    MaritimeZoneId? TargetMaritimeZoneId = null);
+
+public enum RiverTributarySide
+{
+    Left,
+    Right
+}
 
 public enum RiverKind
 {

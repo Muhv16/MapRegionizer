@@ -17,7 +17,9 @@ internal sealed record HydrologyGenerationContext(
     IHydrologyBoundaryContext? Boundary = null,
     int WorldOriginX = 0,
     int WorldOriginY = 0,
-    ClimateRunoffEstimate? Climate = null)
+    ClimateRunoffEstimate? Climate = null,
+    MaritimeZoneMap? MaritimeZones = null,
+    MapSpatialContext? SpatialContext = null)
 {
     public int Width => Mask.Width;
     public int Height => Mask.Height;

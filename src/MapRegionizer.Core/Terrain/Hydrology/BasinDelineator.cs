@@ -12,7 +12,16 @@ internal sealed class BasinDelineator
 {
     internal HydrologyBasinState Build(HydrologyGenerationContext context, int[] flowDirections, double[] accumulation, int[] lakeIds)
     {
-        var (basinIds, basins) = BuildBasins(context.Mask, context.Elevation, context.Topology, context.WaterSurfaces, flowDirections, accumulation, lakeIds, context.GridTopology);
+        var (basinIds, basins) = BuildBasins(
+            context.Mask,
+            context.Elevation,
+            context.Topology,
+            context.WaterSurfaces,
+            flowDirections,
+            accumulation,
+            lakeIds,
+            context.GridTopology,
+            context.MaritimeZones);
         return new HydrologyBasinState(basinIds, basins);
     }
 
@@ -24,7 +33,8 @@ internal sealed class BasinDelineator
         int[] flowDirections,
         double[] accumulation,
         int[] lakeIds,
-        IGridTopology? gridTopology = null)
+        IGridTopology? gridTopology = null,
+        MaritimeZoneMap? maritimeZones = null)
     {
         var width = mask.Width;
         var height = mask.Height;
@@ -98,7 +108,22 @@ internal sealed class BasinDelineator
 
         var resultBasins = new List<DrainageBasin>(basinStats.Count);
         foreach (var b in basinStats.Values)
-            resultBasins.Add(new DrainageBasin(b.Id, b.TargetKind, b.TargetId, b.TerminalCell, b.CellCount, Math.Round(b.TotalRunoff, 3)));
+        {
+            var maritimeZoneId = RiverSegmentExtractor.ResolveTargetMaritimeZoneId(
+                b.TargetKind,
+                b.TerminalCell,
+                maritimeZones,
+                gridTopology);
+            resultBasins.Add(new DrainageBasin(
+                b.Id,
+                b.TargetKind,
+                b.TargetId,
+                b.TerminalCell,
+                b.CellCount,
+                Math.Round(b.TotalRunoff, 3),
+                maritimeZoneId));
+        }
+
         resultBasins.Sort((a, b) => a.Id.CompareTo(b.Id));
         return (basinIds, resultBasins);
     }

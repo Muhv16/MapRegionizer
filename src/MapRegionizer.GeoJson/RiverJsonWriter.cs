@@ -113,6 +113,7 @@ public static class RiverJsonWriter
                 ToPoint(m.Cell),
                 m.TargetKind,
                 m.TargetId,
+                m.TargetMaritimeZoneId?.Value,
                 m.Kind,
                 Math.Round(m.Discharge, 3)))
             .ToList();
@@ -133,6 +134,7 @@ public static class RiverJsonWriter
                 b.Id,
                 b.TargetKind,
                 b.TargetId,
+                b.TargetMaritimeZoneId?.Value,
                 ToPoint(b.TerminalCell),
                 b.CellCount,
                 Math.Round(b.TotalRunoff, 3)))
@@ -182,9 +184,15 @@ public static class RiverJsonWriter
             river.LandComponentId,
             river.TargetKind,
             river.TargetId,
+            river.TargetMaritimeZoneId?.Value,
+            river.SourceLakeId?.Value,
             ToPoint(river.Source),
             ToPoint(river.Mouth),
             ToPoint(river.DrainageTerminal),
+            Math.Round(river.SourceElevationMeters, 2),
+            Math.Round(river.MouthElevationMeters, 2),
+            Math.Round(river.EstimatedWidthMeters, 2),
+            Math.Round(river.EstimatedDepthMeters, 2),
             Math.Round(river.Discharge, 3),
             Math.Round(river.LengthCells, 2),
             Math.Round(river.MeanSlope, 5),
@@ -192,6 +200,7 @@ public static class RiverJsonWriter
             river.IsMajor,
             Math.Round(river.VisibleRank, 4),
             river.ParentRiverId,
+            river.TributarySide,
             river.TributaryIds is { Count: > 0 } ? river.TributaryIds : null,
             river.Cells.Count,
             options.IncludeCellPaths ? river.Cells.Select(ToPoint).ToList() : null,
@@ -370,8 +379,8 @@ public static class RiverJsonWriter
     private static RiverQualityDto BuildQuality(HydrologyMap hydrology, RiverJsonExportOptions options)
     {
         var shortLimit = DynamicShortRiverLimit(hydrology);
-        var confluenceCount = hydrology.Rivers
-            .Count(r => hydrology.Rivers.Any(other => other.Id != r.Id && other.Cells.Any(c => c == r.Mouth)));
+        var confluenceCount = hydrology.Rivers.Count(r => r.ParentRiverId.HasValue);
+        var (parentCycles, invalidParentLinks, asymmetricTributaryLinks) = InspectHierarchyIntegrity(hydrology.Rivers);
         var majorCount = hydrology.Rivers.Count(r => r.IsMajor || IsMajorRiver(r, options, shortLimit));
         var straightRuns = hydrology.Rivers.SelectMany(r => DetectStraightRuns(r.Cells, 6)).ToList();
         var zigZagRuns = hydrology.Rivers.Select(r => MaxAlternatingZigZagRun(r.Cells)).ToList();
@@ -406,7 +415,61 @@ public static class RiverJsonWriter
             polylineCrossings,
             selfCrossingRivers,
             selfCrossingPolylines,
-            duplicateRiverCells);
+            duplicateRiverCells,
+            parentCycles,
+            invalidParentLinks,
+            asymmetricTributaryLinks);
+    }
+
+    private static (int CycleCount, int InvalidParentLinks, int AsymmetricLinks) InspectHierarchyIntegrity(IReadOnlyList<RiverSegment> rivers)
+    {
+        var byId = rivers.ToDictionary(r => r.Id);
+        var invalidLinks = 0;
+        var asymmetricLinks = 0;
+        var cycleNodes = new HashSet<int>();
+
+        foreach (var river in rivers)
+        {
+            if (river.ParentRiverId.HasValue)
+            {
+                var parentId = river.ParentRiverId.Value;
+                if (parentId == river.Id || !byId.TryGetValue(parentId, out var parent))
+                {
+                    invalidLinks++;
+                }
+                else
+                {
+                    if (parent.TributaryIds is null || !parent.TributaryIds.Contains(river.Id))
+                        asymmetricLinks++;
+                    if (river.MouthKind.HasValue || !river.TributarySide.HasValue)
+                        invalidLinks++;
+                }
+            }
+
+            if (river.TributaryIds is not null)
+            {
+                foreach (var childId in river.TributaryIds)
+                {
+                    if (!byId.TryGetValue(childId, out var child) || child.ParentRiverId != river.Id)
+                        asymmetricLinks++;
+                }
+            }
+
+            var seen = new HashSet<int> { river.Id };
+            var current = river.ParentRiverId;
+            while (current.HasValue && byId.TryGetValue(current.Value, out var ancestor))
+            {
+                if (!seen.Add(current.Value))
+                {
+                    cycleNodes.Add(river.Id);
+                    break;
+                }
+
+                current = ancestor.ParentRiverId;
+            }
+        }
+
+        return (cycleNodes.Count, invalidLinks, asymmetricLinks);
     }
 
     private static bool IsMajorRiver(RiverSegment river, RiverJsonExportOptions options, int shortLimit) =>
@@ -862,7 +925,10 @@ public static class RiverJsonWriter
         int PolylineCrossingCount,
         int SelfCrossingRiverCount,
         int SelfCrossingPolylineCount,
-        int DuplicateRiverCellCount);
+        int DuplicateRiverCellCount,
+        int ParentRiverCycleCount,
+        int InvalidParentLinkCount,
+        int AsymmetricTributaryLinkCount);
 
     private sealed record RiverDto(
         int Id,
@@ -871,9 +937,15 @@ public static class RiverJsonWriter
         int? LandComponentId,
         DrainageTargetKind TargetKind,
         int? TargetId,
+        int? TargetMaritimeZoneId,
+        int? SourceLakeId,
         PointDto Source,
         PointDto Mouth,
         PointDto DrainageTerminal,
+        double SourceElevationMeters,
+        double MouthElevationMeters,
+        double EstimatedWidthMeters,
+        double EstimatedDepthMeters,
         double Discharge,
         double LengthCells,
         double MeanSlope,
@@ -881,6 +953,7 @@ public static class RiverJsonWriter
         bool IsMajor,
         double VisibleRank,
         int? ParentRiverId,
+        RiverTributarySide? TributarySide,
         IReadOnlyList<int>? TributaryIds,
         int CellCount,
         IReadOnlyList<PointDto>? Cells,
@@ -892,6 +965,7 @@ public static class RiverJsonWriter
         PointDto Cell,
         DrainageTargetKind TargetKind,
         int? TargetId,
+        int? TargetMaritimeZoneId,
         RiverMouthKind Kind,
         double Discharge);
 
@@ -908,6 +982,7 @@ public static class RiverJsonWriter
         int Id,
         DrainageTargetKind TargetKind,
         int? TargetId,
+        int? TargetMaritimeZoneId,
         PointDto TerminalCell,
         int CellCount,
         double TotalRunoff);

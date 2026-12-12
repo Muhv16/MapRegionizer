@@ -45,7 +45,23 @@ internal sealed class RiverNetworkExtractor
         HashSet<int> validEndorheicBasins,
         List<RiverMouth> mouths,
         IReadOnlyList<LakeOutlet> outlets) =>
-        _segmentExtractor.ExtractRivers(context.Mask, context.Elevation, context.Topology, context.WaterSurfaces, topologyGraph, hydroSurface, flowDirections, accumulation, basinIds, lakeIds, landComponents, validEndorheicBasins, context.Options, mouths, outlets);
+        _segmentExtractor.ExtractRivers(
+            context.Mask,
+            context.Elevation,
+            context.Topology,
+            context.WaterSurfaces,
+            topologyGraph,
+            hydroSurface,
+            flowDirections,
+            accumulation,
+            basinIds,
+            lakeIds,
+            landComponents,
+            validEndorheicBasins,
+            context.Options,
+            mouths,
+            outlets,
+            context.MaritimeZones);
 
     public List<RiverSegment> SimulateMeanders(
         HydrologyGenerationContext context,
@@ -75,13 +91,17 @@ internal sealed class RiverNetworkExtractor
         int width,
         int height,
         int maxEndorheicCount,
-        IGridTopology? gridTopology) =>
+        IGridTopology? gridTopology,
+        double[]? hydroSurface = null,
+        MapSpatialContext? spatialContext = null) =>
         RiverSegmentExtractor.FinalizeVisibleRivers(
             rivers,
             width,
             height,
             maxEndorheicCount,
-            gridTopology ?? new CylindricalXTopology(width, height));
+            gridTopology ?? new CylindricalXTopology(width, height),
+            hydroSurface,
+            spatialContext);
 
     public List<RiverSegment> ResolveVisibleCrossings(IReadOnlyList<RiverSegment> rivers, int width) =>
         ResolveVisibleCrossings(rivers, width, _segmentExtractor.GridTopology);

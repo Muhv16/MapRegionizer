@@ -71,7 +71,8 @@ internal sealed class HydrologyGenerator
         IHydrologyBoundaryContext? boundaryContext = null,
         int worldOriginX = 0,
         int worldOriginY = 0,
-        ClimateRunoffEstimate? climate = null)
+        ClimateRunoffEstimate? climate = null,
+        MaritimeZoneMap? maritimeZones = null)
     {
         ArgumentNullException.ThrowIfNull(spatialContext);
         var context = new HydrologyGenerationContext(
@@ -86,7 +87,9 @@ internal sealed class HydrologyGenerator
             boundaryContext,
             worldOriginX,
             worldOriginY,
-            climate);
+            climate,
+            maritimeZones,
+            spatialContext);
         var lakes = new LakeConnector(_seed);
         var erosion = new FluvialErosionSolver(_seed);
         var basins = new BasinDelineator();
@@ -176,7 +179,7 @@ internal sealed class HydrologyGenerator
 
         var mouths = new List<RiverMouth>();
         var riverSegments = rivers.Extract(effectiveContext, riverTopology, hydroSurface, flowDir, acc, basinState.BasinIds, lakeIds, landComponents, validEndorheicBasins, mouths, outlets);
-        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology);
+        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology, hydroSurface, effectiveContext.SpatialContext);
 
         // Simulate physically grounded continuous river centerlines (valley snapping + Howard-Knutson meanders)
         // in parent-before-child order so tributaries attach cleanly to simulated parent curves.
@@ -190,13 +193,20 @@ internal sealed class HydrologyGenerator
             erosionResult.JitterY);
 
         riverSegments = rivers.ResolveVisibleCrossings(riverSegments, w, effectiveContext.GridTopology);
-        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology);
+        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology, hydroSurface, effectiveContext.SpatialContext);
         riverSegments = ApplyExternalTargets(effectiveContext, riverSegments);
 
         mouths.Clear();
         mouths.AddRange(riverSegments
-            .Where(river => !IsExternalTerminal(effectiveContext, river.DrainageTerminal))
-            .Select(r => new RiverMouth(r.Id, r.Mouth, r.TargetKind, r.TargetId, r.MouthKind ?? RiverMouthKind.SimpleMouth, r.Discharge)));
+            .Where(river => !river.ParentRiverId.HasValue && !IsExternalTerminal(effectiveContext, river.DrainageTerminal))
+            .Select(r => new RiverMouth(
+                r.Id,
+                r.Mouth,
+                r.TargetKind,
+                r.TargetId,
+                r.MouthKind ?? RiverMouthKind.SimpleMouth,
+                r.Discharge,
+                r.TargetMaritimeZoneId)));
 
         var finalRiverCells = HydrologyMapAssembler.BuildRiverCellRaster(w, h, riverSegments, effectiveContext.GridTopology);
         return HydrologyMapAssembler.Create(effectiveContext, hydroSurface, flowDir, acc, basinState.BasinIds, finalRiverCells, riverSegments, mouths, outlets, basinState.Basins);
@@ -276,9 +286,20 @@ internal sealed class HydrologyGenerator
             var target = context.Boundary.GetExternalDownstreamTarget(
                 context.WorldOriginX + terminal.X,
                 context.WorldOriginY + terminal.Y);
-            return target is null
-                ? river
-                : river with { TargetKind = target.Kind, TargetId = target.TargetId };
+            if (target is null)
+                return river;
+
+            var maritimeZoneId = RiverSegmentExtractor.ResolveTargetMaritimeZoneId(
+                target.Kind,
+                terminal,
+                context.MaritimeZones,
+                context.GridTopology);
+            return river with
+            {
+                TargetKind = target.Kind,
+                TargetId = target.TargetId,
+                TargetMaritimeZoneId = maritimeZoneId
+            };
         }).ToList();
     }
 }

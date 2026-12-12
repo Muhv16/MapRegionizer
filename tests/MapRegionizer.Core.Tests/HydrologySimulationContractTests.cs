@@ -127,6 +127,9 @@ public sealed class HydrologySimulationContractTests
         Assert.Equal(0, quality.GetProperty("CrossingRiverEdgeCount").GetInt32());
         Assert.Equal(0, quality.GetProperty("PolylineCrossingCount").GetInt32());
         Assert.Equal(0, quality.GetProperty("DetachedRiverCount").GetInt32());
+        Assert.Equal(0, quality.GetProperty("ParentRiverCycleCount").GetInt32());
+        Assert.Equal(0, quality.GetProperty("InvalidParentLinkCount").GetInt32());
+        Assert.Equal(0, quality.GetProperty("AsymmetricTributaryLinkCount").GetInt32());
 
         foreach (var river in hydrology.Rivers)
         {
@@ -312,6 +315,425 @@ public sealed class HydrologySimulationContractTests
         Assert.Equal(0, quality.GetProperty("PolylineCrossingCount").GetInt32());
     }
 
+    [Fact]
+    public void RiverHierarchyIsAcyclicSymmetricUsesVariantAMouthsAndPopulatesMaritimeAndElevationMetadata()
+    {
+        var mask = CreateContinentMask(112, 64);
+        var session = RunHydrology(mask, new MapGenerationOptions { Seed = 613 });
+        var hydrology = session.Hydrology!;
+        var maritime = session.MaritimeZones!;
+
+        Assert.NotEmpty(hydrology.Rivers);
+        Assert.NotEmpty(hydrology.Mouths);
+        Assert.Contains(hydrology.Rivers, r => r.ParentRiverId.HasValue);
+
+        var byId = hydrology.Rivers.ToDictionary(r => r.Id);
+        var mouthByRiverId = hydrology.Mouths.ToDictionary(m => m.RiverId);
+
+        foreach (var river in hydrology.Rivers)
+        {
+            // Elevation metadata: source must be at or above mouth, and ocean roots end at sea level (0 m).
+            Assert.True(
+                river.SourceElevationMeters >= river.MouthElevationMeters - 0.01,
+                $"River {river.Id} source elevation ({river.SourceElevationMeters}) should be >= mouth elevation ({river.MouthElevationMeters}).");
+
+            if (river.ParentRiverId.HasValue)
+            {
+                var parentId = river.ParentRiverId.Value;
+                Assert.NotEqual(river.Id, parentId);
+                Assert.True(byId.TryGetValue(parentId, out var parent), $"River {river.Id} references missing parent {parentId}.");
+                Assert.NotNull(parent!.TributaryIds);
+                Assert.Contains(river.Id, parent.TributaryIds!);
+
+                // Variant A: tributaries end at confluences, not water mouths.
+                Assert.Null(river.MouthKind);
+                Assert.NotNull(river.TributarySide);
+                Assert.False(mouthByRiverId.ContainsKey(river.Id), $"Tributary {river.Id} should not appear in HydrologyMap.Mouths.");
+
+                // Basin target metadata must match parent cleanly.
+                Assert.Equal(parent.DrainageTerminal, river.DrainageTerminal);
+                Assert.Equal(parent.TargetKind, river.TargetKind);
+                Assert.Equal(parent.TargetId, river.TargetId);
+                Assert.Equal(parent.TargetMaritimeZoneId, river.TargetMaritimeZoneId);
+            }
+            else
+            {
+                Assert.NotNull(river.MouthKind);
+                Assert.Null(river.TributarySide);
+                Assert.True(mouthByRiverId.TryGetValue(river.Id, out var mouth), $"Root river {river.Id} must have a RiverMouth entry.");
+                Assert.Equal(river.Mouth, mouth!.Cell);
+                Assert.Equal(river.TargetKind, mouth.TargetKind);
+                Assert.Equal(river.TargetId, mouth.TargetId);
+                Assert.Equal(river.TargetMaritimeZoneId, mouth.TargetMaritimeZoneId);
+                Assert.Equal(river.MouthKind, mouth.Kind);
+
+                if (river.TargetKind == DrainageTargetKind.Ocean && river.Mouth == river.DrainageTerminal)
+                    Assert.Equal(0.0, river.MouthElevationMeters, 2);
+            }
+
+            if (river.TributaryIds is not null)
+            {
+                foreach (var childId in river.TributaryIds)
+                {
+                    Assert.True(byId.TryGetValue(childId, out var child), $"River {river.Id} lists missing tributary {childId}.");
+                    Assert.Equal(river.Id, child!.ParentRiverId);
+                }
+            }
+
+            // Explicit maritime zone ID for ocean drainage terminals.
+            if (river.TargetKind == DrainageTargetKind.Ocean)
+            {
+                Assert.NotNull(river.TargetMaritimeZoneId);
+                Assert.NotNull(maritime.GetZone(river.TargetMaritimeZoneId!.Value));
+            }
+            else
+            {
+                Assert.Null(river.TargetMaritimeZoneId);
+            }
+
+            // Cycle check along parent chain.
+            var seen = new HashSet<int> { river.Id };
+            var curr = river.ParentRiverId;
+            while (curr.HasValue)
+            {
+                Assert.True(seen.Add(curr.Value), $"Cycle detected in ParentRiverId chain for river {river.Id}.");
+                curr = byId[curr.Value].ParentRiverId;
+            }
+        }
+
+        foreach (var basin in hydrology.Basins)
+        {
+            if (basin.TargetKind == DrainageTargetKind.Ocean)
+                Assert.NotNull(basin.TargetMaritimeZoneId);
+            else
+                Assert.Null(basin.TargetMaritimeZoneId);
+        }
+
+        // Verify JSON export exposes all new fields and reports zero hierarchy integrity errors.
+        using var doc = JsonDocument.Parse(RiverJsonWriter.Write(hydrology));
+        var quality = doc.RootElement.GetProperty("Quality");
+        Assert.Equal(0, quality.GetProperty("ParentRiverCycleCount").GetInt32());
+        Assert.Equal(0, quality.GetProperty("InvalidParentLinkCount").GetInt32());
+        Assert.Equal(0, quality.GetProperty("AsymmetricTributaryLinkCount").GetInt32());
+
+        var jsonRivers = doc.RootElement.GetProperty("Rivers").EnumerateArray().ToList();
+        Assert.Contains(jsonRivers, r => r.TryGetProperty("TargetMaritimeZoneId", out var z) && z.GetInt32() > 0);
+        Assert.Contains(jsonRivers, r => r.TryGetProperty("TributarySide", out var s) && s.GetString() is "Left" or "Right");
+        Assert.All(jsonRivers, r =>
+        {
+            Assert.True(r.TryGetProperty("SourceElevationMeters", out _));
+            Assert.True(r.TryGetProperty("MouthElevationMeters", out _));
+        });
+    }
+
+    [Fact]
+    public void TributarySideDistinguishesLeftAndRightBanksForEastAndSouthFlowingRivers()
+    {
+        // Case 1: Mainstem flows East along y = 24 into ocean at x >= 66.
+        // North tributary valley (y < 24) approaches from the left bank; South valley (y > 24) from the right bank.
+        const int width = 72;
+        const int height = 48;
+        var land = new HashSet<GridPoint>();
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < 66; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var heights = new double[width * height];
+        var classes = new byte[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var idx = y * width + x;
+                if (x >= 66)
+                {
+                    heights[idx] = -20.0;
+                    classes[idx] = (byte)TerrainClassKind.Ocean;
+                    continue;
+                }
+
+                // Broad valley sloping east with deep central channel along y = 24
+                // and two pronounced side canyons feeding into (x = 40, y = 24) from North (y=6..24) and South (y=42..24).
+                var baseZ = 10.0 + (65 - x) * 2.2 + Math.Abs(y - 24) * 5.0;
+                var northChannelDist = Math.Abs((x - 40) + (24 - y) * 0.5);
+                var southChannelDist = Math.Abs((x - 40) + (y - 24) * 0.5);
+                if (y < 23)
+                    baseZ -= Math.Max(0.0, 22.0 - northChannelDist * 4.5);
+                if (y > 25)
+                    baseZ -= Math.Max(0.0, 22.0 - southChannelDist * 4.5);
+
+                heights[idx] = Math.Max(2.0, baseZ);
+                classes[idx] = (byte)TerrainClassKind.AlluvialPlain;
+            }
+        }
+
+        var hydro = RunSyntheticHydrology(mask, heights, classes, meanderStrength: 0.3);
+        var main = hydro.Rivers.Where(r => !r.ParentRiverId.HasValue).OrderByDescending(r => r.Discharge).First();
+        var tributaries = hydro.Rivers.Where(r => r.ParentRiverId == main.Id).ToList();
+        Assert.NotEmpty(tributaries);
+
+        var northTribs = tributaries.Where(t => t.Source.Y < main.Mouth.Y - 4).ToList();
+        var southTribs = tributaries.Where(t => t.Source.Y > main.Mouth.Y + 4).ToList();
+        Assert.NotEmpty(northTribs);
+        Assert.NotEmpty(southTribs);
+        Assert.All(northTribs, t => Assert.Equal(RiverTributarySide.Left, t.TributarySide));
+        Assert.All(southTribs, t => Assert.Equal(RiverTributarySide.Right, t.TributarySide));
+
+        // Case 2: Mainstem flows South along x = 24 into ocean at y >= 66.
+        // Facing South, East (x > 24) is the Left bank and West (x < 24) is the Right bank.
+        const int sWidth = 48;
+        const int sHeight = 72;
+        var sLand = new HashSet<GridPoint>();
+        for (var y = 0; y < 66; y++)
+        {
+            for (var x = 0; x < sWidth; x++)
+                sLand.Add(new GridPoint(x, y));
+        }
+
+        var sMask = new MapMask(sWidth, sHeight, sLand);
+        var sHeights = new double[sWidth * sHeight];
+        var sClasses = new byte[sWidth * sHeight];
+        for (var y = 0; y < sHeight; y++)
+        {
+            for (var x = 0; x < sWidth; x++)
+            {
+                var idx = y * sWidth + x;
+                if (y >= 66)
+                {
+                    sHeights[idx] = -20.0;
+                    sClasses[idx] = (byte)TerrainClassKind.Ocean;
+                    continue;
+                }
+
+                var baseZ = 10.0 + (65 - y) * 2.2 + Math.Abs(x - 24) * 5.0;
+                var eastChannelDist = Math.Abs((y - 40) + (x - 24) * 0.5);
+                var westChannelDist = Math.Abs((y - 40) + (24 - x) * 0.5);
+                if (x > 25)
+                    baseZ -= Math.Max(0.0, 22.0 - eastChannelDist * 4.5);
+                if (x < 23)
+                    baseZ -= Math.Max(0.0, 22.0 - westChannelDist * 4.5);
+
+                sHeights[idx] = Math.Max(2.0, baseZ);
+                sClasses[idx] = (byte)TerrainClassKind.AlluvialPlain;
+            }
+        }
+
+        var sHydro = RunSyntheticHydrology(sMask, sHeights, sClasses, meanderStrength: 0.3);
+        var sMain = sHydro.Rivers.Where(r => !r.ParentRiverId.HasValue).OrderByDescending(r => r.Discharge).First();
+        var sTribs = sHydro.Rivers.Where(r => r.ParentRiverId == sMain.Id).ToList();
+        var eastTribs = sTribs.Where(t => t.Source.X > sMain.Mouth.X + 4).ToList();
+        var westTribs = sTribs.Where(t => t.Source.X < sMain.Mouth.X - 4).ToList();
+        Assert.NotEmpty(eastTribs);
+        Assert.NotEmpty(westTribs);
+        Assert.All(eastTribs, t => Assert.Equal(RiverTributarySide.Left, t.TributarySide));
+        Assert.All(westTribs, t => Assert.Equal(RiverTributarySide.Right, t.TributarySide));
+    }
+
+    [Fact]
+    public void LakeOutflowRiversRecordExplicitSourceLakeId()
+    {
+        // Build a continent with a distinct inland lake inside it so the lake gets an outlet and drains to the ocean.
+        const int width = 96;
+        const int height = 56;
+        var baseMask = CreateContinentMask(width, height);
+        var land = new HashSet<GridPoint>(baseMask.LandPoints);
+        for (var y = 24; y <= 31; y++)
+        {
+            for (var x = 44; x <= 51; x++)
+                land.Remove(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var options = new MapGenerationOptions
+        {
+            Seed = 733,
+            Elevation = new ElevationGenerationOptions { GenerateSmallLakes = false },
+            Hydrology = new HydrologyGenerationOptions
+            {
+                LakeOutletStrictness = 0.0,
+                EndorheicBasinChance = 0.0,
+                RiverDensity = 1.4
+            }
+        };
+
+        var session = RunHydrology(mask, options);
+        var hydrology = session.Hydrology!;
+        var openLakeOutlets = hydrology.LakeOutlets.Where(o => o.HasOutlet).ToList();
+        Assert.NotEmpty(openLakeOutlets);
+
+        var openLakeIds = openLakeOutlets.Select(o => o.LakeId).ToHashSet();
+        var lakeFedRivers = hydrology.Rivers.Where(r => r.SourceLakeId.HasValue).ToList();
+        Assert.NotEmpty(lakeFedRivers);
+        Assert.All(lakeFedRivers, r => Assert.Contains(r.SourceLakeId!.Value, openLakeIds));
+    }
+
+    [Fact]
+    public void CroppedRegionalHydrologyMaintainsValidParentAndTributaryLinks()
+    {
+        var fullMask = CreateContinentMask(120, 72);
+        var requested = new RequestedDomain(new GridWindow(28, 16, 64, 40));
+        var working = WorkingDomain.ForRequested(requested, finiteHaloCells: 12);
+        var options = new MapGenerationOptions
+        {
+            Seed = 821,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Regional(-40, 40, -25, 25),
+                GridMapping = GridMappingKind.Equirectangular,
+                Topology = GridTopologyKind.OpenRectangular,
+                UnitsPerCell = 1.0,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            }
+        };
+
+        var request = MapGenerationRequest.Automatic(requested, working, new InMemoryMaskSource(fullMask), options);
+
+        var session = MapGenerationSession.Create(request);
+        session.RunUntil(MapDataKeys.Hydrology);
+        var map = session.CurrentMap;
+        var hydro = map.Hydrology!;
+
+        Assert.NotEmpty(hydro.Rivers);
+        var ids = hydro.Rivers.Select(r => r.Id).ToHashSet();
+        foreach (var river in hydro.Rivers)
+        {
+            if (river.ParentRiverId.HasValue)
+            {
+                Assert.Contains(river.ParentRiverId.Value, ids);
+                Assert.NotNull(river.TributarySide);
+            }
+            else
+            {
+                Assert.Null(river.TributarySide);
+            }
+
+            if (river.TributaryIds is not null)
+                Assert.All(river.TributaryIds, childId => Assert.Contains(childId, ids));
+        }
+
+        Assert.All(hydro.Mouths, mouth => Assert.Contains(mouth.RiverId, ids));
+
+        using var doc = JsonDocument.Parse(RiverJsonWriter.Write(hydro));
+        var quality = doc.RootElement.GetProperty("Quality");
+        Assert.Equal(0, quality.GetProperty("ParentRiverCycleCount").GetInt32());
+        Assert.Equal(0, quality.GetProperty("InvalidParentLinkCount").GetInt32());
+        Assert.Equal(0, quality.GetProperty("AsymmetricTributaryLinkCount").GetInt32());
+    }
+
+    [Fact]
+    public void ChannelWidthAndDepthScalePhysicallyWithDischargeTerrainAndSpatialScale()
+    {
+        var mask = CreateContinentMask(112, 64);
+
+        var earthOptions = new MapGenerationOptions
+        {
+            Seed = 919,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Spherical(6371.0),
+                Coverage = MapCoverage.Global(),
+                Topology = GridTopologyKind.CylindricalX
+            }
+        };
+
+        var smallPlanetOptions = new MapGenerationOptions
+        {
+            Seed = 919,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Spherical(1800.0),
+                Coverage = MapCoverage.Global(),
+                Topology = GridTopologyKind.CylindricalX
+            }
+        };
+
+        var earthHydro = RunHydrology(mask, earthOptions).Hydrology!;
+        var smallPlanetHydro = RunHydrology(mask, smallPlanetOptions).Hydrology!;
+
+        Assert.NotEmpty(earthHydro.Rivers);
+        foreach (var river in earthHydro.Rivers)
+        {
+            Assert.True(double.IsFinite(river.EstimatedWidthMeters) && river.EstimatedWidthMeters >= 1.0);
+            Assert.True(double.IsFinite(river.EstimatedDepthMeters) && river.EstimatedDepthMeters >= 0.2);
+            Assert.True(
+                river.EstimatedWidthMeters >= river.EstimatedDepthMeters * 2.0 - 0.01,
+                $"Expected natural width-to-depth ratio >= 2 for river {river.Id} (W={river.EstimatedWidthMeters}, D={river.EstimatedDepthMeters}).");
+        }
+
+        // Larger discharge trunks must be wider and deeper than the smallest streams.
+        var strongest = earthHydro.Rivers.OrderByDescending(r => r.Discharge).First();
+        var weakest = earthHydro.Rivers.OrderBy(r => r.Discharge).First();
+        Assert.True(strongest.EstimatedWidthMeters > weakest.EstimatedWidthMeters);
+        Assert.True(strongest.EstimatedDepthMeters > weakest.EstimatedDepthMeters);
+
+        // Smaller planet radius shrinks physical cell area and therefore channel dimensions.
+        var smallStrongest = smallPlanetHydro.Rivers.OrderByDescending(r => r.Discharge).First();
+        Assert.True(
+            strongest.EstimatedWidthMeters > smallStrongest.EstimatedWidthMeters * 1.8,
+            $"Expected Earth-scale river width ({strongest.EstimatedWidthMeters} m) to exceed small-planet scale ({smallStrongest.EstimatedWidthMeters} m).");
+        Assert.True(
+            strongest.EstimatedDepthMeters > smallStrongest.EstimatedDepthMeters * 1.4,
+            $"Expected Earth-scale river depth ({strongest.EstimatedDepthMeters} m) to exceed small-planet scale ({smallStrongest.EstimatedDepthMeters} m).");
+
+        // Flat alluvial plain channel should be wider than a steep confined mountain canyon of the same geometry.
+        const int width = 72;
+        const int height = 36;
+        var land = new HashSet<GridPoint>();
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < 66; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var syntheticMask = new MapMask(width, height, land);
+        var plainHeights = new double[width * height];
+        var plainClasses = new byte[width * height];
+        var canyonHeights = new double[width * height];
+        var canyonClasses = new byte[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var idx = y * width + x;
+                if (x >= 66)
+                {
+                    plainHeights[idx] = -20.0;
+                    plainClasses[idx] = (byte)TerrainClassKind.Ocean;
+                    canyonHeights[idx] = -20.0;
+                    canyonClasses[idx] = (byte)TerrainClassKind.Ocean;
+                }
+                else
+                {
+                    plainHeights[idx] = 8.0 + (65 - x) * 1.4 + Math.Abs(y - 18) * 0.45;
+                    plainClasses[idx] = (byte)TerrainClassKind.AlluvialPlain;
+                    canyonHeights[idx] = 40.0 + (65 - x) * 35.0 + Math.Abs(y - 18) * 95.0;
+                    canyonClasses[idx] = (byte)TerrainClassKind.Mountain;
+                }
+            }
+        }
+
+        var plainMain = RunSyntheticHydrology(syntheticMask, plainHeights, plainClasses, meanderStrength: 0.2)
+            .Rivers.OrderByDescending(r => r.Discharge).First();
+        var canyonMain = RunSyntheticHydrology(syntheticMask, canyonHeights, canyonClasses, meanderStrength: 0.2)
+            .Rivers.OrderByDescending(r => r.Discharge).First();
+        Assert.True(
+            plainMain.EstimatedWidthMeters > canyonMain.EstimatedWidthMeters,
+            $"Expected flat alluvial plain river ({plainMain.EstimatedWidthMeters} m) to be wider than steep mountain canyon ({canyonMain.EstimatedWidthMeters} m).");
+
+        // Verify JSON export includes channel dimensions on every river.
+        using var doc = JsonDocument.Parse(RiverJsonWriter.Write(earthHydro));
+        var jsonRivers = doc.RootElement.GetProperty("Rivers").EnumerateArray().ToList();
+        Assert.All(jsonRivers, r =>
+        {
+            Assert.True(r.GetProperty("EstimatedWidthMeters").GetDouble() >= 1.0);
+            Assert.True(r.GetProperty("EstimatedDepthMeters").GetDouble() >= 0.2);
+        });
+    }
+
     private static MapGenerationSession RunHydrology(MapMask mask, MapGenerationOptions options)
     {
         var session = MapGenerationSession.Create(mask, options);
@@ -438,6 +860,7 @@ public sealed class HydrologySimulationContractTests
             MapDataKeys.Elevation,
             MapDataKeys.WaterSurfaces,
             MapDataKeys.WaterBodyTopology,
+            MapDataKeys.MaritimeZones,
             MapDataKeys.GeneratedLakes
         };
 
@@ -446,6 +869,7 @@ public sealed class HydrologySimulationContractTests
             var length = width * height;
             var waterIds = new int[length];
             var waterKinds = new byte[length];
+            var oceanIds = new int[length];
             var waterSurface = Enumerable.Repeat(double.NaN, length).ToArray();
             var waterCount = 0;
             for (var y = 0; y < height; y++)
@@ -457,6 +881,7 @@ public sealed class HydrologySimulationContractTests
                     {
                         waterIds[idx] = 1;
                         waterKinds[idx] = (byte)WaterBodyKind.Ocean;
+                        oceanIds[idx] = 1;
                         waterSurface[idx] = 0.0;
                         waterCount++;
                     }
@@ -465,6 +890,10 @@ public sealed class HydrologySimulationContractTests
 
             var waterSurfaces = new WaterSurfaceMap(width, height, waterSurface, []);
             context.WaterBodyTopology = new WaterBodyTopology(width, height, waterIds, waterKinds, [new WaterBodyClassification(new WaterBodyId(1), WaterBodyKind.Ocean, waterCount, true, waterCount / (double)length)]);
+            IReadOnlyList<MaritimeZone> oceans = waterCount > 0
+                ? [new MaritimeZone(new MaritimeZoneId(1), MaritimeZoneKind.Ocean, new WaterBodyId(1), context.GeometryFactory.CreatePolygon(), waterCount, 1.0, 1.0, 0.0, new MapPoint(0.5, 0.5), false, [])]
+                : [];
+            context.MaritimeZones = new MaritimeZoneMap(width, height, oceanIds, new int[length], new byte[length], oceans, [], [], []);
             context.WaterSurfaces = waterSurfaces;
             context.GeneratedLakes = GeneratedLakeMap.Empty(width, height);
             context.Elevation = new ElevationMap(
@@ -484,5 +913,10 @@ public sealed class HydrologySimulationContractTests
                 waterSurface,
                 waterSurfaces);
         }
+    }
+
+    private sealed class InMemoryMaskSource(MapMask worldMask) : IMapMaskSource
+    {
+        public MapMask GetMask(GridWindow window) => worldMask.Crop(window);
     }
 }

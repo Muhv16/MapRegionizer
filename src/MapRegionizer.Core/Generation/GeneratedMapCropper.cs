@@ -194,13 +194,31 @@ internal static class GeneratedMapCropper
             return null;
         var arrays = CropOffsets(source.Width, source.Height, context, requested);
         var (offsetX, offsetY) = context.WorkingDomain.OffsetOf(requested);
-        var rivers = source.Rivers
+        var croppedRivers = source.Rivers
             .Select(river => CropRiver(river, offsetX, offsetY, requested))
             .Where(river => river is not null)
             .Select(river => river!)
             .ToArray();
+        var survivingRiverIds = croppedRivers.Select(river => river.Id).ToHashSet();
+        var rivers = croppedRivers
+            .Select(river =>
+            {
+                var parentId = river.ParentRiverId.HasValue && survivingRiverIds.Contains(river.ParentRiverId.Value)
+                    ? river.ParentRiverId
+                    : null;
+                var tributaries = river.TributaryIds is { Count: > 0 }
+                    ? river.TributaryIds.Where(survivingRiverIds.Contains).ToArray()
+                    : [];
+                return river with
+                {
+                    ParentRiverId = parentId,
+                    TributaryIds = tributaries,
+                    TributarySide = parentId.HasValue ? river.TributarySide : null
+                };
+            })
+            .ToArray();
         var mouths = source.Mouths
-            .Where(mouth => IsInside(mouth.Cell, offsetX, offsetY, requested))
+            .Where(mouth => survivingRiverIds.Contains(mouth.RiverId) && IsInside(mouth.Cell, offsetX, offsetY, requested))
             .Select(mouth => mouth with { Cell = Translate(mouth.Cell, offsetX, offsetY) })
             .ToArray();
         var drainageBasinIds = Crop(source.DrainageBasinIdsSpan, source.Width, arrays);
