@@ -222,7 +222,8 @@ internal static class GeneratedMapCropper
             .Select(mouth => mouth with { Cell = Translate(mouth.Cell, offsetX, offsetY) })
             .ToArray();
         var drainageBasinIds = Crop(source.DrainageBasinIdsSpan, source.Width, arrays);
-        var basins = CropBasins(source.Basins, drainageBasinIds, requested.Width, requested.Height, offsetX, offsetY);
+        var workingRowAreaKm2 = Terrain.HydrologySpatialMetrics.BuildRowCellAreaKm2(context.SpatialContext, source.Width, source.Height);
+        var basins = CropBasins(source.Basins, drainageBasinIds, requested.Width, requested.Height, offsetX, offsetY, workingRowAreaKm2);
         var outlets = source.LakeOutlets
             .Select(outlet => CropLakeOutlet(outlet, offsetX, offsetY, requested))
             .Where(outlet => outlet is not null)
@@ -247,18 +248,26 @@ internal static class GeneratedMapCropper
         int width,
         int height,
         int offsetX,
-        int offsetY)
+        int offsetY,
+        double[] workingRowAreaKm2)
     {
         var result = new List<DrainageBasin>(source.Count);
         foreach (var basin in source)
         {
             var points = new List<GridPoint>();
+            var areaKm2 = 0.0;
             for (var y = 0; y < height; y++)
+            {
+                var rowArea = workingRowAreaKm2[Math.Clamp(offsetY + y, 0, workingRowAreaKm2.Length - 1)];
                 for (var x = 0; x < width; x++)
                 {
                     if (basinIds[y * width + x] == basin.Id)
+                    {
                         points.Add(new GridPoint(x, y));
+                        areaKm2 += rowArea;
+                    }
                 }
+            }
 
             if (points.Count == 0)
                 continue;
@@ -267,7 +276,7 @@ internal static class GeneratedMapCropper
                            basin.TerminalCell.Y >= offsetY && basin.TerminalCell.Y < offsetY + height
                 ? Translate(basin.TerminalCell, offsetX, offsetY)
                 : points[0];
-            result.Add(basin with { TerminalCell = terminal, CellCount = points.Count });
+            result.Add(basin with { TerminalCell = terminal, CellCount = points.Count, AreaKm2 = Math.Round(areaKm2, 2) });
         }
 
         return result;

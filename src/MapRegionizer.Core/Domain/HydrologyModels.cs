@@ -107,7 +107,9 @@ public sealed record RiverSegment(
     double SourceElevationMeters = 0.0,
     double MouthElevationMeters = 0.0,
     double EstimatedWidthMeters = 0.0,
-    double EstimatedDepthMeters = 0.0);
+    double EstimatedDepthMeters = 0.0,
+    double CatchmentAreaKm2 = 0.0,
+    int CatchmentCellCount = 0);
 
 public sealed record RiverMouth(
     int RiverId,
@@ -134,7 +136,8 @@ public sealed record DrainageBasin(
     GridPoint TerminalCell,
     int CellCount,
     double TotalRunoff,
-    MaritimeZoneId? TargetMaritimeZoneId = null);
+    MaritimeZoneId? TargetMaritimeZoneId = null,
+    double AreaKm2 = 0.0);
 
 public enum RiverTributarySide
 {

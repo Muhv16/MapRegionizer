@@ -21,7 +21,8 @@ internal sealed class BasinDelineator
             accumulation,
             lakeIds,
             context.GridTopology,
-            context.MaritimeZones);
+            context.MaritimeZones,
+            context.SpatialContext);
         return new HydrologyBasinState(basinIds, basins);
     }
 
@@ -34,11 +35,13 @@ internal sealed class BasinDelineator
         double[] accumulation,
         int[] lakeIds,
         IGridTopology? gridTopology = null,
-        MaritimeZoneMap? maritimeZones = null)
+        MaritimeZoneMap? maritimeZones = null,
+        MapSpatialContext? spatialContext = null)
     {
         var width = mask.Width;
         var height = mask.Height;
         gridTopology ??= new CylindricalXTopology(width, height);
+        var rowAreaKm2 = HydrologySpatialMetrics.BuildRowCellAreaKm2(spatialContext, width, height);
         var basinIds = new int[width * height];
         var terminals = new Dictionary<TerminalKey, int>();
         var basinStats = new Dictionary<int, MutableBasin>();
@@ -104,6 +107,7 @@ internal sealed class BasinDelineator
             basinIds[index] = basinId;
             basinStats[basinId].CellCount++;
             basinStats[basinId].TotalRunoff += accumulation[index];
+            basinStats[basinId].AreaKm2 += rowAreaKm2[index / width];
         }
 
         var resultBasins = new List<DrainageBasin>(basinStats.Count);
@@ -121,7 +125,8 @@ internal sealed class BasinDelineator
                 b.TerminalCell,
                 b.CellCount,
                 Math.Round(b.TotalRunoff, 3),
-                maritimeZoneId));
+                maritimeZoneId,
+                Math.Round(b.AreaKm2, 2)));
         }
 
         resultBasins.Sort((a, b) => a.Id.CompareTo(b.Id));
@@ -236,5 +241,6 @@ internal sealed class BasinDelineator
         public GridPoint TerminalCell { get; } = terminalCell;
         public int CellCount { get; set; }
         public double TotalRunoff { get; set; }
+        public double AreaKm2 { get; set; }
     }
 }

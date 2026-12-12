@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Generation;
 using MapRegionizer.Core.Generation.Stages;
@@ -567,7 +568,13 @@ public sealed class HydrologySimulationContractTests
         var openLakeIds = openLakeOutlets.Select(o => o.LakeId).ToHashSet();
         var lakeFedRivers = hydrology.Rivers.Where(r => r.SourceLakeId.HasValue).ToList();
         Assert.NotEmpty(lakeFedRivers);
-        Assert.All(lakeFedRivers, r => Assert.Contains(r.SourceLakeId!.Value, openLakeIds));
+        Assert.All(lakeFedRivers, r =>
+        {
+            Assert.Contains(r.SourceLakeId!.Value, openLakeIds);
+            // Open lake catchment includes the lake's own water footprint (8x8 = 64 cells) plus upstream land.
+            Assert.True(r.CatchmentCellCount >= 64, $"Expected lake-fed river {r.Id} catchment cells ({r.CatchmentCellCount}) to include the open lake footprint.");
+            Assert.True(r.CatchmentAreaKm2 > 0.0);
+        });
     }
 
     [Fact]
@@ -731,7 +738,182 @@ public sealed class HydrologySimulationContractTests
         {
             Assert.True(r.GetProperty("EstimatedWidthMeters").GetDouble() >= 1.0);
             Assert.True(r.GetProperty("EstimatedDepthMeters").GetDouble() >= 0.2);
+            Assert.True(r.GetProperty("CatchmentAreaKm2").GetDouble() > 0.0);
+            Assert.True(r.GetProperty("CatchmentCellCount").GetInt32() > 0);
         });
+    }
+
+    [Fact]
+    public void PlanetRadiusMetersAndKilometersProduceIdenticalHydrologyMetricsAndRoundTripJson()
+    {
+        var kmDescriptor = WorldModelDescriptor.Spherical(6371.0);
+        var metersDescriptor = WorldModelDescriptor.SphericalMeters(6_371_000.0);
+
+        Assert.Equal(PlanetRadiusUnit.Kilometers, kmDescriptor.PlanetRadiusUnit);
+        Assert.Equal(PlanetRadiusUnit.Meters, metersDescriptor.PlanetRadiusUnit);
+        Assert.Equal(6371.0, kmDescriptor.PlanetRadiusKilometers);
+        Assert.Equal(6_371_000.0, kmDescriptor.PlanetRadiusMeters);
+        Assert.Equal(6371.0, metersDescriptor.PlanetRadiusKilometers);
+        Assert.Equal(6_371_000.0, metersDescriptor.PlanetRadiusMeters);
+
+        var mask = CreateContinentMask(104, 60);
+        var kmOptions = new MapGenerationOptions
+        {
+            Seed = 937,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = kmDescriptor,
+                Coverage = MapCoverage.Global(),
+                Topology = GridTopologyKind.CylindricalX
+            }
+        };
+        var metersOptions = new MapGenerationOptions
+        {
+            Seed = 937,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = metersDescriptor,
+                Coverage = MapCoverage.Global(),
+                Topology = GridTopologyKind.CylindricalX
+            }
+        };
+
+        var kmSession = RunHydrology(mask, kmOptions);
+        var metersSession = RunHydrology(mask, metersOptions);
+        var kmHydro = kmSession.Hydrology!;
+        var metersHydro = metersSession.Hydrology!;
+
+        Assert.Equal(kmHydro.Rivers.Count, metersHydro.Rivers.Count);
+        for (var i = 0; i < kmHydro.Rivers.Count; i++)
+        {
+            var a = kmHydro.Rivers[i];
+            var b = metersHydro.Rivers[i];
+            Assert.Equal(a.Id, b.Id);
+            Assert.Equal(a.CatchmentCellCount, b.CatchmentCellCount);
+            Assert.Equal(a.CatchmentAreaKm2, b.CatchmentAreaKm2, 2);
+            Assert.Equal(a.EstimatedWidthMeters, b.EstimatedWidthMeters, 2);
+            Assert.Equal(a.EstimatedDepthMeters, b.EstimatedDepthMeters, 2);
+        }
+
+        Assert.Equal(kmHydro.Basins.Count, metersHydro.Basins.Count);
+        for (var i = 0; i < kmHydro.Basins.Count; i++)
+            Assert.Equal(kmHydro.Basins[i].AreaKm2, metersHydro.Basins[i].AreaKm2, 2);
+
+        // Verify JSON export preserves PlanetRadiusUnit and reads legacy documents without it as Kilometers.
+        var jsonOptions = new JsonSerializerOptions
+        {
+            Converters = { new MapSpatialReferenceJsonConverter(), new JsonStringEnumConverter() }
+        };
+        var serializedRef = JsonSerializer.Serialize(metersSession.CurrentMap.SpatialReference!, jsonOptions);
+        var roundTripped = JsonSerializer.Deserialize<MapSpatialReference>(serializedRef, jsonOptions)!;
+        Assert.Equal(PlanetRadiusUnit.Meters, roundTripped.WorldModel.PlanetRadiusUnit);
+        Assert.Equal(6_371_000.0, roundTripped.WorldModel.PlanetRadius);
+        Assert.Equal(6371.0, roundTripped.WorldModel.PlanetRadiusKilometers);
+
+        var riverJson = RiverJsonWriter.Write(metersSession.CurrentMap, new MapOutputOptions { CoordinateSystem = OutputCoordinateSystem.GridMapUnits });
+        using var doc = JsonDocument.Parse(riverJson);
+        Assert.Equal(
+            nameof(PlanetRadiusUnit.Meters),
+            doc.RootElement.GetProperty("spatialReference").GetProperty("worldModel").GetProperty("planetRadiusUnit").GetString());
+    }
+
+    [Fact]
+    public void NativeCatchmentAreasAreConsistentWithoutDoubleCountingAndExportedInJson()
+    {
+        var mask = CreateContinentMask(128, 72);
+        var options = new MapGenerationOptions
+        {
+            Seed = 941,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Spherical(6371.0),
+                Coverage = MapCoverage.Global(),
+                Topology = GridTopologyKind.CylindricalX
+            }
+        };
+
+        var session = RunHydrology(mask, options);
+        var hydro = session.Hydrology!;
+        Assert.NotEmpty(hydro.Rivers);
+
+        var byId = hydro.Rivers.ToDictionary(r => r.Id);
+        foreach (var river in hydro.Rivers)
+        {
+            Assert.True(river.CatchmentCellCount > 0, $"River {river.Id} must have positive catchment cell count.");
+            Assert.True(river.CatchmentAreaKm2 > 0.0, $"River {river.Id} must have positive catchment area.");
+
+            if (river.TributaryIds is { Count: > 0 })
+            {
+                var directChildCells = river.TributaryIds.Sum(id => byId[id].CatchmentCellCount);
+                var directChildArea = river.TributaryIds.Sum(id => byId[id].CatchmentAreaKm2);
+                Assert.True(
+                    river.CatchmentCellCount >= directChildCells,
+                    $"Parent river {river.Id} catchment cells ({river.CatchmentCellCount}) must be >= direct tributaries sum ({directChildCells}).");
+                Assert.True(
+                    river.CatchmentAreaKm2 + 0.05 >= directChildArea,
+                    $"Parent river {river.Id} catchment area ({river.CatchmentAreaKm2}) must be >= direct tributaries sum ({directChildArea}).");
+            }
+        }
+
+        // Root rivers drain disjoint basins (no double counting across roots).
+        var rootCellSum = hydro.Rivers.Where(r => !r.ParentRiverId.HasValue).Sum(r => r.CatchmentCellCount);
+        Assert.True(rootCellSum <= mask.Width * mask.Height);
+
+        Assert.NotEmpty(hydro.Basins);
+        Assert.All(hydro.Basins, b => Assert.True(b.AreaKm2 > 0.0));
+
+        using var doc = JsonDocument.Parse(RiverJsonWriter.Write(hydro));
+        var jsonBasins = doc.RootElement.GetProperty("Basins").EnumerateArray().ToList();
+        Assert.NotEmpty(jsonBasins);
+        Assert.All(jsonBasins, b => Assert.True(b.GetProperty("AreaKm2").GetDouble() > 0.0));
+    }
+
+    [Fact]
+    public void HysteresisHeadwaterTracingAvoidsMidPlainTruncationOnBroadBasin()
+    {
+        // Broad continental basin sloping gently east into the ocean. Without two-threshold hysteresis,
+        // high initiation thresholds truncate the river mid-plain leaving most of the catchment above Source.
+        const int width = 96;
+        const int height = 56;
+        var land = new HashSet<GridPoint>();
+        for (var y = 4; y < height - 4; y++)
+        {
+            for (var x = 4; x < width - 8; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var heights = new double[width * height];
+        var classes = new byte[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var idx = y * width + x;
+                if (!mask.IsLand(new GridPoint(x, y)))
+                {
+                    heights[idx] = -20.0;
+                    classes[idx] = (byte)TerrainClassKind.Ocean;
+                    continue;
+                }
+
+                var distFromMouth = (width - 8) - x;
+                var valleyOffset = Math.Abs(y - height / 2.0);
+                heights[idx] = 2.0 + distFromMouth * 4.5 + valleyOffset * 2.2;
+                classes[idx] = (byte)(distFromMouth > 55 ? TerrainClassKind.Highland : TerrainClassKind.AlluvialPlain);
+            }
+        }
+
+        var hydro = RunSyntheticHydrology(mask, heights, classes, meanderStrength: 0.35);
+        var main = hydro.Rivers.Where(r => !r.ParentRiverId.HasValue).OrderByDescending(r => r.CatchmentCellCount).First();
+
+        // Mainstem should trace well back into the upper highlands (far west) rather than starting mid-plain.
+        Assert.True(
+            main.Source.X <= 22,
+            $"Expected hysteresis headwater back-tracing to reach upper basin (Source.X={main.Source.X}, expected <= 22).");
+        Assert.True(
+            main.SourceElevationMeters > 200.0,
+            $"Expected river source to sit in highlands (SourceElevationMeters={main.SourceElevationMeters}).");
     }
 
     private static MapGenerationSession RunHydrology(MapMask mask, MapGenerationOptions options)

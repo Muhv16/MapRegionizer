@@ -161,7 +161,7 @@ internal sealed class HydrologyGenerator
 
         // Boundary contributions are injected once after the local flow graph
         // has stabilized, then propagated along the final downstream paths.
-        ApplyIncomingBoundaryFlow(effectiveContext, flowDir, acc, transmissionRetention);
+        var incomingBoundaryRunoff = ApplyIncomingBoundaryFlow(effectiveContext, flowDir, acc, transmissionRetention);
         var basinState = basins.Build(effectiveContext, flowDir, acc, lakeIds);
         var endorheicPolicies = BasinDelineator.BuildEndorheicRiverPolicies(basinState.Basins, effectiveContext.Elevation);
         var validEndorheicBasins = BasinDelineator.BuildValidEndorheicBasinSet(basinState.Basins, endorheicPolicies, options.MaxEndorheicBasins);
@@ -171,15 +171,26 @@ internal sealed class HydrologyGenerator
         var h = effectiveContext.Height;
         var upCache = BuildUpstreamLists(flowDir, w, h, effectiveContext.GridTopology);
 
-        // Natural physical channel-initiation thresholding + leaf-twig pruning.
+        // Natural physical channel-initiation thresholding with hysteresis headwater tracing + leaf-twig pruning.
         var riverCells = rivers.SelectRiverCells(effectiveContext, hydroSurface, acc, flowDir, basinState.BasinIds, allowedRiverBasins, lakeIds, landComponents, upCache);
 
         var riverTopology = rivers.BuildTopology(flowDir, riverCells, lakeIds, w, h);
         RiverTopologyPlanarityResolver.ResolveCrossingEdges(riverTopology, effectiveContext.Mask, effectiveContext.Elevation, hydroSurface, acc, basinState.BasinIds, lakeIds);
 
+        // Compute exact O(N) spherical catchment area, cell count, and area-weighted physical discharge
+        // over the planarity-resolved drainage graph (including land and upstream open-lake surfaces).
+        var catchmentRasters = HydrologySpatialMetrics.ComputeCatchmentRasters(
+            effectiveContext,
+            flowDir,
+            riverTopology,
+            localRunoff,
+            transmissionRetention,
+            lakeIds,
+            incomingBoundaryRunoff);
+
         var mouths = new List<RiverMouth>();
-        var riverSegments = rivers.Extract(effectiveContext, riverTopology, hydroSurface, flowDir, acc, basinState.BasinIds, lakeIds, landComponents, validEndorheicBasins, mouths, outlets);
-        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology, hydroSurface, effectiveContext.SpatialContext);
+        var riverSegments = rivers.Extract(effectiveContext, riverTopology, hydroSurface, flowDir, acc, basinState.BasinIds, lakeIds, landComponents, validEndorheicBasins, mouths, outlets, catchmentRasters);
+        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology, hydroSurface, effectiveContext.SpatialContext, catchmentRasters, effectiveContext.Mask, lakeIds);
 
         // Simulate physically grounded continuous river centerlines (valley snapping + Howard-Knutson meanders)
         // in parent-before-child order so tributaries attach cleanly to simulated parent curves.
@@ -193,7 +204,7 @@ internal sealed class HydrologyGenerator
             erosionResult.JitterY);
 
         riverSegments = rivers.ResolveVisibleCrossings(riverSegments, w, effectiveContext.GridTopology);
-        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology, hydroSurface, effectiveContext.SpatialContext);
+        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology, hydroSurface, effectiveContext.SpatialContext, catchmentRasters, effectiveContext.Mask, lakeIds);
         riverSegments = ApplyExternalTargets(effectiveContext, riverSegments);
 
         mouths.Clear();
@@ -212,15 +223,16 @@ internal sealed class HydrologyGenerator
         return HydrologyMapAssembler.Create(effectiveContext, hydroSurface, flowDir, acc, basinState.BasinIds, finalRiverCells, riverSegments, mouths, outlets, basinState.Basins);
     }
 
-    private static void ApplyIncomingBoundaryFlow(
+    private static double[]? ApplyIncomingBoundaryFlow(
         HydrologyGenerationContext context,
         int[] flowDirections,
         double[] accumulation,
         double[] transmissionRetention)
     {
         if (context.Boundary is null || context.Boundary is IsolatedHydrologyBoundaryContext)
-            return;
+            return null;
 
+        double[]? boundaryInjections = null;
         for (var y = 0; y < context.Height; y++)
         {
             for (var x = 0; x < context.Width; x++)
@@ -234,7 +246,11 @@ internal sealed class HydrologyGenerator
                 if (!double.IsFinite(contribution) || contribution <= 0)
                     continue;
 
-                var current = y * context.Width + x;
+                var start = y * context.Width + x;
+                boundaryInjections ??= new double[flowDirections.Length];
+                boundaryInjections[start] += contribution;
+
+                var current = start;
                 var remaining = contribution;
                 var visited = new HashSet<int>();
                 while (remaining > 0 && visited.Add(current))
@@ -248,6 +264,8 @@ internal sealed class HydrologyGenerator
                 }
             }
         }
+
+        return boundaryInjections;
     }
 
     private static bool IsExternalTerminal(HydrologyGenerationContext context, GridPoint terminal)

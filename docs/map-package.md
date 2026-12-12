@@ -49,7 +49,7 @@ This uses the existing v1 representation and does not change the schema.
   "schema": "MapRegionizer.MapPackage.v1",
   "generator": { "name": "MapRegionizer", "version": "1.0.0.0" },
   "spatialReference": {
-    "worldModel": { "kind": "Spherical", "planetRadius": null },
+    "worldModel": { "kind": "Spherical", "planetRadius": null, "planetRadiusUnit": "Kilometers" },
     "gridMapping": "Equirectangular",
     "topology": "CylindricalX",
     "coverage": {

@@ -188,6 +188,7 @@ public static class ManualMapJson
         public double UnitsPerCell { get; set; }
         public WorldModelKind WorldModelKind { get; set; }
         public double? PlanetRadius { get; set; }
+        public PlanetRadiusUnit PlanetRadiusUnit { get; set; } = PlanetRadiusUnit.Kilometers;
         public MapCoverageKind CoverageKind { get; set; }
         public double LongitudeStartDegrees { get; set; }
         public double LongitudeSpanDegrees { get; set; }
@@ -206,6 +207,7 @@ public static class ManualMapJson
             UnitsPerCell = reference.UnitsPerCell,
             WorldModelKind = reference.WorldModel.Kind,
             PlanetRadius = reference.WorldModel.PlanetRadius,
+            PlanetRadiusUnit = reference.WorldModel.PlanetRadiusUnit,
             CoverageKind = reference.Coverage.Kind,
             LongitudeStartDegrees = reference.Longitude.StartLongitudeDegrees,
             LongitudeSpanDegrees = reference.Longitude.SpanDegrees,
@@ -225,7 +227,7 @@ public static class ManualMapJson
             var world = WorldModelKind switch
             {
                 global::MapRegionizer.Core.Domain.WorldModelKind.Planar => WorldModelDescriptor.Planar(),
-                global::MapRegionizer.Core.Domain.WorldModelKind.Spherical => WorldModelDescriptor.Spherical(PlanetRadius),
+                global::MapRegionizer.Core.Domain.WorldModelKind.Spherical => WorldModelDescriptor.Spherical(PlanetRadius, PlanetRadiusUnit),
                 _ => throw new ArgumentException($"Unknown world model '{WorldModelKind}'.")
             };
             return new MapSpatialReference

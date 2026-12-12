@@ -93,6 +93,17 @@ used by the generated result.
 `Spherical` is the normal globe-like model. `Planar` is a flat surface for
 compatibility and intentionally planar configurations.
 
+For spherical worlds, `PlanetRadius` defaults to **kilometers**
+(`PlanetRadiusUnit.Kilometers`, e.g., `6371` for Earth). Callers that measure
+planet radius in meters should pass it explicitly via
+`WorldModelDescriptor.SphericalMeters(6_371_000)` or
+`WorldModelDescriptor.Spherical(6_371_000, PlanetRadiusUnit.Meters)` so
+`SphericalSurfaceMetric` preserves the caller's distance units while physical
+subsystems (such as hydrology catchment area and channel geometry) convert via
+`PlanetRadiusKilometers` consistently. When serialized to JSON, `worldModel`
+records `planetRadiusUnit` (`"Kilometers"` or `"Meters"`), defaulting to
+`"Kilometers"` when reading older documents without that field.
+
 ### Coverage
 
 `Coverage` states which geographic extent the generation grid represents.

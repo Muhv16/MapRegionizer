@@ -31,7 +31,10 @@ internal sealed class RiverSegmentExtractor
         int maxEndorheicCount,
         IGridTopology gridTopology,
         double[]? hydroSurface = null,
-        MapSpatialContext? spatialContext = null)
+        MapSpatialContext? spatialContext = null,
+        HydrologyCatchmentRasters? catchmentRasters = null,
+        MapMask? mask = null,
+        int[]? lakeIds = null)
     {
         ArgumentNullException.ThrowIfNull(gridTopology);
         if (rivers.Count == 0)
@@ -163,6 +166,59 @@ internal sealed class RiverSegmentExtractor
         foreach (var id in topoOrder)
             ComputeStrahlerOrder(id);
 
+        // 6. Resolve exact catchment area, cell count, and spherically integrated physical discharge
+        //    at each river's gauge cell, rolling up any crossing-repaired confluence whose cell does not
+        //    already flow into its parent in EffectiveDownstream.
+        var gaugeIndexById = new Dictionary<int, int>(accepted.Count);
+        var catchmentAreaById = new Dictionary<int, double>(accepted.Count);
+        var catchmentCellsById = new Dictionary<int, int>(accepted.Count);
+        var physicalDischargeById = new Dictionary<int, double?>(accepted.Count);
+
+        foreach (var id in topoOrder)
+        {
+            var river = normalizedById[id];
+            if (catchmentRasters is not null && river.Cells.Count > 0)
+            {
+                var gaugeIdx = ResolveGaugeCellIndex(river, width, height, mask, lakeIds);
+                gaugeIndexById[id] = gaugeIdx;
+                catchmentAreaById[id] = catchmentRasters.CatchmentAreaKm2[gaugeIdx];
+                catchmentCellsById[id] = catchmentRasters.CatchmentCellCounts[gaugeIdx];
+                physicalDischargeById[id] = catchmentRasters.PhysicalDischargeM3PerSec[gaugeIdx];
+            }
+            else
+            {
+                gaugeIndexById[id] = -1;
+                catchmentAreaById[id] = river.CatchmentAreaKm2;
+                catchmentCellsById[id] = river.CatchmentCellCount;
+                physicalDischargeById[id] = null;
+            }
+        }
+
+        if (catchmentRasters is not null)
+        {
+            // Bottom-up pass (children before parents) to roll up any residual crossing-repaired confluence
+            // whose gauge cell was not already upstream of its parent's gauge cell.
+            for (var i = topoOrder.Count - 1; i >= 0; i--)
+            {
+                var childId = topoOrder[i];
+                var parentId = parentById.GetValueOrDefault(childId);
+                if (!parentId.HasValue || !gaugeIndexById.TryGetValue(parentId.Value, out var parentGauge))
+                    continue;
+
+                var childGauge = gaugeIndexById[childId];
+                if (childGauge < 0 || parentGauge < 0)
+                    continue;
+
+                if (!FlowsInto(catchmentRasters.EffectiveDownstream, childGauge, parentGauge))
+                {
+                    catchmentAreaById[parentId.Value] += catchmentAreaById[childId];
+                    catchmentCellsById[parentId.Value] += catchmentCellsById[childId];
+                    if (physicalDischargeById[parentId.Value].HasValue && physicalDischargeById[childId].HasValue)
+                        physicalDischargeById[parentId.Value] = physicalDischargeById[parentId.Value]!.Value + physicalDischargeById[childId]!.Value;
+                }
+            }
+        }
+
         var maxDischarge = Math.Max(1.0, accepted.Max(r => r.Discharge));
         var maxLength = Math.Max(1, accepted.Max(r => r.Cells.Count));
         var shortLimit = Math.Clamp((int)Math.Round(Math.Sqrt(width * height) / 34.0), 5, 8);
@@ -184,7 +240,13 @@ internal sealed class RiverSegmentExtractor
                 var mouthElevation = hydroSurface is not null
                     ? SampleHydroElevation(hydroSurface, width, height, r.Mouth)
                     : r.MouthElevationMeters;
-                var (estimatedWidth, estimatedDepth) = RiverChannelGeometryEstimator.Estimate(r, spatialContext, width, height);
+                var physicalDischarge = physicalDischargeById.GetValueOrDefault(r.Id);
+                var (estimatedWidth, estimatedDepth) = RiverChannelGeometryEstimator.Estimate(
+                    r,
+                    spatialContext,
+                    width,
+                    height,
+                    physicalDischarge);
                 return r with
                 {
                     Order = order,
@@ -196,7 +258,9 @@ internal sealed class RiverSegmentExtractor
                     SourceElevationMeters = sourceElevation,
                     MouthElevationMeters = mouthElevation,
                     EstimatedWidthMeters = estimatedWidth,
-                    EstimatedDepthMeters = estimatedDepth
+                    EstimatedDepthMeters = estimatedDepth,
+                    CatchmentAreaKm2 = Math.Round(catchmentAreaById.GetValueOrDefault(r.Id, r.CatchmentAreaKm2), 2),
+                    CatchmentCellCount = catchmentCellsById.GetValueOrDefault(r.Id, r.CatchmentCellCount)
                 };
             })
             .OrderByDescending(r => r.Discharge)
@@ -220,7 +284,8 @@ internal sealed class RiverSegmentExtractor
         HydrologyGenerationOptions options,
         List<RiverMouth> mouths,
         IReadOnlyList<LakeOutlet> outlets,
-        MaritimeZoneMap? maritimeZones = null)
+        MaritimeZoneMap? maritimeZones = null,
+        HydrologyCatchmentRasters? catchmentRasters = null)
     {
         var width = mask.Width;
         var height = mask.Height;
@@ -292,7 +357,7 @@ internal sealed class RiverSegmentExtractor
             if (rivers.Count >= maxRivers || cellOwnerRiverId[mouthIndex] > 0)
                 return false;
 
-            var minSourceAccumulation = Math.Max(2.0, accumulation[mouthIndex] * (isTributary ? 0.015 : 0.006));
+            var minSourceAccumulation = Math.Clamp(accumulation[mouthIndex] * (isTributary ? 0.005 : 0.002), 1.5, 4.0);
             var path = BuildMainstemPath(
                 mouthIndex,
                 upstream,
@@ -433,7 +498,9 @@ internal sealed class RiverSegmentExtractor
                 TargetMaritimeZoneId: targetMaritimeZoneId,
                 SourceLakeId: sourceLakeId,
                 SourceElevationMeters: sourceElevation,
-                MouthElevationMeters: mouthElevation);
+                MouthElevationMeters: mouthElevation,
+                CatchmentAreaKm2: catchmentRasters is not null ? Math.Round(catchmentRasters.CatchmentAreaKm2[mouthIndex], 2) : 0.0,
+                CatchmentCellCount: catchmentRasters is not null ? catchmentRasters.CatchmentCellCounts[mouthIndex] : 0);
 
             foreach (var index in path)
                 cellOwnerRiverId[index] = riverId;
@@ -791,6 +858,45 @@ internal sealed class RiverSegmentExtractor
         return Math.Round(hydroSurface[y * width + x], 2);
     }
 
+    private static int ResolveGaugeCellIndex(
+        RiverSegment river,
+        int width,
+        int height,
+        MapMask? mask,
+        int[]? lakeIds)
+    {
+        var last = river.Cells[^1];
+        var lastX = Math.Clamp(last.X, 0, width - 1);
+        var lastY = Math.Clamp(last.Y, 0, height - 1);
+        var lastIdx = lastY * width + lastX;
+
+        var lastIsConfluenceOrWater = river.ParentRiverId.HasValue ||
+            (mask is not null && !mask.IsLand(new GridPoint(lastX, lastY))) ||
+            (lakeIds is not null && lakeIds[lastIdx] > 0);
+
+        if (lastIsConfluenceOrWater && river.Cells.Count >= 2)
+        {
+            var prev = river.Cells[^2];
+            return Math.Clamp(prev.Y, 0, height - 1) * width + Math.Clamp(prev.X, 0, width - 1);
+        }
+
+        return lastIdx;
+    }
+
+    private static bool FlowsInto(int[] effectiveDownstream, int startIndex, int targetIndex)
+    {
+        var current = startIndex;
+        var guard = 0;
+        while (current >= 0 && guard++ < effectiveDownstream.Length)
+        {
+            if (current == targetIndex)
+                return true;
+            current = effectiveDownstream[current];
+        }
+
+        return false;
+    }
+
     private static List<MapPoint> UnwrapPolylineForward(
         IReadOnlyList<MapPoint> polyline,
         IGridTopology gridTopology,
@@ -1083,7 +1189,8 @@ internal sealed class RiverSegmentExtractor
             < 9000 => 32,
             _ => Math.Clamp(18 + component.CellCount / 1400, 48, 120)
         };
-        cap = (int)Math.Round(cap * (1.0 + Math.Max(0.0, options.MajorRiverTributaryMultiplier) * 0.35));
+        var densityCapFactor = Math.Clamp(Math.Sqrt(Math.Max(0.25, options.RiverDensity)), 0.5, 2.2);
+        cap = Math.Max(1, (int)Math.Round(cap * densityCapFactor * (1.0 + Math.Max(0.0, options.MajorRiverTributaryMultiplier) * 0.35)));
 
         return componentCounts.GetValueOrDefault(componentId) < cap;
     }

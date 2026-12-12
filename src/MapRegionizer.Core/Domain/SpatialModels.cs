@@ -9,35 +9,74 @@ public enum WorldModelKind
     Spherical
 }
 
+/// <summary>Unit of <see cref="WorldModelDescriptor.PlanetRadius"/>. Defaults to kilometers.</summary>
+public enum PlanetRadiusUnit
+{
+    Kilometers,
+    Meters
+}
+
 /// <summary>
 /// A world model descriptor. A spherical world is not implicitly the Earth; the
-/// radius is only a scale for consumers that need surface distances.
+/// radius is a scale for consumers and physical calculations. When specified,
+/// <see cref="PlanetRadius"/> defaults to kilometers (<see cref="PlanetRadiusUnit.Kilometers"/>)
+/// unless <see cref="PlanetRadiusUnit.Meters"/> is explicitly requested.
 /// </summary>
 public sealed record WorldModelDescriptor
 {
     public WorldModelKind Kind { get; init; }
     public double? PlanetRadius { get; init; }
+    public PlanetRadiusUnit PlanetRadiusUnit { get; init; } = PlanetRadiusUnit.Kilometers;
+
+    /// <summary>Gets <see cref="PlanetRadius"/> converted to kilometers, or <c>null</c> if unset.</summary>
+    public double? PlanetRadiusKilometers => PlanetRadius.HasValue
+        ? (PlanetRadiusUnit == PlanetRadiusUnit.Meters ? PlanetRadius.Value / 1000.0 : PlanetRadius.Value)
+        : null;
+
+    /// <summary>Gets <see cref="PlanetRadius"/> converted to meters, or <c>null</c> if unset.</summary>
+    public double? PlanetRadiusMeters => PlanetRadius.HasValue
+        ? (PlanetRadiusUnit == PlanetRadiusUnit.Meters ? PlanetRadius.Value : PlanetRadius.Value * 1000.0)
+        : null;
 
     public static WorldModelDescriptor Planar() => new() { Kind = WorldModelKind.Planar };
 
-    public static WorldModelDescriptor Spherical(double? planetRadius = null)
+    public static WorldModelDescriptor Spherical(
+        double? planetRadius = null,
+        PlanetRadiusUnit unit = PlanetRadiusUnit.Kilometers)
     {
+        if (!Enum.IsDefined(unit))
+            throw new ArgumentOutOfRangeException(nameof(unit), "Unknown planet radius unit.");
         if (planetRadius is <= 0 or double.NaN or double.PositiveInfinity or double.NegativeInfinity)
             throw new ArgumentOutOfRangeException(nameof(planetRadius), "Planet radius must be finite and greater than zero.");
 
-        return new WorldModelDescriptor { Kind = WorldModelKind.Spherical, PlanetRadius = planetRadius };
+        return new WorldModelDescriptor
+        {
+            Kind = WorldModelKind.Spherical,
+            PlanetRadius = planetRadius,
+            PlanetRadiusUnit = unit
+        };
     }
+
+    public static WorldModelDescriptor SphericalKilometers(double planetRadiusKilometers) =>
+        Spherical(planetRadiusKilometers, PlanetRadiusUnit.Kilometers);
+
+    public static WorldModelDescriptor SphericalMeters(double planetRadiusMeters) =>
+        Spherical(planetRadiusMeters, PlanetRadiusUnit.Meters);
 
     public void Validate()
     {
         if (!Enum.IsDefined(Kind))
             throw new ArgumentOutOfRangeException(nameof(Kind), "Unknown world model kind.");
+        if (!Enum.IsDefined(PlanetRadiusUnit))
+            throw new ArgumentOutOfRangeException(nameof(PlanetRadiusUnit), "Unknown planet radius unit.");
 
         if (PlanetRadius is <= 0 or double.NaN or double.PositiveInfinity or double.NegativeInfinity)
             throw new ArgumentOutOfRangeException(nameof(PlanetRadius), "Planet radius must be finite and greater than zero.");
 
         if (Kind == WorldModelKind.Planar && PlanetRadius.HasValue)
             throw new ArgumentException("A planar world cannot define a planet radius.", nameof(PlanetRadius));
+        if (Kind == WorldModelKind.Planar && PlanetRadiusUnit != PlanetRadiusUnit.Kilometers)
+            throw new ArgumentException("A planar world cannot define a non-default planet radius unit.", nameof(PlanetRadiusUnit));
     }
 }
 

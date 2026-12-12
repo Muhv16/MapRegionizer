@@ -110,7 +110,8 @@ public static class GeoJsonMapWriter
             ["worldModel"] = new JObject
             {
                 ["kind"] = reference.WorldModel.Kind.ToString(),
-                ["planetRadius"] = reference.WorldModel.PlanetRadius
+                ["planetRadius"] = reference.WorldModel.PlanetRadius,
+                ["planetRadiusUnit"] = reference.WorldModel.PlanetRadiusUnit.ToString()
             },
             ["coverage"] = new JObject
             {

@@ -53,7 +53,8 @@ public static class RiverJsonWriter
             worldModel = new
             {
                 kind = reference.WorldModel.Kind.ToString(),
-                planetRadius = reference.WorldModel.PlanetRadius
+                planetRadius = reference.WorldModel.PlanetRadius,
+                planetRadiusUnit = reference.WorldModel.PlanetRadiusUnit.ToString()
             },
             coverage = new
             {
@@ -137,6 +138,7 @@ public static class RiverJsonWriter
                 b.TargetMaritimeZoneId?.Value,
                 ToPoint(b.TerminalCell),
                 b.CellCount,
+                Math.Round(b.AreaKm2, 2),
                 Math.Round(b.TotalRunoff, 3)))
             .ToList();
 
@@ -193,6 +195,8 @@ public static class RiverJsonWriter
             Math.Round(river.MouthElevationMeters, 2),
             Math.Round(river.EstimatedWidthMeters, 2),
             Math.Round(river.EstimatedDepthMeters, 2),
+            Math.Round(river.CatchmentAreaKm2, 2),
+            river.CatchmentCellCount,
             Math.Round(river.Discharge, 3),
             Math.Round(river.LengthCells, 2),
             Math.Round(river.MeanSlope, 5),
@@ -946,6 +950,8 @@ public static class RiverJsonWriter
         double MouthElevationMeters,
         double EstimatedWidthMeters,
         double EstimatedDepthMeters,
+        double CatchmentAreaKm2,
+        int CatchmentCellCount,
         double Discharge,
         double LengthCells,
         double MeanSlope,
@@ -985,6 +991,7 @@ public static class RiverJsonWriter
         int? TargetMaritimeZoneId,
         PointDto TerminalCell,
         int CellCount,
+        double AreaKm2,
         double TotalRunoff);
 
     private sealed record PointDto(int X, int Y);

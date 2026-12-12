@@ -84,7 +84,7 @@ public static class RegionDraftCompatibility
                left.GridHeight == right.GridHeight &&
                NearlyEqual(left.UnitsPerCell, right.UnitsPerCell) &&
                left.WorldModel.Kind == right.WorldModel.Kind &&
-               NullableNearlyEqual(left.WorldModel.PlanetRadius, right.WorldModel.PlanetRadius) &&
+               NullableNearlyEqual(left.WorldModel.PlanetRadiusKilometers, right.WorldModel.PlanetRadiusKilometers) &&
                left.Coverage.Kind == right.Coverage.Kind &&
                NearlyEqual(left.Coverage.SouthLatitude, right.Coverage.SouthLatitude) &&
                NearlyEqual(left.Coverage.NorthLatitude, right.Coverage.NorthLatitude) &&

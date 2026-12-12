@@ -17,7 +17,8 @@ internal static class SpatialReferenceJsonFormat
             ["worldModel"] = new JObject
             {
                 ["kind"] = reference.WorldModel.Kind.ToString(),
-                ["planetRadius"] = reference.WorldModel.PlanetRadius
+                ["planetRadius"] = reference.WorldModel.PlanetRadius,
+                ["planetRadiusUnit"] = reference.WorldModel.PlanetRadiusUnit.ToString()
             },
             ["gridMapping"] = reference.GridMapping.ToString(),
             ["topology"] = reference.Topology.ToString(),
@@ -48,6 +49,11 @@ internal static class SpatialReferenceJsonFormat
 
         var worldKind = ParseEnum<WorldModelKind>(RequiredString(world, "kind"), "worldModel.kind", documentKind);
         var planetRadius = world.Value<double?>("planetRadius");
+        var planetRadiusUnit = ParseEnum<PlanetRadiusUnit>(
+            world.Value<string>("planetRadiusUnit") ?? nameof(PlanetRadiusUnit.Kilometers),
+            "worldModel.planetRadiusUnit",
+            documentKind,
+            PlanetRadiusUnit.Kilometers);
         var longitudeStart = RequiredDouble(coverage, "longitudeStart");
         var longitudeSpan = RequiredDouble(coverage, "longitudeSpan");
         var coverageKind = ParseEnum<MapCoverageKind>(RequiredString(coverage, "kind"), "coverage.kind", documentKind);
@@ -57,7 +63,7 @@ internal static class SpatialReferenceJsonFormat
             GridHeight = RequiredInt(spatial, "gridHeight"),
             UnitsPerCell = RequiredDouble(spatial, "unitsPerCell"),
             WorldModel = worldKind == WorldModelKind.Spherical
-                ? WorldModelDescriptor.Spherical(planetRadius)
+                ? WorldModelDescriptor.Spherical(planetRadius, planetRadiusUnit)
                 : WorldModelDescriptor.Planar(),
             Coverage = MapCoverage.Create(
                 coverageKind,
