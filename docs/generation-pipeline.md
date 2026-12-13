@@ -461,6 +461,7 @@ The following sections describe the built-in Core pipeline. They are a reference
 | `WaterBodies`              | Extracted water geometry.                                 |
 | `WaterBodyTopology`        | Classification and topology of water bodies.              |
 | `MaritimeZones`            | Segmented oceans, seas, gulfs, straits, and polygons.     |
+| `CrustalArchitecture`      | Physical distances, shelves, ocean medial axes, cratons, and paleo-sutures. |
 | `TectonicHistory`          | Generated tectonic history.                               |
 | `CrustFields`              | Generated crust properties.                               |
 | `PlateDomains`             | Tectonic plate-domain data.                               |
@@ -491,6 +492,7 @@ ClassifyWaterBodiesStage
 GenerateMaritimeZonesStage
 
 GenerateTectonicWorldContextStage
+GenerateCrustalArchitectureStage
 GenerateTectonicHistoryStage
 GenerateCrustFieldsStage
 GeneratePlateDomainsStage
@@ -525,6 +527,7 @@ DistortRegionBoundariesStage
 | `ClassifyWaterBodiesStage`           | `Mask`, `Landmasses`, `WaterBodies`, `SpatialContext`                                                                                                                              | `WaterBodyTopology`          |
 | `GenerateMaritimeZonesStage`         | `Mask`, `WaterBodyTopology`, `SpatialContext`                                                                                                                                      | `MaritimeZones`              |
 | `GenerateTectonicWorldContextStage`  | `SpatialContext`, `WorldSeed`                                                                                                                                                      | `TectonicWorldContext`       |
+| `GenerateCrustalArchitectureStage`   | `Mask`, `WaterBodyTopology`, `SpatialContext`, `WorldSeed`                                                                                                                         | `CrustalArchitecture`        |
 | `GenerateTectonicHistoryStage`       | `Mask`, `Landmasses`, `WaterBodies`, `SpatialContext`, `TectonicWorldContext`                                                                                                      | `TectonicHistory`            |
 | `GenerateCrustFieldsStage`           | `Mask`, `TectonicHistory`, `SpatialContext`, `TectonicWorldContext`                                                                                                                | `CrustFields`                |
 | `GeneratePlateDomainsStage`          | `Mask`, `CrustFields`, `TectonicHistory`, `SpatialContext`, `TectonicWorldContext`                                                                                                 | `PlateDomains`               |
@@ -538,7 +541,7 @@ DistortRegionBoundariesStage
 | `GenerateHydrologyStage`             | `Mask`, `Elevation`, `WaterSurfaces`, `WaterBodyTopology`, `GeneratedLakes`, `SpatialContext`, `HydrologyBoundaryContext`                                                          | `Hydrology`                  |
 | `GenerateClimateWorldContextStage`   | `SpatialContext`, `WorldSeed`, `ClimateBoundaryContext`                                                                                                                            | `ClimateWorldContext`        |
 | `GenerateClimateStage`               | `Mask`, `Elevation`, `WaterSurfaces`, `WaterBodyTopology`, `Hydrology`, `SpatialContext`, `ClimateWorldContext`, `ClimateBoundaryContext`                                          | `Climate`                    |
-| `AssembleTectonicPlateMapStage`      | `TectonicHistory`, `CrustFields`, `PlateDomains`, `TectonicBoundaries`, `OrogenProvinces`, `RiftProvinces`, `TectonicFeatures`                                                     | `TectonicPlates`             |
+| `AssembleTectonicPlateMapStage`      | `CrustalArchitecture`, `TectonicHistory`, `CrustFields`, `PlateDomains`, `TectonicBoundaries`, `OrogenProvinces`, `RiftProvinces`, `TectonicFeatures`                              | `TectonicPlates`             |
 | `GenerateRegionsStage`               | `Landmasses`                                                                                                                                                                       | `RegionDraft`                |
 | `CanonicalizeRegionDraftStage`       | `Landmasses`, `RegionDraft`                                                                                                                                                        | `RawRegions`                 |
 | `DistortRegionBoundariesStage`       | `Landmasses`, `RawRegions`                                                                                                                                                         | `Regions`                    |

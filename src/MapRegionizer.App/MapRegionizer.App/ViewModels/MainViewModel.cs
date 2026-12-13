@@ -579,13 +579,13 @@ public sealed class MainViewModel : ReactiveObject, IDisposable
     public double LandWaterTransitionPenalty { get => _landWaterTransitionPenalty; set => SetOption(ref _landWaterTransitionPenalty, value, MapDataKeys.TectonicHistory); }
     public double Activity { get => _activity; set => SetOption(ref _activity, value, MapDataKeys.TectonicHistory); }
     public double EarthLikeFactor { get => _earthLikeFactor; set => SetOption(ref _earthLikeFactor, value, MapDataKeys.TectonicHistory); }
-    public double HistoryDepth { get => _historyDepth; set => SetOption(ref _historyDepth, value, MapDataKeys.TectonicHistory); }
+    public double HistoryDepth { get => _historyDepth; set => SetOption(ref _historyDepth, value, MapDataKeys.CrustalArchitecture, MapDataKeys.TectonicHistory); }
     public double MicroplateRatio { get => _microplateRatio; set => SetOption(ref _microplateRatio, value, MapDataKeys.TectonicHistory); }
     public double MinMicroplateAreaRatio { get => _minMicroplateAreaRatio; set => SetOption(ref _minMicroplateAreaRatio, value, MapDataKeys.TectonicHistory); }
     public double MaxMicroplateAreaRatio { get => _maxMicroplateAreaRatio; set => SetOption(ref _maxMicroplateAreaRatio, value, MapDataKeys.TectonicHistory); }
     public int MinBoundarySegmentLength { get => _minBoundarySegmentLength; set => SetOption(ref _minBoundarySegmentLength, value, MapDataKeys.TectonicBoundaries); }
     public double ActiveMarginRatio { get => _activeMarginRatio; set => SetOption(ref _activeMarginRatio, value, MapDataKeys.TectonicHistory); }
-    public double TectonicShelfWidthFactor { get => _tectonicShelfWidthFactor; set => SetOption(ref _tectonicShelfWidthFactor, value, MapDataKeys.TectonicHistory); }
+    public double TectonicShelfWidthFactor { get => _tectonicShelfWidthFactor; set => SetOption(ref _tectonicShelfWidthFactor, value, MapDataKeys.CrustalArchitecture, MapDataKeys.TectonicHistory); }
     public double RiftChance { get => _riftChance; set => SetOption(ref _riftChance, value, MapDataKeys.TectonicHistory); }
     public bool ValidateGeometry { get => _validateGeometry; set => SetOption(ref _validateGeometry, value, MapDataKeys.PlateDomains); }
     public int MaxValidationCycles { get => _maxValidationCycles; set => SetOption(ref _maxValidationCycles, value, MapDataKeys.PlateDomains); }

@@ -12,6 +12,8 @@ The default tectonic pipeline is layered:
 Mask
  -> Landmasses
  -> WaterBodies
+ -> WaterBodyTopology
+ -> CrustalArchitecture
  -> TectonicHistory
  -> CrustFields
  -> PlateDomains
@@ -24,6 +26,7 @@ Mask
 
 `TectonicPlates` is the compatibility view consumed by existing code and export tools. The richer downstream data lives inside it as optional layer references:
 
+- `CrustalArchitecture`
 - `History`
 - `CrustFields`
 - `PlateDomains`
@@ -48,6 +51,7 @@ legacy adapters for callers outside the pipeline.
 
 Main tectonic domain types:
 
+- `CrustalArchitectureMap`: physical-kilometer macro-crustal structure extracted directly from the input mask before plate partitioning. Stores spherical/planar distances to land and oceanic water (`DistanceToLandKm`, `DistanceToWaterKm`), oceanic medial-axis ridge scores (`OceanMedialAxisScore`), primary `BaseCrustalDomainKind` shelves/slopes/cratons/inland water, connected `ContinentalComponent` metadata with physical areas, interior `CratonCore` records placed only on major continents, continental crustal block IDs, and inter-cratonic / accretionary `PaleoSutureCandidate` polylines.
 - `TectonicHistory`: generated geological scenario. Contains `TectonicLineament`, `TectonicEvent`, craton centers, and hotspots.
 - `CrustFieldMap`: raster fields for local crust type, coastal zone, oceanic age, continental age, last rifting age, last orogeny age, and last volcanism age.
 - `PlateDomainMap`: raster plate id assignment plus `PlateDomain` metadata, including mean oceanic-crust age where available. It is the primary plate-domain layer before compatibility assembly.
@@ -59,6 +63,7 @@ Main tectonic domain types:
 
 Important enums:
 
+- `BaseCrustalDomainKind`: `DeepOcean`, `ContinentalSlope`, `ContinentalShelf`, `InlandWater`, `ContinentalMargin`, `Craton`.
 - `CrustKind`: `Continental`, `Oceanic`, `Shelf`, `Arc`, `Rift`, `Terrane`.
 - `CoastalZoneKind`: `None`, `Shelf`, `Slope`, `PassiveMargin`, `ActiveMargin`, `ShallowSea`.
 - `TectonicFeatureKind`: `Ridge`, `Trench`, `Arc`, `Rift`, `Suture`, `Orogen`, `Craton`, `PassiveMargin`, `Hotspot`, `SedimentaryBasin`, `Microplate`, `BackArcBasin`.
@@ -88,6 +93,9 @@ Tectonics is configured through `TectonicPlateGenerationOptions`.
 - `ValidateGeometry`: enables post-validation for plate domains.
 - `MaxValidationCycles`: maximum plate-domain cleanup passes.
 - `MinPlateSize` / `MinPlateSizeRatio`: lower bound for non-microplate domains before merging.
+- `UseSphericalKinematics`: enables spherical surface metrics and 3D Euler-pole kinematics on `WorldModelKind.Spherical` worlds (default: `true`).
+- `CratonCoverageFactor`: target area share of major continents occupied by ancient craton cores in `[0, 1]` (default: `0.55`).
+- `ShieldExposureRatio`: target share of craton cores dominated by exposed crystalline shields versus platform sedimentary cover in `[0, 1]` (default: `0.35`).
 
 Rendering options for diagnostic tectonic images live in `MapRegionizer.Rendering`:
 
@@ -97,6 +105,16 @@ Rendering options for diagnostic tectonic images live in `MapRegionizer.Renderin
 - `TectonicFeatureRenderMode.Diagnostic`: full view for debugging; can show raw lineaments and raw raster fields.
 
 ## Generation Algorithm
+
+### 0. Crustal Architecture
+
+`CrustalArchitectureGenerator` extracts macro-crustal structure directly from the input mask in physical kilometers before plate partitioning:
+
+- spherical latitude-weighted (`cos(lat)`) or planar uniform Dijkstra computes `DistanceToLandKm` and `DistanceToWaterKm`, treating inland lakes from `WaterBodyTopology` as continental rather than oceanic;
+- physical shelves and continental slopes are modulated by seam-free 3D spherical (or periodic-X planar) fBm noise (`TectonicNoise`) scaled by `ShelfWidthFactor`;
+- `OceanMedialAxisScore` detects multi-scale ridges of `DistanceToLandKm` across oceanic basins, locating natural ocean-basin midlines without synthetic meridians;
+- connected land components are measured in physical square kilometers; only major continents receive interior `CratonCore` nuclei (guaranteed on land, never on tiny islands);
+- domain-warped geodesic partitioning carves craton domains (`CratonCoverageFactor`) and outer accretionary continental margins, extracting ordered inter-cratonic and craton-to-margin `PaleoSutureCandidate` polylines.
 
 ### 1. Tectonic History
 

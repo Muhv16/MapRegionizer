@@ -44,9 +44,9 @@ internal sealed class CrustFieldGenerator
                 var point = new GridPoint(x, y);
                 var index = y * mask.Width + x;
                 var isLand = mask.IsLand(point);
-                var continentalNoise = Hash01(x, y, 17);
-                var shelfNoise = SmoothNoise(x, y, 71, 9.0) * 0.45 + SmoothNoise(x + 37, y - 23, 79, 27.0) * 0.55;
-                var shallowNoise = SmoothNoise(x, y, 73, 13.0) * 0.42 + SmoothNoise(x - 61, y + 17, 83, 39.0) * 0.58;
+                var continentalNoise = TectonicNoise.Hash01(x, y, 17);
+                var shelfNoise = TectonicNoise.SmoothNoise2D(x, y, mask.Width, topology, 71, 9.0) * 0.45 + TectonicNoise.SmoothNoise2D(x + 37, y - 23, mask.Width, topology, 79, 27.0) * 0.55;
+                var shallowNoise = TectonicNoise.SmoothNoise2D(x, y, mask.Width, topology, 73, 13.0) * 0.42 + TectonicNoise.SmoothNoise2D(x - 61, y + 17, mask.Width, topology, 83, 39.0) * 0.58;
                 var localShelfWidth = Math.Max(1.0, shelfWidth * Math.Clamp(0.56 + shelfNoise * 0.92, 0.52, 1.50));
                 var localInnerShelfWidth = Math.Max(1.0, innerShelfWidth * Math.Clamp(0.58 + shelfNoise * 0.74, 0.52, 1.32));
                 var localShallowSeaWidth = Math.Max(localShelfWidth + 1.0, shelfWidth * Math.Clamp(1.02 + shallowNoise * 1.18, 1.0, 2.20));
@@ -72,7 +72,7 @@ internal sealed class CrustFieldGenerator
                     coastal[index] = (byte)CoastalZoneKind.ActiveMargin;
                     continentalAge[index] = distanceToLand[index] <= localShelfWidth ? 250 + continentalNoise * 2500 : double.NaN;
                     if (crust[index] == (byte)CrustKind.Oceanic)
-                        oceanicAge[index] = Math.Clamp(ridgeDistance[index] * 4.0 + Hash01(x, y, 23) * 18.0, 0, 220);
+                        oceanicAge[index] = Math.Clamp(ridgeDistance[index] * 4.0 + TectonicNoise.Hash01(x, y, 23) * 18.0, 0, 220);
                 }
                 else if (distanceToLand[index] <= localShelfWidth)
                 {
@@ -86,7 +86,7 @@ internal sealed class CrustFieldGenerator
                     coastal[index] = distanceToLand[index] <= localShallowSeaWidth
                         ? (byte)CoastalZoneKind.ShallowSea
                         : (byte)CoastalZoneKind.None;
-                    oceanicAge[index] = Math.Clamp(ridgeDistance[index] * 4.0 + Hash01(x, y, 23) * 18.0, 0, 220);
+                    oceanicAge[index] = Math.Clamp(ridgeDistance[index] * 4.0 + TectonicNoise.Hash01(x, y, 23) * 18.0, 0, 220);
                 }
             }
         }
@@ -147,7 +147,7 @@ internal sealed class CrustFieldGenerator
                         case TectonicFeatureKind.Rift:
                             if (mask.IsLand(stamped) || crust[index] == (byte)CrustKind.Shelf)
                             {
-                                if (Hash01(stamped.X, stamped.Y, lineament.Id) > 0.35)
+                                if (TectonicNoise.Hash01(stamped.X, stamped.Y, lineament.Id) > 0.35)
                                     crust[index] = (byte)CrustKind.Rift;
                                 lastRifting[index] = Math.Min(Coalesce(lastRifting[index], 999), Math.Max(0, lineament.Age));
                             }
@@ -155,7 +155,7 @@ internal sealed class CrustFieldGenerator
                         case TectonicFeatureKind.Suture:
                             if (mask.IsLand(stamped))
                             {
-                                if (Hash01(stamped.X, stamped.Y, lineament.Id) > 0.55)
+                                if (TectonicNoise.Hash01(stamped.X, stamped.Y, lineament.Id) > 0.55)
                                     crust[index] = (byte)CrustKind.Terrane;
                                 lastOrogeny[index] = Math.Min(Coalesce(lastOrogeny[index], 999), lineament.Age);
                             }
@@ -251,31 +251,6 @@ internal sealed class CrustFieldGenerator
     }
 
     private static double Coalesce(double value, double fallback) => double.IsNaN(value) ? fallback : value;
-    private static double Hash01(int x, int y, int seed)
-    {
-        var value = x * 73856093 ^ y * 19349663 ^ seed * 83492791;
-        value = (value << 13) ^ value;
-        return 1.0 - ((value * (value * value * 15731 + 789221) + 1376312589) & 0x7fffffff) / 1073741824.0;
-    }
-
-    private static double SmoothNoise(int x, int y, int seed, double scale)
-    {
-        var sampleX = x / Math.Max(1.0, scale);
-        var sampleY = y / Math.Max(1.0, scale);
-        var x0 = (int)Math.Floor(sampleX);
-        var y0 = (int)Math.Floor(sampleY);
-        var tx = SmoothStep(sampleX - x0);
-        var ty = SmoothStep(sampleY - y0);
-        var a = Hash01(x0, y0, seed);
-        var b = Hash01(x0 + 1, y0, seed);
-        var c = Hash01(x0, y0 + 1, seed);
-        var d = Hash01(x0 + 1, y0 + 1, seed);
-        return Math.Clamp((Lerp(Lerp(a, b, tx), Lerp(c, d, tx), ty) + 1.0) * 0.5, 0, 1);
-    }
-
-    private static double SmoothStep(double value) => value * value * (3.0 - 2.0 * value);
-
-    private static double Lerp(double a, double b, double amount) => a + (b - a) * amount;
 
     private static IEnumerable<GridPoint> PointsInRadius(GridPoint center, int radius, IGridTopology topology)
     {

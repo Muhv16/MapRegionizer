@@ -126,7 +126,8 @@ internal static class RiverTopologyPlanarityResolver
     {
         var currentHeight = hydro[weak.From];
         var targetHeight = hydro[target];
-        var uphillPenalty = Math.Max(0.0, targetHeight - currentHeight) * 3.2;
+        var uphill = Math.Max(0.0, targetHeight - currentHeight);
+        var uphillPenalty = uphill > 1e-4 ? 250.0 + uphill * 15.0 : 0.0;
         var riverAttraction = Math.Min(48.0, Math.Sqrt(Math.Max(0.0, accumulation[target])) * 2.8);
         var newDirection = DirectionIndex(graph.ToPoint(weak.From), graph.ToPoint(target), graph.GridTopology);
         var oldDirection = DirectionIndex(graph.ToPoint(weak.From), graph.ToPoint(weak.To), graph.GridTopology);

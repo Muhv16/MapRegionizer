@@ -45,6 +45,12 @@ public sealed class TectonicPlateGenerationOptions
     public int MinPlateSize { get; init; } = 100;
     /// <summary>Minimum plate area ratio relative to the full grid in <c>[0, 1]</c> (default: <c>0.001</c>).</summary>
     public double MinPlateSizeRatio { get; init; } = 0.001;
+    /// <summary>Whether spherical worlds use 3D Euler-pole plate kinematics and spherical surface metrics (default: <see langword="true"/>).</summary>
+    public bool UseSphericalKinematics { get; init; } = true;
+    /// <summary>Target fraction of major-continent area occupied by stabilized craton cores in <c>[0, 1]</c> (default: <c>0.55</c>).</summary>
+    public double CratonCoverageFactor { get; init; } = 0.55;
+    /// <summary>Target fraction of craton cores dominated by exposed shields versus sediment-covered platforms in <c>[0, 1]</c> (default: <c>0.35</c>).</summary>
+    public double ShieldExposureRatio { get; init; } = 0.35;
 
     /// <summary>Validates all option bounds and cross-property invariants.</summary>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when any property is outside its valid range.</exception>
@@ -70,5 +76,7 @@ public sealed class TectonicPlateGenerationOptions
         if (MaxValidationCycles < 0) throw new ArgumentOutOfRangeException(nameof(MaxValidationCycles), "Max validation cycles cannot be negative.");
         if (MinPlateSize < 0) throw new ArgumentOutOfRangeException(nameof(MinPlateSize), "Minimum plate size cannot be negative.");
         if (MinPlateSizeRatio < 0 || MinPlateSizeRatio > 1) throw new ArgumentOutOfRangeException(nameof(MinPlateSizeRatio), "Min plate size ratio must be in [0, 1].");
+        if (CratonCoverageFactor < 0 || CratonCoverageFactor > 1) throw new ArgumentOutOfRangeException(nameof(CratonCoverageFactor), "Craton coverage factor must be in [0, 1].");
+        if (ShieldExposureRatio < 0 || ShieldExposureRatio > 1) throw new ArgumentOutOfRangeException(nameof(ShieldExposureRatio), "Shield exposure ratio must be in [0, 1].");
     }
 }

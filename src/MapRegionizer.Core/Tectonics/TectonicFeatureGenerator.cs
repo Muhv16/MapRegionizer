@@ -141,13 +141,13 @@ internal sealed class TectonicFeatureGenerator
                 : Math.Clamp((int)Math.Round(patch * (points.Count - 1) / (double)(patchCount - 1)), 0, points.Count - 1);
             var center = points[pointIndex];
             var ageDecay = Math.Clamp(1.0 - patch * 0.26, 0.42, 1.0);
-            var localStrength = intensity * ageDecay * (0.82 + Hash01(center.X, center.Y, seed + 3401) * 0.36);
-            var radius = Math.Clamp(3 + (int)Math.Round(Hash01(center.X, center.Y, seed + 3407) * 4), 3, Math.Max(4, mask.Width / 80));
+            var localStrength = intensity * ageDecay * (0.82 + TectonicNoise.Hash01(center.X, center.Y, seed + 3401) * 0.36);
+            var radius = Math.Clamp(3 + (int)Math.Round(TectonicNoise.Hash01(center.X, center.Y, seed + 3407) * 4), 3, Math.Max(4, mask.Width / 80));
 
             foreach (var stamped in PointsInRadius(center, radius, topology))
             {
                 var distance = Math.Sqrt(WrappedDistanceSquared(center, stamped, topology));
-                var falloff = SmoothStep(Math.Clamp(1.0 - distance / Math.Max(1.0, radius), 0, 1));
+                var falloff = TectonicNoise.SmoothStep(Math.Clamp(1.0 - distance / Math.Max(1.0, radius), 0, 1));
                 var index = stamped.Y * mask.Width + stamped.X;
                 volcanism[index] += falloff * 0.72 * localStrength;
                 heatFlow[index] += falloff * 0.34 * localStrength;
@@ -292,18 +292,6 @@ internal sealed class TectonicFeatureGenerator
 
     private static bool IsExtensionalMode(BoundaryMode mode) =>
         mode is BoundaryMode.ContinentalRift or BoundaryMode.Transtension or BoundaryMode.BackArcSpreading;
-
-    private static double SmoothStep(double value) => value * value * (3.0 - 2.0 * value);
-
-    private static double Hash01(int x, int y, int seed)
-    {
-        unchecked
-        {
-            var value = x * 73856093 ^ y * 19349663 ^ seed * 83492791;
-            value = (value << 13) ^ value;
-            return Math.Clamp((1.0 - ((value * (value * value * 15731 + 789221) + 1376312589) & 0x7fffffff) / 1073741824.0 + 1.0) * 0.5, 0, 1);
-        }
-    }
 
     private static double WrappedDistanceSquared(GridPoint a, GridPoint b, IGridTopology topology)
     {

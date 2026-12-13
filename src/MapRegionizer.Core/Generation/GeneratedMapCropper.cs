@@ -434,6 +434,7 @@ internal static class GeneratedMapCropper
             Features = CropFeatures(source.Features, context, requested),
             OrogenProvinces = CropOrogenProvinces(source.OrogenProvinces, context, requested),
             RiftProvinces = CropRiftProvinces(source.RiftProvinces, context, requested),
+            CrustalArchitecture = CropCrustalArchitecture(source.CrustalArchitecture, context, requested),
             Boundaries = source.Boundaries
                 .Select(boundary => boundary with
                 {
@@ -607,6 +608,103 @@ internal static class GeneratedMapCropper
             Crop(source.ShoulderUpliftMaskSpan, source.Width, arrays),
             Crop(source.HeatFlowMaskSpan, source.Width, arrays),
             Crop(source.BreakupMaskSpan, source.Width, arrays));
+    }
+
+    private static CrustalArchitectureMap? CropCrustalArchitecture(CrustalArchitectureMap? source, MapGenerationContext context, RequestedDomain requested)
+    {
+        if (source is null)
+            return null;
+
+        var arrays = CropOffsets(source.Width, source.Height, context, requested);
+        var distanceToLandKm = Crop(source.DistanceToLandKmSpan, source.Width, arrays);
+        var distanceToWaterKm = Crop(source.DistanceToWaterKmSpan, source.Width, arrays);
+        var oceanMedialAxisScore = Crop(source.OceanMedialAxisScoreSpan, source.Width, arrays);
+        var baseDomain = Crop(source.BaseDomainSpan, source.Width, arrays);
+        var landComponentId = Crop(source.LandComponentIdSpan, source.Width, arrays);
+        var cratonId = Crop(source.CratonIdSpan, source.Width, arrays);
+        var continentalBlockId = Crop(source.ContinentalBlockIdSpan, source.Width, arrays);
+        var workingRows = Tectonics.TectonicSpatialMath.BuildRowMetrics(context.SpatialContext, source.Width, source.Height);
+
+        var compCounts = new Dictionary<int, int>();
+        var compAreas = new Dictionary<int, double>();
+        var compFirstCell = new Dictionary<int, GridPoint>();
+        var cratonCounts = new Dictionary<int, int>();
+        var cratonAreas = new Dictionary<int, double>();
+        var cratonFirstCell = new Dictionary<int, GridPoint>();
+
+        for (var y = 0; y < requested.Height; y++)
+        {
+            var rowArea = workingRows[Math.Clamp(arrays.OffsetY + y, 0, workingRows.Length - 1)].AreaKm2;
+            var rowOffset = y * requested.Width;
+            for (var x = 0; x < requested.Width; x++)
+            {
+                var idx = rowOffset + x;
+                var lcid = landComponentId[idx];
+                if (lcid > 0)
+                {
+                    compCounts[lcid] = compCounts.GetValueOrDefault(lcid) + 1;
+                    compAreas[lcid] = compAreas.GetValueOrDefault(lcid) + rowArea;
+                    compFirstCell.TryAdd(lcid, new GridPoint(x, y));
+                }
+
+                var cid = cratonId[idx];
+                if (cid > 0)
+                {
+                    cratonCounts[cid] = cratonCounts.GetValueOrDefault(cid) + 1;
+                    cratonAreas[cid] = cratonAreas.GetValueOrDefault(cid) + rowArea;
+                    cratonFirstCell.TryAdd(cid, new GridPoint(x, y));
+                }
+            }
+        }
+
+        var landComponents = source.LandComponents
+            .Where(comp => compCounts.ContainsKey(comp.Id))
+            .Select(comp => comp with
+            {
+                CellCount = compCounts[comp.Id],
+                AreaKm2 = compAreas[comp.Id],
+                RepresentativeCell = IsInside(comp.RepresentativeCell, arrays.OffsetX, arrays.OffsetY, requested)
+                    ? Translate(comp.RepresentativeCell, arrays.OffsetX, arrays.OffsetY)
+                    : compFirstCell[comp.Id]
+            })
+            .ToArray();
+
+        var cratons = source.Cratons
+            .Where(craton => cratonCounts.ContainsKey(craton.Id))
+            .Select(craton => craton with
+            {
+                CellCount = cratonCounts[craton.Id],
+                AreaKm2 = cratonAreas[craton.Id],
+                Center = IsInside(craton.Center, arrays.OffsetX, arrays.OffsetY, requested)
+                    ? Translate(craton.Center, arrays.OffsetX, arrays.OffsetY)
+                    : cratonFirstCell[craton.Id]
+            })
+            .ToArray();
+
+        var sutures = source.PaleoSutures
+            .Select(suture => suture with
+            {
+                Points = suture.Points
+                    .Where(point => IsInside(point, arrays.OffsetX, arrays.OffsetY, requested))
+                    .Select(point => Translate(point, arrays.OffsetX, arrays.OffsetY))
+                    .ToArray()
+            })
+            .Where(suture => suture.Points.Count > 0)
+            .ToArray();
+
+        return new CrustalArchitectureMap(
+            requested.Width,
+            requested.Height,
+            landComponents,
+            cratons,
+            sutures,
+            distanceToLandKm,
+            distanceToWaterKm,
+            oceanMedialAxisScore,
+            baseDomain,
+            landComponentId,
+            cratonId,
+            continentalBlockId);
     }
 
     private static WaterBodyTopology? CropWaterTopology(WaterBodyTopology? source, MapGenerationContext context, RequestedDomain requested)

@@ -70,8 +70,8 @@ internal sealed class OrogenProvinceGenerator
     {
         var width = mask.Width;
         var supportRadius = SupportRadius(mask);
-        var chunkBase = Math.Clamp((int)Math.Round(width * (0.03 + Hash01(candidate.Seed, points[0].Y, 701) * 0.05)), 4, Math.Max(5, (int)Math.Round(width * 0.08)));
-        var maxContinuous = Math.Max(chunkBase, (int)Math.Round(width * (0.10 + Hash01(candidate.Seed, points[^1].Y, 709) * 0.08)));
+        var chunkBase = Math.Clamp((int)Math.Round(width * (0.03 + TectonicNoise.Hash01(candidate.Seed, points[0].Y, 701) * 0.05)), 4, Math.Max(5, (int)Math.Round(width * 0.08)));
+        var maxContinuous = Math.Max(chunkBase, (int)Math.Round(width * (0.10 + TectonicNoise.Hash01(candidate.Seed, points[^1].Y, 709) * 0.08)));
         var minRunLength = Math.Max(4, (int)Math.Round(width * 0.012));
         var threshold = candidate.IsHistorical ? 0.13 : 0.17;
         var start = 0;
@@ -79,7 +79,7 @@ internal sealed class OrogenProvinceGenerator
         while (start < points.Count)
         {
             var variedLength = Math.Clamp(
-                chunkBase + (int)Math.Round((Hash01(points[start].X, points[start].Y, candidate.Seed + 719) - 0.5) * chunkBase),
+                chunkBase + (int)Math.Round((TectonicNoise.Hash01(points[start].X, points[start].Y, candidate.Seed + 719) - 0.5) * chunkBase),
                 minRunLength,
                 maxContinuous);
             var end = Math.Min(points.Count, start + variedLength);
@@ -141,8 +141,8 @@ internal sealed class OrogenProvinceGenerator
             yield break;
 
         var first = run[0].Point;
-        var gapChance = 0.15 + Hash01(first.X, first.Y, candidate.Seed + 733) * 0.30;
-        if (Hash01(first.X, first.Y, candidate.Seed + 739) < gapChance)
+        var gapChance = 0.15 + TectonicNoise.Hash01(first.X, first.Y, candidate.Seed + 733) * 0.30;
+        if (TectonicNoise.Hash01(first.X, first.Y, candidate.Seed + 739) < gapChance)
             yield break;
 
         var scoreSum = 0.0;
@@ -207,7 +207,7 @@ internal sealed class OrogenProvinceGenerator
         var nonCoastalPreference = NonCoastalPreference(crust, coastal, mode, boundaryProximity);
         cratonInterior = CratonInteriorScore(mask, history, crustFields, point, boundaryDistance, supportRadius, topology);
         var cratonPenalty = 1.0 - cratonInterior * (boundaryProximity > 0.55 ? 0.25 : 0.78);
-        var noise = SmoothNoise(point.X, point.Y, candidate.Seed + 757, Math.Max(8.0, mask.Width * 0.075));
+        var noise = TectonicNoise.SmoothNoise2D(point.X, point.Y, mask.Width, topology, candidate.Seed + 757, Math.Max(8.0, mask.Width * 0.075));
         var noiseGate = noise < 0.22 ? 0.18 + noise * 1.3 : 0.54 + noise * 0.58;
 
         if (candidate.IsHistorical && ageContrast > 0.55 && boundaryProximity > 0.32)
@@ -366,12 +366,12 @@ internal sealed class OrogenProvinceGenerator
         {
             var point = province.AxisPoints[i];
             var endDistance = Math.Min(i, province.AxisPoints.Count - 1 - i);
-            var taper = SmoothStep(Math.Clamp(endDistance / taperLength, 0, 1));
-            var widthNoise = SmoothNoise(point.X, point.Y, province.Id * 61 + 2503, 28.0);
-            var breakupNoise = SmoothNoise(point.X - 17, point.Y + 29, province.Id * 67 + 2521, 11.0);
+            var taper = TectonicNoise.SmoothStep(Math.Clamp(endDistance / taperLength, 0, 1));
+            var widthNoise = TectonicNoise.SmoothNoise2D(point.X, point.Y, mask.Width, topology, province.Id * 61 + 2503, 28.0);
+            var breakupNoise = TectonicNoise.SmoothNoise2D(point.X - 17, point.Y + 29, mask.Width, topology, province.Id * 67 + 2521, 11.0);
             var localWidth = province.BaseWidth
-                * Lerp(0.5, 2.2, widthNoise)
-                * Lerp(0.6, 1.6, province.Activity)
+                * TectonicNoise.Lerp(0.5, 2.2, widthNoise)
+                * TectonicNoise.Lerp(0.6, 1.6, province.Activity)
                 * (0.45 + taper * 0.55);
             var localStrength = baseStrength * taper * (0.50 + breakupNoise * 0.62);
             var radius = Math.Clamp((int)Math.Ceiling(localWidth), 1, Math.Max(2, (int)Math.Round(mask.Width * 0.08)));
@@ -386,7 +386,7 @@ internal sealed class OrogenProvinceGenerator
                 if (distance > localWidth)
                     continue;
 
-                var falloff = SmoothStep(Math.Clamp(1.0 - distance / Math.Max(1.0, localWidth), 0, 1));
+                var falloff = TectonicNoise.SmoothStep(Math.Clamp(1.0 - distance / Math.Max(1.0, localWidth), 0, 1));
                 var index = stamped.Y * mask.Width + stamped.X;
                 influence[index] = Math.Max(influence[index], falloff * province.MeanScore * (0.62 + taper * 0.38));
                 strength[index] = Math.Max(strength[index], falloff * localStrength);
@@ -495,32 +495,6 @@ internal sealed class OrogenProvinceGenerator
 
     private static int NeighborCount(GridPoint point, IReadOnlySet<GridPoint> points, IGridTopology topology) =>
         topology.GetNeighbors8(point).Count(points.Contains);
-
-    private static double Hash01(int x, int y, int seed)
-    {
-        var value = x * 73856093 ^ y * 19349663 ^ seed * 83492791;
-        value = (value << 13) ^ value;
-        return Math.Clamp((1.0 - ((value * (value * value * 15731 + 789221) + 1376312589) & 0x7fffffff) / 1073741824.0 + 1.0) * 0.5, 0, 1);
-    }
-
-    private static double SmoothNoise(int x, int y, int seed, double scale)
-    {
-        var sampleX = x / Math.Max(1.0, scale);
-        var sampleY = y / Math.Max(1.0, scale);
-        var x0 = (int)Math.Floor(sampleX);
-        var y0 = (int)Math.Floor(sampleY);
-        var tx = SmoothStep(sampleX - x0);
-        var ty = SmoothStep(sampleY - y0);
-        var a = Hash01(x0, y0, seed);
-        var b = Hash01(x0 + 1, y0, seed);
-        var c = Hash01(x0, y0 + 1, seed);
-        var d = Hash01(x0 + 1, y0 + 1, seed);
-        return Math.Clamp(Lerp(Lerp(a, b, tx), Lerp(c, d, tx), ty), 0, 1);
-    }
-
-    private static double SmoothStep(double value) => value * value * (3.0 - 2.0 * value);
-
-    private static double Lerp(double a, double b, double amount) => a + (b - a) * amount;
 
     private static IEnumerable<GridPoint> PointsInRadius(GridPoint center, int radius, IGridTopology topology)
     {

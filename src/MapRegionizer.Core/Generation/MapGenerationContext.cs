@@ -271,6 +271,8 @@ public sealed class MapGenerationContext
     public IReadOnlyList<RegionDiagnostic> RegionDiagnostics { get; set; } = [];
     /// <summary>Final generated region polygons after boundary distortion.</summary>
     public List<MapRegion> Regions { get; } = [];
+    /// <summary>Macro-crustal architecture extracted from the input mask, if generated.</summary>
+    public CrustalArchitectureMap? CrustalArchitecture { get; set; }
     /// <summary>Simulated tectonic plate history and event timeline, if generated.</summary>
     public TectonicHistory? TectonicHistory { get; set; }
     /// <summary>Continuous crustal thickness, age, and density fields, if generated.</summary>
@@ -437,6 +439,8 @@ public sealed class MapGenerationContext
             Regions.Clear();
         else if (key == MapDataKeys.RegionRaster)
             RegionRaster = null;
+        else if (key == MapDataKeys.CrustalArchitecture)
+            CrustalArchitecture = null;
         else if (key == MapDataKeys.TectonicHistory)
             TectonicHistory = null;
         else if (key == MapDataKeys.TectonicWorldContext)

@@ -31,6 +31,7 @@ public sealed class MapGenerationPipelineBuilder
             .AddStage(new ClassifyWaterBodiesStage())
             .AddStage(new GenerateMaritimeZonesStage())
             .AddStage(new GenerateTectonicWorldContextStage())
+            .AddStage(new GenerateCrustalArchitectureStage())
             .AddStage(new GenerateTectonicHistoryStage())
             .AddStage(new GenerateCrustFieldsStage())
             .AddStage(new GeneratePlateDomainsStage())

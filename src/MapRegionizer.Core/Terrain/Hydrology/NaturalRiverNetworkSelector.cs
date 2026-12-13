@@ -179,6 +179,7 @@ internal sealed class NaturalRiverNetworkSelector
             flowDirections,
             accumulation,
             lakeIds,
+            upstream,
             context.Mask,
             context.Topology,
             gridTopology,
@@ -538,6 +539,7 @@ internal sealed class NaturalRiverNetworkSelector
         int[] flowDirections,
         double[] accumulation,
         int[] lakeIds,
+        List<int>[] upstream,
         MapMask mask,
         WaterBodyTopology topology,
         IGridTopology gridTopology,
@@ -572,6 +574,8 @@ internal sealed class NaturalRiverNetworkSelector
             for (var head = 0; head < length; head++)
             {
                 if (riverCells[head] == 0 || upstreamCount[head] != 0)
+                    continue;
+                if (ComputeIncomingLakeFlow(head, upstream, accumulation, lakeIds) > 0.0)
                     continue;
 
                 // Walk down this unbranched Order-1 headwater chain until a confluence or terminal.

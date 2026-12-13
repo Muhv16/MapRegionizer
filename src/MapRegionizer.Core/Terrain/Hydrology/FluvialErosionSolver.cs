@@ -176,6 +176,7 @@ internal sealed class FluvialErosionSolver
 
         return new FluvialErosionResult(
             finalHydroSurface,
+            flood.EffectiveHeight,
             flood.FlowDirections,
             accumulation,
             jitterX,
@@ -219,6 +220,7 @@ internal sealed class FluvialErosionSolver
 
         return new FluvialErosionResult(
             hydroSurface,
+            flood.EffectiveHeight,
             flood.FlowDirections,
             accumulation,
             jitterX,
@@ -617,6 +619,7 @@ internal sealed class FluvialErosionSolver
 
 internal sealed record FluvialErosionResult(
     double[] HydroSurface,
+    double[] EffectiveHydroSurface,
     int[] FlowDirections,
     double[] Accumulation,
     double[] JitterX,

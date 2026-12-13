@@ -150,6 +150,7 @@ internal sealed class HydrologyGenerator
         }
 
         var hydroSurface = erosionResult.HydroSurface;
+        var effectiveHydroSurface = erosionResult.EffectiveHydroSurface;
         var flowDir = erosionResult.FlowDirections;
         var acc = erosionResult.Accumulation;
 
@@ -175,7 +176,7 @@ internal sealed class HydrologyGenerator
         var riverCells = rivers.SelectRiverCells(effectiveContext, hydroSurface, acc, flowDir, basinState.BasinIds, allowedRiverBasins, lakeIds, landComponents, upCache);
 
         var riverTopology = rivers.BuildTopology(flowDir, riverCells, lakeIds, w, h);
-        RiverTopologyPlanarityResolver.ResolveCrossingEdges(riverTopology, effectiveContext.Mask, effectiveContext.Elevation, hydroSurface, acc, basinState.BasinIds, lakeIds);
+        RiverTopologyPlanarityResolver.ResolveCrossingEdges(riverTopology, effectiveContext.Mask, effectiveContext.Elevation, effectiveHydroSurface, acc, basinState.BasinIds, lakeIds);
 
         // Compute exact O(N) spherical catchment area, cell count, and area-weighted physical discharge
         // over the planarity-resolved drainage graph (including land and upstream open-lake surfaces).
@@ -189,8 +190,8 @@ internal sealed class HydrologyGenerator
             incomingBoundaryRunoff);
 
         var mouths = new List<RiverMouth>();
-        var riverSegments = rivers.Extract(effectiveContext, riverTopology, hydroSurface, flowDir, acc, basinState.BasinIds, lakeIds, landComponents, validEndorheicBasins, mouths, outlets, catchmentRasters);
-        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology, hydroSurface, effectiveContext.SpatialContext, catchmentRasters, effectiveContext.Mask, lakeIds);
+        var riverSegments = rivers.Extract(effectiveContext, riverTopology, effectiveHydroSurface, flowDir, acc, basinState.BasinIds, lakeIds, landComponents, validEndorheicBasins, mouths, outlets, catchmentRasters);
+        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology, effectiveHydroSurface, effectiveContext.SpatialContext, catchmentRasters, effectiveContext.Mask, lakeIds);
 
         // Simulate physically grounded continuous river centerlines (valley snapping + Howard-Knutson meanders)
         // in parent-before-child order so tributaries attach cleanly to simulated parent curves.
@@ -204,7 +205,7 @@ internal sealed class HydrologyGenerator
             erosionResult.JitterY);
 
         riverSegments = rivers.ResolveVisibleCrossings(riverSegments, w, effectiveContext.GridTopology);
-        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology, hydroSurface, effectiveContext.SpatialContext, catchmentRasters, effectiveContext.Mask, lakeIds);
+        riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology, effectiveHydroSurface, effectiveContext.SpatialContext, catchmentRasters, effectiveContext.Mask, lakeIds);
         riverSegments = ApplyExternalTargets(effectiveContext, riverSegments);
 
         mouths.Clear();

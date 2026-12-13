@@ -78,7 +78,7 @@ internal sealed class RiftProvinceGenerator
         var width = mask.Width;
         var supportRadius = SupportRadius(mask);
         var minRunLength = Math.Max(4, (int)Math.Round(width * 0.014));
-        var chunkLength = Math.Clamp((int)Math.Round(width * (0.045 + Hash01(candidate.Seed, points[0].Y, 3101) * 0.07)), minRunLength, Math.Max(minRunLength + 1, (int)Math.Round(width * 0.13)));
+        var chunkLength = Math.Clamp((int)Math.Round(width * (0.045 + TectonicNoise.Hash01(candidate.Seed, points[0].Y, 3101) * 0.07)), minRunLength, Math.Max(minRunLength + 1, (int)Math.Round(width * 0.13)));
         var threshold = candidate.IsHistorical ? 0.10 : 0.15;
         var start = 0;
 
@@ -91,7 +91,7 @@ internal sealed class RiftProvinceGenerator
             {
                 var point = points[i];
                 var score = ScorePoint(mask, history, crustFields, support, point, candidate, supportRadius, topology, out var boundaryDistance);
-                var noiseGate = SmoothNoise(point.X, point.Y, candidate.Seed + 3121, Math.Max(8.0, width * 0.045));
+                var noiseGate = TectonicNoise.SmoothNoise2D(point.X, point.Y, width, topology, candidate.Seed + 3121, Math.Max(8.0, width * 0.045));
                 var valid = score >= threshold && noiseGate > (candidate.IsHistorical ? 0.16 : 0.12);
 
                 if (candidate.IsHistorical && boundaryDistance > supportRadius * 1.15 && !HasYoungRiftMemory(crustFields, point))
@@ -111,7 +111,7 @@ internal sealed class RiftProvinceGenerator
             foreach (var finished in FinishRun(mask, candidate, run, minRunLength, supportRadius))
                 yield return finished;
 
-            var gap = Math.Clamp((int)Math.Round(width * (0.006 + Hash01(points[start].X, points[start].Y, candidate.Seed + 3137) * 0.024)), 1, Math.Max(2, width / 32));
+            var gap = Math.Clamp((int)Math.Round(width * (0.006 + TectonicNoise.Hash01(points[start].X, points[start].Y, candidate.Seed + 3137) * 0.024)), 1, Math.Max(2, width / 32));
             start = end + gap;
         }
     }
@@ -123,7 +123,7 @@ internal sealed class RiftProvinceGenerator
 
         var first = run[0].Point;
         var breakupChance = candidate.IsHistorical ? 0.28 : 0.14;
-        if (Hash01(first.X, first.Y, candidate.Seed + 3163) < breakupChance)
+        if (TectonicNoise.Hash01(first.X, first.Y, candidate.Seed + 3163) < breakupChance)
             yield break;
 
         var meanScore = run.Average(p => p.Score);
@@ -216,13 +216,13 @@ internal sealed class RiftProvinceGenerator
         var backArc = kind == RiftProvinceKind.BackArcExtension || candidate.Mode == BoundaryMode.BackArcSpreading;
         return new LineDegradation(
             true,
-            Lerp(backArc ? 0.42 : 0.48, backArc ? 0.60 : 0.68, 1.0 - severity),
-            Lerp(1.7, 3.0, severity),
-            Lerp(backArc ? 1.55 : 1.22, backArc ? 2.35 : 1.80, severity),
-            Lerp(1.65, 3.25, severity),
-            Lerp(backArc ? 0.48 : 0.58, backArc ? 0.70 : 0.78, 1.0 - severity),
-            backArc ? Lerp(0.04, 0.12, severity) : Lerp(0.18, 0.34, severity),
-            Lerp(0.22, 0.45, severity));
+            TectonicNoise.Lerp(backArc ? 0.42 : 0.48, backArc ? 0.60 : 0.68, 1.0 - severity),
+            TectonicNoise.Lerp(1.7, 3.0, severity),
+            TectonicNoise.Lerp(backArc ? 1.55 : 1.22, backArc ? 2.35 : 1.80, severity),
+            TectonicNoise.Lerp(1.65, 3.25, severity),
+            TectonicNoise.Lerp(backArc ? 0.48 : 0.58, backArc ? 0.70 : 0.78, 1.0 - severity),
+            backArc ? TectonicNoise.Lerp(0.04, 0.12, severity) : TectonicNoise.Lerp(0.18, 0.34, severity),
+            TectonicNoise.Lerp(0.22, 0.45, severity));
     }
 
     private static double ScorePoint(
@@ -250,7 +250,7 @@ internal sealed class RiftProvinceGenerator
         var context = LandOrShelfContext(mask, crust, coastal, point, mode);
         var nonCraton = NonCratonPreference(mask, history, crustFields, point, boundaryDistance, supportRadius, topology);
         var basin = BasinAffinity(crust, coastal, crustFields.GetLastRiftingAge(point));
-        var noise = SmoothNoise(point.X - 37, point.Y + 53, candidate.Seed + 3181, Math.Max(10.0, mask.Width * 0.07));
+        var noise = TectonicNoise.SmoothNoise2D(point.X - 37, point.Y + 53, mask.Width, topology, candidate.Seed + 3181, Math.Max(10.0, mask.Width * 0.07));
         var noiseGate = noise < 0.20 ? 0.20 + noise * 1.15 : 0.58 + noise * 0.52;
 
         return Math.Clamp(
@@ -285,30 +285,30 @@ internal sealed class RiftProvinceGenerator
             var tangent = Tangent(points, Math.Clamp(i, 0, points.Count - 1), topology);
             var normal = new GridVector(-tangent.Y, tangent.X);
             var length = kind == RiftProvinceKind.BackArcExtension
-                ? mask.Width * (0.045 + Hash01(point.X, point.Y, candidate.Seed + 3203) * 0.075)
-                : mask.Width * (0.025 + Hash01(point.X, point.Y, candidate.Seed + 3209) * 0.055);
+                ? mask.Width * (0.045 + TectonicNoise.Hash01(point.X, point.Y, candidate.Seed + 3203) * 0.075)
+                : mask.Width * (0.025 + TectonicNoise.Hash01(point.X, point.Y, candidate.Seed + 3209) * 0.055);
             length *= degradation.LengthScale;
-            var width = baseWidth * degradation.WidthScale * (0.72 + Hash01(point.X, point.Y, candidate.Seed + 3217) * (kind == RiftProvinceKind.BackArcExtension ? 1.55 : 1.05));
-            var offset = (Hash01(point.X, point.Y, candidate.Seed + 3221) * 2.0 - 1.0) * width * (kind == RiftProvinceKind.BackArcExtension ? 1.25 : 0.8) * degradation.OffsetScale;
+            var width = baseWidth * degradation.WidthScale * (0.72 + TectonicNoise.Hash01(point.X, point.Y, candidate.Seed + 3217) * (kind == RiftProvinceKind.BackArcExtension ? 1.55 : 1.05));
+            var offset = (TectonicNoise.Hash01(point.X, point.Y, candidate.Seed + 3221) * 2.0 - 1.0) * width * (kind == RiftProvinceKind.BackArcExtension ? 1.25 : 0.8) * degradation.OffsetScale;
             var jitterDegrees = degradation.IsLineLike ? 84.0 : 50.0;
-            var jitter = (Hash01(point.X, point.Y, candidate.Seed + 3229) * jitterDegrees - jitterDegrees * 0.5) * Math.PI / 180.0;
+            var jitter = (TectonicNoise.Hash01(point.X, point.Y, candidate.Seed + 3229) * jitterDegrees - jitterDegrees * 0.5) * Math.PI / 180.0;
             var direction = Normalize(Rotate(tangent, jitter));
             var center = ResolvePoint(mask, topology, point.X + normal.X * offset, point.Y + normal.Y * offset);
-            var strength = Math.Clamp(activity * degradation.StrengthScale * (0.64 + Hash01(point.X, point.Y, candidate.Seed + 3251) * 0.56), 0.06, 1.25);
+            var strength = Math.Clamp(activity * degradation.StrengthScale * (0.64 + TectonicNoise.Hash01(point.X, point.Y, candidate.Seed + 3251) * 0.56), 0.06, 1.25);
 
             result.Add(new RiftProvinceSegment(center, direction, length, width, strength, false));
 
-            var branchChance = (kind == RiftProvinceKind.BackArcExtension ? 0.12 : 0.15 + Hash01(point.X, point.Y, candidate.Seed + 3257) * 0.20) + degradation.BranchChanceBonus;
-            if (Hash01(point.X, point.Y, candidate.Seed + 3259) < branchChance)
+            var branchChance = (kind == RiftProvinceKind.BackArcExtension ? 0.12 : 0.15 + TectonicNoise.Hash01(point.X, point.Y, candidate.Seed + 3257) * 0.20) + degradation.BranchChanceBonus;
+            if (TectonicNoise.Hash01(point.X, point.Y, candidate.Seed + 3259) < branchChance)
             {
-                var side = Hash01(point.X, point.Y, candidate.Seed + 3263) < 0.5 ? -1.0 : 1.0;
-                var branchDirection = Normalize(Rotate(direction, side * (0.58 + Hash01(point.X, point.Y, candidate.Seed + 3269) * 0.72)));
-                var branchOffset = width * degradation.OffsetScale * (0.65 + Hash01(point.X, point.Y, candidate.Seed + 3271) * 0.75);
+                var side = TectonicNoise.Hash01(point.X, point.Y, candidate.Seed + 3263) < 0.5 ? -1.0 : 1.0;
+                var branchDirection = Normalize(Rotate(direction, side * (0.58 + TectonicNoise.Hash01(point.X, point.Y, candidate.Seed + 3269) * 0.72)));
+                var branchOffset = width * degradation.OffsetScale * (0.65 + TectonicNoise.Hash01(point.X, point.Y, candidate.Seed + 3271) * 0.75);
                 var branchCenter = ResolvePoint(mask, topology, center.X + normal.X * branchOffset * side, center.Y + normal.Y * branchOffset * side);
                 result.Add(new RiftProvinceSegment(branchCenter, branchDirection, length * 0.42, width * 0.58, strength * 0.48, true));
             }
 
-            var gap = mask.Width * (0.005 + Hash01(point.X, point.Y, candidate.Seed + 3279) * 0.020) * degradation.GapScale;
+            var gap = mask.Width * (0.005 + TectonicNoise.Hash01(point.X, point.Y, candidate.Seed + 3279) * 0.020) * degradation.GapScale;
             var advanceScale = degradation.IsLineLike ? 0.30 : 0.62;
             i += Math.Max(minStep, (int)Math.Round((length + gap) * advanceScale));
         }
@@ -318,7 +318,7 @@ internal sealed class RiftProvinceGenerator
             var point = points[Math.Clamp(points.Count * 2 / 3, 0, points.Count - 1)];
             var tangent = Tangent(points, Math.Clamp(points.Count * 2 / 3, 0, points.Count - 1), topology);
             var normal = new GridVector(-tangent.Y, tangent.X);
-            var side = Hash01(point.X, point.Y, candidate.Seed + 3283) < 0.5 ? -1.0 : 1.0;
+            var side = TectonicNoise.Hash01(point.X, point.Y, candidate.Seed + 3283) < 0.5 ? -1.0 : 1.0;
             var width = baseWidth * degradation.WidthScale * 1.15;
             var center = ResolvePoint(mask, topology, point.X + normal.X * width * degradation.OffsetScale * side, point.Y + normal.Y * width * degradation.OffsetScale * side);
             result.Add(new RiftProvinceSegment(center, Normalize(Rotate(tangent, side * 0.62)), Math.Max(mask.Width * 0.018, result[0].Length * 0.55), width, result[0].Strength * 0.55, true));
@@ -386,7 +386,7 @@ internal sealed class RiftProvinceGenerator
                 continue;
 
             var index = point.Y * mask.Width + point.X;
-            var patchNoise = SmoothNoise(point.X, point.Y, provinceId * 79 + 3301, Math.Max(6.0, segment.Width * 1.8));
+            var patchNoise = TectonicNoise.SmoothNoise2D(point.X, point.Y, mask.Width, topology, provinceId * 79 + 3301, Math.Max(6.0, segment.Width * 1.8));
             var localGate = patchNoise < 0.18 ? 0.34 + patchNoise * 1.6 : 0.72 + patchNoise * 0.36;
             var influence = axial * cross * segment.Strength * localGate;
             var broadInfluence = axial * broadCross * segment.Strength * (0.70 + patchNoise * 0.35);
@@ -441,7 +441,7 @@ internal sealed class RiftProvinceGenerator
                 continue;
 
             var index = point.Y * mask.Width + point.X;
-            var noise = SmoothNoise(point.X, point.Y, provinceId * 83 + 3319, 9.0);
+            var noise = TectonicNoise.SmoothNoise2D(point.X, point.Y, mask.Width, topology, provinceId * 83 + 3319, 9.0);
             riftInfluence[index] = Math.Max(riftInfluence[index], influence * 0.38);
             heatFlowMask[index] = Math.Max(heatFlowMask[index], influence * 0.30);
             breakupMask[index] = Math.Max(breakupMask[index], influence * (0.42 + noise * 0.30));
@@ -627,35 +627,6 @@ internal sealed class RiftProvinceGenerator
 
     private static int NeighborCount(GridPoint point, IReadOnlySet<GridPoint> points, IGridTopology topology) =>
         topology.GetNeighbors8(point).Count(points.Contains);
-
-    private static double Hash01(int x, int y, int seed)
-    {
-        unchecked
-        {
-            var value = x * 73856093 ^ y * 19349663 ^ seed * 83492791;
-            value = (value << 13) ^ value;
-            return Math.Clamp((1.0 - ((value * (value * value * 15731 + 789221) + 1376312589) & 0x7fffffff) / 1073741824.0 + 1.0) * 0.5, 0, 1);
-        }
-    }
-
-    private static double SmoothNoise(int x, int y, int seed, double scale)
-    {
-        var sampleX = x / Math.Max(1.0, scale);
-        var sampleY = y / Math.Max(1.0, scale);
-        var x0 = (int)Math.Floor(sampleX);
-        var y0 = (int)Math.Floor(sampleY);
-        var tx = SmoothStep(sampleX - x0);
-        var ty = SmoothStep(sampleY - y0);
-        var a = Hash01(x0, y0, seed);
-        var b = Hash01(x0 + 1, y0, seed);
-        var c = Hash01(x0, y0 + 1, seed);
-        var d = Hash01(x0 + 1, y0 + 1, seed);
-        return Math.Clamp(Lerp(Lerp(a, b, tx), Lerp(c, d, tx), ty), 0, 1);
-    }
-
-    private static double SmoothStep(double value) => value * value * (3.0 - 2.0 * value);
-
-    private static double Lerp(double a, double b, double amount) => a + (b - a) * amount;
 
     private static GridVector Rotate(GridVector vector, double radians)
     {

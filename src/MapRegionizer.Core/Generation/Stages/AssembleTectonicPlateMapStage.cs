@@ -14,6 +14,7 @@ public sealed class AssembleTectonicPlateMapStage : IMapGenerationStage
     /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
+        MapDataKeys.CrustalArchitecture,
         MapDataKeys.TectonicHistory,
         MapDataKeys.CrustFields,
         MapDataKeys.PlateDomains,
@@ -37,6 +38,6 @@ public sealed class AssembleTectonicPlateMapStage : IMapGenerationStage
         var riftProvinces = context.RiftProvinces ?? throw new InvalidOperationException("Rift provinces are required.");
         var features = context.TectonicFeatures ?? throw new InvalidOperationException("Tectonic features are required.");
         var assembler = new TectonicPlateAssembler();
-        context.TectonicPlates = assembler.Assemble(history, crustFields, plateDomains, boundaries, features, orogenProvinces, riftProvinces);
+        context.TectonicPlates = assembler.Assemble(history, crustFields, plateDomains, boundaries, features, orogenProvinces, riftProvinces, context.CrustalArchitecture);
     }
 }

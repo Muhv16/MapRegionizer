@@ -137,7 +137,7 @@ internal sealed class PlateDomainGenerator
             };
             priority += crust is CrustKind.Arc or CrustKind.Shelf ? 0.25 : 0.0;
             priority += coastal == CoastalZoneKind.ActiveMargin ? 0.25 : 0.0;
-            priority += Hash01(center.X, center.Y, lineament.Id) * 0.1;
+            priority += TectonicNoise.Hash01(center.X, center.Y, lineament.Id) * 0.1;
 
             var systemKey = $"{center.X / coarseCell}:{center.Y / coarseCell}:{lineament.Kind}";
             candidates.Add(new MicroplateCandidate(center, axis, lineament.Kind, lineament.Id, systemKey, priority));
@@ -149,9 +149,9 @@ internal sealed class PlateDomainGenerator
             if (crust != CrustKind.Oceanic || crustFields.GetCoastalZone(hotspot) != CoastalZoneKind.None)
                 continue;
 
-            var axis = new GridVector(1, Hash01(hotspot.X, hotspot.Y, 811) - 0.5);
+            var axis = new GridVector(1, TectonicNoise.Hash01(hotspot.X, hotspot.Y, 811) - 0.5);
             var systemKey = $"{hotspot.X / coarseCell}:{hotspot.Y / coarseCell}:Hotspot";
-            candidates.Add(new MicroplateCandidate(hotspot, Normalize(axis), TectonicFeatureKind.Hotspot, null, systemKey, 0.25 + Hash01(hotspot.X, hotspot.Y, 812) * 0.15));
+            candidates.Add(new MicroplateCandidate(hotspot, Normalize(axis), TectonicFeatureKind.Hotspot, null, systemKey, 0.25 + TectonicNoise.Hash01(hotspot.X, hotspot.Y, 812) * 0.15));
         }
 
         return candidates;
@@ -212,7 +212,7 @@ internal sealed class PlateDomainGenerator
                 var index = neighbor.Y * width + neighbor.X;
                 var crustPenalty = seed.PreferredCrust == crustFields.GetCrust(neighbor) ? 0.0 : 1.6 + options.LandWaterTransitionPenalty * 6.0;
                 var barrierPenalty = Math.Max(barrier[currentIndex], barrier[index]) * (2.0 + options.EarthLikeFactor * 3.0);
-                var nextCost = costs[currentIndex] + 1.0 + crustPenalty + barrierPenalty + Hash01(neighbor.X, neighbor.Y, seed.Id.Value) * options.BoundaryNoise;
+                var nextCost = costs[currentIndex] + 1.0 + crustPenalty + barrierPenalty + TectonicNoise.Hash01(neighbor.X, neighbor.Y, seed.Id.Value) * options.BoundaryNoise;
                 if (nextCost >= costs[index])
                     continue;
 
@@ -319,9 +319,9 @@ internal sealed class PlateDomainGenerator
         var selectedSet = new HashSet<GridPoint>();
         var queued = new HashSet<GridPoint>();
         var queue = new PriorityQueue<GridPoint, double>();
-        var aspect = 1.8 + Hash01(seed.Point.X, seed.Point.Y, seed.Id.Value) * 2.2;
+        var aspect = 1.8 + TectonicNoise.Hash01(seed.Point.X, seed.Point.Y, seed.Id.Value) * 2.2;
         if (seed.SourceKind == TectonicFeatureKind.Hotspot)
-            aspect = 1.5 + Hash01(seed.Point.X, seed.Point.Y, seed.Id.Value + 9) * 1.2;
+            aspect = Math.Max(1.1, 1.5 + TectonicNoise.Hash01(seed.Point.X, seed.Point.Y, seed.Id.Value + 9) * 1.2);
 
         var minorAxis = Math.Sqrt(targetArea / (Math.PI * aspect));
         var majorAxis = minorAxis * aspect;
@@ -406,7 +406,7 @@ internal sealed class PlateDomainGenerator
         var dy = point.Y - seed.Point.Y;
         var along = Math.Abs(dx * axis.X + dy * axis.Y) / Math.Max(1.0, majorAxis);
         var across = Math.Abs(dx * normal.X + dy * normal.Y) / Math.Max(1.0, minorAxis);
-        var warp = (Hash01(point.X / 8, point.Y / 8, seed.Id.Value) - 0.5) * 0.22;
+        var warp = (TectonicNoise.Hash01(point.X / 8, point.Y / 8, seed.Id.Value) - 0.5) * 0.22;
         var asymmetry = Math.Max(0, dx * axis.X + dy * axis.Y) / Math.Max(1.0, majorAxis) * 0.08;
 
         return along * along + across * across + warp + asymmetry;
@@ -798,13 +798,6 @@ internal sealed class PlateDomainGenerator
         var dx = Math.Abs(GridTopologyMath.WrappedDeltaX(_topology!, a.X - b.X));
         var dy = a.Y - b.Y;
         return dx * dx + dy * dy;
-    }
-
-    private static double Hash01(int x, int y, int seed)
-    {
-        var value = x * 73856093 ^ y * 19349663 ^ seed * 83492791;
-        value = (value << 13) ^ value;
-        return 1.0 - ((value * (value * value * 15731 + 789221) + 1376312589) & 0x7fffffff) / 1073741824.0;
     }
 
     private IEnumerable<GridPoint> PointsInRadius(int width, int height, GridPoint center, int radius)

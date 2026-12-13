@@ -368,7 +368,7 @@ internal sealed class RiverSegmentExtractor
                 lakeIds,
                 minSourceAccumulation,
                 width,
-                preferDepth: true,
+                preferDepth: false,
                 riverTopology.GridTopology,
                 flowDirections);
             if (path.Count == 0)
@@ -437,19 +437,20 @@ internal sealed class RiverSegmentExtractor
                 !validEndorheicBasins.Contains(basinIds[mouthIndex]))
                 return false;
 
+            var preliminarySourceLakeId = ResolveSourceLakeId(source, flowDirections, accumulation, lakeIds, outlets, width, riverTopology.GridTopology);
             var minLength = target.Kind == DrainageTargetKind.EndorheicDryBasin ? 8 : 12;
             if (cells.Count < minLength && target.Kind == DrainageTargetKind.EndorheicDryBasin && !EndsInWater(dryMouthCell, mask, topology, lakeIds))
                 return false;
-            if (isTributary && cells.Count < 4 && !segmentEndsInWater)
+            if (isTributary && cells.Count < 4 && !segmentEndsInWater && !preliminarySourceLakeId.HasValue)
                 return false;
-            if (cells.Count < 3 && segmentEndsInWater && accumulation[mouthIndex] < 60.0)
+            if (cells.Count < 3 && segmentEndsInWater && accumulation[mouthIndex] < 60.0 && !preliminarySourceLakeId.HasValue)
                 return false;
-            if (cells.Count < 3 && !segmentEndsInWater && !segmentEndsInConfluence)
+            if (cells.Count < 3 && !segmentEndsInWater && !segmentEndsInConfluence && !preliminarySourceLakeId.HasValue)
                 return false;
             if (cells.Count <= 2 && Distance(source, segmentOutlet, riverTopology.GridTopology) > 2.25)
                 return false;
             var dynamicShortLimit = Math.Clamp((int)Math.Round(Math.Sqrt(width * height) / 38.0), 4, 8);
-            if (cells.Count <= dynamicShortLimit && accumulation[mouthIndex] < 85.0 && !segmentEndsInConfluence)
+            if (cells.Count <= dynamicShortLimit && accumulation[mouthIndex] < 85.0 && !segmentEndsInConfluence && !preliminarySourceLakeId.HasValue)
                 return false;
 
             var discharge = accumulation[mouthIndex];

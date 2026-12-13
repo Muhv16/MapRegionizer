@@ -66,6 +66,7 @@ public sealed class TectonicPlateRaster
 /// <param name="Features">Optional synthesized tectonic features and scalar fields.</param>
 /// <param name="OrogenProvinces">Optional orogeny mountain-belt provinces.</param>
 /// <param name="RiftProvinces">Optional rift provinces.</param>
+/// <param name="CrustalArchitecture">Optional macro-crustal architecture extracted from the input mask.</param>
 public sealed record TectonicPlateMap(
     int Width,
     int Height,
@@ -78,7 +79,8 @@ public sealed record TectonicPlateMap(
     TectonicBoundaryMap? BoundaryMap = null,
     TectonicFeatureMap? Features = null,
     OrogenProvinceMap? OrogenProvinces = null,
-    RiftProvinceMap? RiftProvinces = null);
+    RiftProvinceMap? RiftProvinces = null,
+    CrustalArchitectureMap? CrustalArchitecture = null);
 
 /// <summary>Summary metadata and physical properties of a single tectonic plate.</summary>
 /// <param name="Id">Unique plate identifier.</param>

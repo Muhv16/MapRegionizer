@@ -49,6 +49,8 @@ public static class MapDataKeys
     public static readonly MapDataKey Regions = new("regions");
     /// <summary>Optional rasterized region-ID grid (<see cref="Domain.RegionRaster"/>).</summary>
     public static readonly MapDataKey RegionRaster = new("regionRaster");
+    /// <summary>Macro-crustal architecture extracted from the input mask (shelves, oceanic medial axes, cratons, sutures).</summary>
+    public static readonly MapDataKey CrustalArchitecture = new("crustalArchitecture");
     /// <summary>Simulated geological history (ancient orogens, rifts, sutures).</summary>
     public static readonly MapDataKey TectonicHistory = new("tectonicHistory");
     /// <summary>Crust type, coastal zone, and crust-age fields.</summary>
@@ -100,6 +102,8 @@ public static class MapStageIds
     public const string DistortRegionBoundaries = "distortRegionBoundaries";
     /// <summary>Stage ID for <see cref="Stages.RasterizeRegionsStage"/>.</summary>
     public const string RasterizeRegions = "rasterizeRegions";
+    /// <summary>Stage ID for <see cref="Stages.GenerateCrustalArchitectureStage"/>.</summary>
+    public const string GenerateCrustalArchitecture = "generateCrustalArchitecture";
     /// <summary>Stage ID for <see cref="Stages.GenerateTectonicHistoryStage"/>.</summary>
     public const string GenerateTectonicHistory = "generateTectonicHistory";
     /// <summary>Stage ID for <see cref="Stages.GenerateTectonicWorldContextStage"/>.</summary>

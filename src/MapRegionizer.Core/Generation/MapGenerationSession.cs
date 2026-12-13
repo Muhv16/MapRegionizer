@@ -150,6 +150,8 @@ public sealed class MapGenerationSession
     public IReadOnlyList<RegionDiagnostic> RegionDiagnostics => _context.RegionDiagnostics;
     /// <summary>Current final distorted region polygons.</summary>
     public IReadOnlyList<MapRegion> Regions => _context.Regions;
+    /// <summary>Current macro-crustal architecture, if generated.</summary>
+    public CrustalArchitectureMap? CrustalArchitecture => _context.CrustalArchitecture;
     /// <summary>Current tectonic history, if generated.</summary>
     public TectonicHistory? TectonicHistory => _context.TectonicHistory;
     /// <summary>Current crustal field map, if generated.</summary>
