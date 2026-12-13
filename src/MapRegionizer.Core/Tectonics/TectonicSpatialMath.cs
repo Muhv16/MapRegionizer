@@ -268,6 +268,97 @@ internal static class TectonicSpatialMath
         return axis * pole.AngularVelocity;
     }
 
+    /// <summary>Rotates <paramref name="vector"/> around unit axis <paramref name="unitAxis"/> by <paramref name="angleRadians"/> (Rodrigues formula).</summary>
+    internal static UnitVector3 RotateAroundAxis(UnitVector3 vector, UnitVector3 unitAxis, double angleRadians)
+    {
+        var cos = Math.Cos(angleRadians);
+        var sin = Math.Sin(angleRadians);
+        var cross = unitAxis.Cross(vector);
+        var dot = unitAxis.Dot(vector);
+        return (vector * cos + cross * sin + unitAxis * (dot * (1.0 - cos))).Normalized();
+    }
+
+    /// <summary>Converts a geocentric unit vector back to <c>(LongitudeDegrees, LatitudeDegrees)</c>.</summary>
+    internal static (double LongitudeDegrees, double LatitudeDegrees) UnitVectorToGeo(UnitVector3 vector)
+    {
+        var unit = vector.Normalized();
+        var latDeg = Math.Asin(Math.Clamp(unit.Z, -1.0, 1.0)) * (180.0 / Math.PI);
+        var lonDeg = Math.Atan2(unit.Y, unit.X) * (180.0 / Math.PI);
+        return (lonDeg, latDeg);
+    }
+
+    /// <summary>
+    /// Converts a geocentric unit vector to a discrete grid cell within the active spatial domain, respecting
+    /// <see cref="IGridTopology"/> and projection bounds. Returns <see langword="false"/> when outside the map.
+    /// </summary>
+    internal static bool TryUnitVectorToCell(
+        UnitVector3 vector,
+        MapSpatialContext? spatialContext,
+        IGridTopology topology,
+        int width,
+        int height,
+        out GridPoint cell)
+    {
+        var (lonDeg, latDeg) = UnitVectorToGeo(vector);
+        double gx;
+        double gy;
+
+        if (spatialContext is not null &&
+            spatialContext.SpatialReference.GridWidth == width &&
+            spatialContext.SpatialReference.GridHeight == height)
+        {
+            var reference = spatialContext.SpatialReference;
+            if (latDeg < reference.SouthLatitude || latDeg > reference.NorthLatitude)
+            {
+                cell = default;
+                return false;
+            }
+
+            if (reference.GridMapping == GridMappingKind.WebMercator &&
+                Math.Abs(latDeg) > WebMercatorGridMapping.WebMercatorLatitudeLimit)
+            {
+                cell = default;
+                return false;
+            }
+
+            var gridCoord = spatialContext.GeographicToGrid(new GeoCoordinate(lonDeg, latDeg));
+            gx = gridCoord.X;
+            gy = gridCoord.Y;
+        }
+        else
+        {
+            gx = ((lonDeg + 180.0) / 360.0) * width;
+            gy = ((90.0 - latDeg) / 180.0) * height;
+        }
+
+        if (!double.IsFinite(gx) || !double.IsFinite(gy))
+        {
+            cell = default;
+            return false;
+        }
+
+        var iy = (int)Math.Floor(gy);
+        if (iy < 0 || iy >= height)
+        {
+            cell = default;
+            return false;
+        }
+
+        var ix = (int)Math.Floor(gx);
+        if (topology is CylindricalXTopology)
+        {
+            ix = GridTopologyMath.NormalizeX(topology, ix);
+        }
+        else if (ix < 0 || ix >= width)
+        {
+            cell = default;
+            return false;
+        }
+
+        cell = new GridPoint(ix, iy);
+        return true;
+    }
+
     internal static double GreatCircleDistanceKm(UnitVector3 a, UnitVector3 b, double radiusKm) =>
         a.AngleTo(b) * radiusKm;
 

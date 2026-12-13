@@ -3,7 +3,8 @@ using MapRegionizer.Core.Tectonics;
 namespace MapRegionizer.Core.Generation.Stages;
 
 /// <summary>
-/// Synthesizes orogenic mountain-belt provinces and influence/strength fields, producing
+/// Synthesizes multi-age orogenic fold-belt provinces (active collisional/subduction-arc belts and ancient
+/// Wilson-cycle belts with exhumation depth and ophiolite sutures), producing
 /// <see cref="MapDataKeys.OrogenProvinces"/>.
 /// </summary>
 public sealed class GenerateOrogenProvincesStage : IMapGenerationStage
@@ -15,11 +16,12 @@ public sealed class GenerateOrogenProvincesStage : IMapGenerationStage
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Mask,
+        MapDataKeys.CrustalArchitecture,
+        MapDataKeys.PlateDomains,
         MapDataKeys.TectonicHistory,
-        MapDataKeys.CrustFields,
         MapDataKeys.TectonicBoundaries,
         MapDataKeys.SpatialContext,
-        MapDataKeys.TectonicWorldContext
+        MapDataKeys.WorldSeed
     };
 
     /// <inheritdoc />
@@ -28,10 +30,19 @@ public sealed class GenerateOrogenProvincesStage : IMapGenerationStage
     /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
+        var architecture = context.CrustalArchitecture ?? throw new InvalidOperationException("Crustal architecture is required.");
+        var plateDomains = context.PlateDomains ?? throw new InvalidOperationException("Plate domains are required.");
         var history = context.TectonicHistory ?? throw new InvalidOperationException("Tectonic history is required.");
-        var crustFields = context.CrustFields ?? throw new InvalidOperationException("Crust fields are required.");
         var boundaries = context.TectonicBoundaries ?? throw new InvalidOperationException("Tectonic boundaries are required.");
         var generator = new OrogenProvinceGenerator();
-        context.OrogenProvinces = generator.Generate(context.Mask, history, crustFields, boundaries, context.SpatialContext.GridTopology);
+        context.OrogenProvinces = generator.Generate(
+            context.Mask,
+            architecture,
+            plateDomains,
+            history,
+            boundaries,
+            context.SpatialContext,
+            context.Options.TectonicPlates,
+            context.WorldSeed);
     }
 }

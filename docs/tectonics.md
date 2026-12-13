@@ -51,12 +51,12 @@ legacy adapters for callers outside the pipeline.
 
 Main tectonic domain types:
 
-- `CrustalArchitectureMap`: physical-kilometer macro-crustal structure extracted directly from the input mask before plate partitioning. Stores spherical/planar distances to land and oceanic water (`DistanceToLandKm`, `DistanceToWaterKm`), oceanic medial-axis ridge scores (`OceanMedialAxisScore`), primary `BaseCrustalDomainKind` shelves/slopes/cratons/inland water, connected `ContinentalComponent` metadata with physical areas, interior `CratonCore` records placed only on major continents, continental crustal block IDs, and inter-cratonic / accretionary `PaleoSutureCandidate` polylines.
-- `TectonicHistory`: generated geological scenario. Contains `TectonicLineament`, `TectonicEvent`, craton centers, and hotspots.
+- `CrustalArchitectureMap`: physical-kilometer macro-crustal structure extracted directly from the input mask before plate partitioning. Stores spherical/planar distances to land and oceanic water (`DistanceToLandKm`, `DistanceToWaterKm`), oceanic medial-axis ridge scores (`OceanMedialAxisScore`), primary `BaseCrustalDomainKind` shelves/slopes/cratons/inland water, connected `ContinentalComponent` metadata with physical areas, interior `CratonCore` records placed only on major continents, smooth crystalline shield vs platform cover exposure (`CratonShieldExposure`, `IsCratonShield`, `IsCratonPlatform`), continental crustal block IDs, and inter-cratonic / accretionary `PaleoSutureCandidate` polylines.
+- `TectonicHistory`: Wilson-cycle continental and mantle chronology built from `CrustalArchitecture`, `PlateDomains`, and `TectonicBoundaries`. Contains synchronized `TectonicLineament` and `TectonicEvent` records, craton centers, Archean `GreenstoneBeltTrace` polylines, Wilson-cycle `DatedPaleoSuture` belts, passive-margin `AncientAulacogen` arms, Euler-pole-integrated `MantlePlumeTrack` chains with monotonic `TrackAgesMa`, and `LargeIgneousProvince` records (continental flood-basalt traps, oceanic plateaus, cratonic `KimberliteField` provinces on keels > 160 km, and `AlkalineCarbonatiteComplex` bodies).
 - `CrustFieldMap`: raster fields for local crust type, coastal zone, oceanic age, continental age, last rifting age, last orogeny age, and last volcanism age.
 - `PlateDomainMap`: raster plate id assignment plus `PlateDomain` metadata, including centroid velocity `Motion`, optional geocentric `EulerPole` for rigid-body spherical rotation, and mean oceanic-crust age where available. It is the primary plate-domain layer before compatibility assembly.
 - `TectonicBoundaryMap`: local segmented boundary model. Contains `PlateBoundarySegment` records with continuously ordered polyline `Points`, local type, precise `BoundaryMode`, segment activity, motion metrics, oceanic-age metadata, `OverridingPlate`, `SlabDipDegrees`, `SpreadingRate`, and overriding-plate `VolcanicArcPoints`.
-- `OrogenProvinceMap`: rasterized orogenic province layer generated from locally valid pieces of candidate axes. Stores province metadata plus influence, strength, and diagnostic axis rasters.
+- `OrogenProvinceMap`: rasterized multi-age fold-belt layer synthesizing active collisional/transpressional/accretionary belts, Andean `SubductionArc` belts anchored on `VolcanicArcPoints`, and ancient Wilson-cycle fold belts (with optional `IntraplateReactivated` rejuvenation). Stores enriched `OrogenProvince` metadata (`Style`, `Epoch`, `Age`, `ExhumationLevel`, `PeakCrustThicknessKm`, `HasOphioliteSuture`, `SuturePoints`, `OverridingPlate`, `ForelandDirection`, `IsReactivated`) plus `Influence`, `Strength`, `Axis`, `ProvinceId`, `AgeMa`, `Epoch`, `Style`, `ExhumationLevel`, and `OphioliteSuture` rasters.
 - `RiftProvinceMap`: rasterized extensional province layer generated from active extensional boundary modes plus weak historical hints. Stores province metadata plus `RiftInfluence`, diagnostic `RiftAxis`, `GrabenMask`, `ShoulderUpliftMask`, `HeatFlowMask`, and `BreakupMask` rasters.
 - `TectonicFeatureMap`: derived downstream feature layer. Contains explicit `TectonicFeature` records, classified `TectonicIsland` records, and raster fields for uplift, subsidence, volcanism, seismicity, heat flow, and sediment supply.
 - `TectonicPlateMap`: compatibility aggregate. Contains plate metadata, legacy aggregate boundaries, plate/crust raster, and references to all rich tectonic layers.
@@ -64,6 +64,11 @@ Main tectonic domain types:
 Important enums:
 
 - `BaseCrustalDomainKind`: `DeepOcean`, `ContinentalSlope`, `ContinentalShelf`, `InlandWater`, `ContinentalMargin`, `Craton`.
+- `OrogenicEpoch`: `None`, `Precambrian` (`> 1000 Ma`), `Baikalian` (`540..1000 Ma`), `Caledonian` (`400..540 Ma`), `Hercynian` (`250..400 Ma`), `Mesozoic` (`66..250 Ma`), `Alpine` (`0..66 Ma`).
+- `OrogenStyle`: `None`, `Collisional`, `SubductionArc`, `Accretionary`, `Transpressional`, `IntraplateReactivated`.
+- `MagmatismKind`: `None`, `MidOceanRidge`, `OceanHotspot`, `CalcAlkalineArc`, `FelsicCollision`, `TholeiiticRift`, `FloodBasaltLip`, `AlkalineCarbonatite`, `Kimberlite`.
+- `LargeIgneousProvinceKind`: `ContinentalFloodBasalt`, `OceanicPlateau`, `AlkalineCarbonatiteComplex`, `KimberliteField`.
+- `TectonicPlanetProfile`: `EarthLike`, `YoungActive`, `AncientCratonic`, `Custom`.
 - `CrustKind`: `Continental`, `Oceanic`, `Shelf`, `Arc`, `Rift`, `Terrane`.
 - `CoastalZoneKind`: `None`, `Shelf`, `Slope`, `PassiveMargin`, `ActiveMargin`, `ShallowSea`.
 - `TectonicFeatureKind`: `Ridge`, `Trench`, `Arc`, `Rift`, `Suture`, `Orogen`, `Craton`, `PassiveMargin`, `Hotspot`, `SedimentaryBasin`, `Microplate`, `BackArcBasin`.
@@ -94,8 +99,11 @@ Tectonics is configured through `TectonicPlateGenerationOptions`.
 - `MaxValidationCycles`: maximum plate-domain cleanup passes.
 - `MinPlateSize` / `MinPlateSizeRatio`: lower bound for non-microplate domains before merging.
 - `UseSphericalKinematics`: enables spherical surface metrics and 3D Euler-pole kinematics on `WorldModelKind.Spherical` worlds (default: `true`).
+- `PlanetProfile`: macro-geological planetary profile (`EarthLike`, `YoungActive`, `AncientCratonic`, `Custom`; default: `EarthLike`).
 - `CratonCoverageFactor`: target area share of major continents occupied by ancient craton cores in `[0, 1]` (default: `0.55`).
-- `ShieldExposureRatio`: target share of craton cores dominated by exposed crystalline shields versus platform sedimentary cover in `[0, 1]` (default: `0.35`).
+- `ShieldExposureRatio`: target area share of craton domains exposed as crystalline shields versus sediment-covered platforms in `[0, 1]` (default: `0.35`).
+- `AncientFoldBeltDensity`: density and preservation multiplier for pre-Alpine ancient fold belts (`>= 0`, default: `1.0`).
+- `LargeIgneousProvinceCount`: explicit target count of large igneous provinces and intraplate complexes (`>= 0`), or `null` for automatic sizing.
 
 Rendering options for diagnostic tectonic images live in `MapRegionizer.Rendering`:
 
@@ -114,20 +122,19 @@ Rendering options for diagnostic tectonic images live in `MapRegionizer.Renderin
 - physical shelves and continental slopes are modulated by seam-free 3D spherical (or periodic-X planar) fBm noise (`TectonicNoise`) scaled by `ShelfWidthFactor`;
 - `OceanMedialAxisScore` detects multi-scale ridges of `DistanceToLandKm` across oceanic basins, locating natural ocean-basin midlines without synthetic meridians;
 - connected land components are measured in physical square kilometers; only major continents receive interior `CratonCore` nuclei (guaranteed on land, never on tiny islands);
-- domain-warped geodesic partitioning carves craton domains (`CratonCoverageFactor`) and outer accretionary continental margins, extracting ordered inter-cratonic and craton-to-margin `PaleoSutureCandidate` polylines.
+- domain-warped geodesic partitioning carves craton domains (`CratonCoverageFactor`) and outer accretionary continental margins, extracting ordered inter-cratonic and craton-to-margin `PaleoSutureCandidate` polylines;
+- inside each continent's craton domains, a low-frequency 3D spherical field combined with a per-craton isostatic tilt separates exposed crystalline shields (`CratonShieldExposure >= 0.5`) from sediment-covered platforms (`< 0.5`) at the area quantile `ShieldExposureRatio`.
 
 ### 1. Tectonic History
 
-`TectonicHistoryGenerator` creates a plausible scenario:
+`TectonicHistoryGenerator` synthesizes a Wilson-cycle geological history directly from `CrustalArchitecture`, `PlateDomains`, and `TectonicBoundaries` (without synthetic meridians or random arc clouds):
 
-- craton centers from landmass centroids;
-- ocean-opening events and ridge lineaments as water-preferring curved meridians;
-- active margins from traced coastline samples, producing trench and offset arc lineaments;
-- continental rifts as land-preferring curved meridians;
-- sutures and old orogens as historical candidate traces through craton zones;
-- hotspot tracks from random hotspot points.
-
-The output is intentionally synthetic. These lineaments are not final plate boundaries by themselves. Historical suture/orogen traces are especially treated as memory and candidates; they no longer become strong linear uplift on their own.
+- craton nuclei are taken from `CrustalArchitecture.Cratons` (`1600..3800 Ma`), and ancient Archean/early-Paleoproterozoic cores receive curved interior `GreenstoneBeltTrace` lineaments preferring shield-exposed basement;
+- active boundary traces (`Ridge`, `Trench`, `Arc` from `VolcanicArcPoints`, and active `Rift`) and corresponding `TectonicEvent` records are synchronized directly with `TectonicBoundaries`;
+- inter-cratonic `PaleoSutures` are dated across multiple Wilson-cycle epochs (`Precambrian`, `Baikalian`, `Caledonian`, `Hercynian`, `Mesozoic`, biased by `PlanetProfile` and `HistoryDepth`) as ancient `Collisional` belts, while craton-to-margin sutures and outer margin contours form `Accretionary` / `SubductionArc` belts with an outward-younging age gradient from craton interior to ocean coast;
+- concave passive-margin embayments seed ancient failed rift arms (`AncientAulacogen`, `150..1200 Ma`) traced inland along increasing ocean distance;
+- mantle hotspots (`MantlePlumeTrack`) are integrated forward along rigid plate drift (`EulerPole` via Rodrigues rotation on spherical worlds or `Motion` on planar worlds) so ancient volcanoes carried away by the plate form curved tracks with strictly monotonic `TrackAgesMa` that terminate at subduction trenches;
+- `LargeIgneousProvince` bodies place continental flood-basalt traps, oceanic plateaus, cratonic `KimberliteField` provinces strictly on thick cold keels (`LithosphereThicknessKm > 160 km`), and `AlkalineCarbonatiteComplex` intrusions along craton rims and aulacogens.
 
 ### 2. Crust Fields
 
@@ -192,21 +199,13 @@ In `Automatic`/`Custom` world-context modes, `TectonicWorldContext` uses equal-a
 
 ### 5. Orogen Provinces
 
-`OrogenProvinceGenerator` builds uplift provinces before generic tectonic features are stamped. It uses candidate axes from:
+`OrogenProvinceGenerator` builds multi-age fold-belt provinces in physical kilometers from three geological sources without synthetic proximity cutoffs or random gap-dropping:
 
-- local `PlateBoundarySegment` records whose mode is `ContinentContinentCollision`, `Transpression`, or `AccretionaryBoundary`;
-- historical `Orogen` and `Suture` lineaments, treated only as candidate axes.
+- **Active collisional, transpressional, and accretionary belts (`Alpine`, `0..66 Ma`):** derived from `ContinentContinentCollision`, `Transpression`, and `AccretionaryBoundary` segments. Collisional belts feature thick roots (`55..75 km`), an asymmetric high-plateau profile skewed onto the less-rigid overriding plate, low erosional exhumation (`0.05..0.25`), and discontinuous ophiolite suture slivers (`OphioliteSuture`) along the closure axis.
+- **Active subduction-arc belts (`Alpine`, `0..66 Ma`, Andean/Cordilleran style):** derived from `OceanContinentSubduction` and `ObliqueSubduction` segments anchored directly on `VolcanicArcPoints` strictly on `OverridingPlate`. Belt width scales inversely with `SlabDipDegrees` (flat slabs produce broad inland Cordilleran belts; steep slabs produce narrow coastal chains) with crustal thickness `45..65 km`.
+- **Ancient Wilson-cycle fold belts (`Mesozoic`, `Hercynian`, `Caledonian`, `Baikalian`, `Precambrian`):** derived from `TectonicHistory.DatedSutures` (inter-cratonic collisional sutures and accretionary belts) and preserved deep inside continental interiors regardless of modern plate-boundary distance. Ancient Paleozoic/Mesozoic sutures located within far-field compressional reach (`~260..2500 km`) of a strong modern collision can undergo `IntraplateReactivated` rejuvenation (Tian Shan / Altai style), regaining relief and crustal thickness while retaining their ancient basement age and high exhumation depth.
 
-Each candidate axis is ordered, split into short map-relative intervals, and scored point by point. The local score combines continental-like crust, convergence/transpression support from real boundary segments, boundary proximity, crust-age contrast, coastal penalties, craton-interior penalties, and low-frequency noise gates. Runs are cut when score falls below threshold, landmass id changes, stable craton interior continues unsupported, boundary support is too far away, or basin-like crust/coastal context dominates.
-
-Valid runs become `OrogenProvince` records. The raster mask is stamped as a variable-width belt rather than a line:
-
-- width varies with low-frequency noise and segment activity;
-- strength is based on local score, activity, age decay, and breakup noise;
-- segment ends taper smoothly so provinces fade instead of ending as blunt brush strokes;
-- old historical provinces are wider and weaker, while young/active provinces are narrower and stronger.
-
-This hard-limits the old "continental rail" failure mode: historical orogens can form local highland memory near plausible tectonic context, but unsupported lines through stable craton interiors are broken or reduced to near-zero influence.
+Erosional `ExhumationLevel` increases strictly monotonically with belt `Age` (`Alpine: 0.05..0.25`, `Mesozoic: 0.25..0.50`, `Hercynian: 0.50..0.72`, `Caledonian: 0.72..0.85`, `Baikalian: 0.85..0.95`, `Precambrian: 0.95..1.00`), while relief `Strength` decays with age unless reactivated. Rasterization writes `Influence`, `Strength`, `Axis`, `ProvinceId`, `AgeMa`, `Epoch`, `Style`, `ExhumationLevel`, and `OphioliteSuture` using 3D spherical / periodic-X physical fields, resolving overlapping belts in favor of the younger/stronger tectonic event.
 
 ### 6. Rift Provinces
 

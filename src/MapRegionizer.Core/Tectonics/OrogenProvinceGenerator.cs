@@ -4,546 +4,993 @@ using MapRegionizer.Core.Spatial;
 
 namespace MapRegionizer.Core.Tectonics;
 
+/// <summary>
+/// Generates multi-age orogenic fold-belt provinces from three geological sources:
+/// (1) active collisional, transpressional, and accretionary plate boundaries (<see cref="OrogenicEpoch.Alpine"/>),
+/// (2) active ocean-continent subduction volcanic-arc belts (<see cref="OrogenStyle.SubductionArc"/>) anchored on
+/// <see cref="PlateBoundarySegment.VolcanicArcPoints"/>, and
+/// (3) ancient inter-cratonic and accretionary fold belts (<see cref="OrogenicEpoch.Mesozoic"/> through
+/// <see cref="OrogenicEpoch.Precambrian"/>) with optional intraplate reactivation near distant collisions.
+/// </summary>
 internal sealed class OrogenProvinceGenerator
 {
     public OrogenProvinceMap Generate(
         MapMask mask,
+        CrustalArchitectureMap architecture,
+        PlateDomainMap plateDomains,
         TectonicHistory history,
-        CrustFieldMap crustFields,
         TectonicBoundaryMap boundaries,
-        IGridTopology? topology = null)
+        MapSpatialContext? spatialContext,
+        TectonicPlateGenerationOptions options,
+        int spatialNoiseSeed)
     {
-        topology ??= new CylindricalXTopology(mask.Width, mask.Height);
-        var length = mask.Width * mask.Height;
+        ArgumentNullException.ThrowIfNull(mask);
+        ArgumentNullException.ThrowIfNull(architecture);
+        ArgumentNullException.ThrowIfNull(plateDomains);
+        ArgumentNullException.ThrowIfNull(history);
+        ArgumentNullException.ThrowIfNull(boundaries);
+        ArgumentNullException.ThrowIfNull(options);
+
+        var width = mask.Width;
+        var height = mask.Height;
+        var length = width * height;
+        var topology = spatialContext?.GridTopology ?? new CylindricalXTopology(width, height);
+        var rows = TectonicSpatialMath.BuildRowMetrics(spatialContext, width, height);
+        var totalAreaKm2 = TectonicSpatialMath.ComputeTotalAreaKm2(rows, width);
+        var meanCellKm = Math.Max(1e-3, Math.Sqrt(totalAreaKm2 / Math.Max(1, length)));
+        var characteristicExtentKm = Math.Max(meanCellKm * 2.0, TectonicSpatialMath.ComputeCharacteristicExtentKm(rows, width));
+        var minRunCells = Math.Clamp(Math.Min(width, height) / 18, 2, 4);
+
         var influence = new double[length];
         var strength = new double[length];
         var axis = new double[length];
-        var support = BuildBoundarySupport(mask, boundaries, topology);
-        var landmassIds = BuildLandmassIds(mask, topology, out var landmassSizes);
+        var provinceId = new int[length];
+        var ageMa = new double[length];
+        Array.Fill(ageMa, double.NaN);
+        var epoch = new byte[length];
+        var style = new byte[length];
+        var exhumationLevel = new double[length];
+        var ophioliteSuture = new double[length];
+        var dominanceScore = new double[length];
+
+        var plateById = plateDomains.Domains.ToDictionary(d => d.Id);
+        var cratonFractionByPlate = ComputeCratonFractionByPlate(architecture, plateDomains, width, height);
+        var distToCollisionKm = BuildActiveCollisionDistanceKm(width, height, topology, rows, boundaries, characteristicExtentKm);
+
         var provinces = new List<OrogenProvince>();
         var nextId = 1;
 
-        foreach (var candidate in CreateCandidates(history, boundaries))
+        // Source 1: Active collisional, transpressional, and accretionary belts (Alpine, 0..66 Ma).
+        foreach (var segment in boundaries.Segments)
         {
-            var orderedPoints = OrderAxisPoints(candidate.Points, mask.Width, candidate.IsHistorical, topology);
-            if (orderedPoints.Count < 4)
+            if (segment.BoundaryMode is not (BoundaryMode.ContinentContinentCollision or BoundaryMode.Transpression or BoundaryMode.AccretionaryBoundary))
                 continue;
 
-            foreach (var segment in ValidateCandidate(mask, history, crustFields, support, landmassIds, landmassSizes, candidate, orderedPoints, topology))
+            var runs = ExtractContinentalRuns(mask, architecture, segment.Points, topology, minRunCells);
+            for (var runIdx = 0; runIdx < runs.Count; runIdx++)
             {
+                var run = runs[runIdx];
+                var beltStyle = segment.BoundaryMode switch
+                {
+                    BoundaryMode.ContinentContinentCollision => OrogenStyle.Collisional,
+                    BoundaryMode.Transpression => OrogenStyle.Transpressional,
+                    _ => OrogenStyle.Accretionary
+                };
+
+                var hash = TectonicNoise.Hash01(segment.Id, runIdx, unchecked(spatialNoiseSeed ^ 0x51A1));
+                var segActivity = Math.Clamp(segment.Activity * Math.Clamp(options.Activity, 0.25, 2.0), 0.22, 1.35);
+                var beltAge = Math.Clamp(
+                    (beltStyle == OrogenStyle.Collisional ? 6.0 : 10.0) + (1.0 - Math.Min(1.0, segActivity)) * 22.0 + hash * 28.0,
+                    3.0,
+                    62.0);
+                var beltEpoch = TectonicChronology.EpochFromAge(beltAge);
+                var exhumation = TectonicChronology.ComputeExhumationLevel(beltAge);
+                var peakCrustKm = beltStyle switch
+                {
+                    OrogenStyle.Collisional => Math.Clamp(55.0 + segActivity * 13.0 + segment.Convergence * 6.0, 55.0, 75.0),
+                    OrogenStyle.Transpressional => Math.Clamp(46.0 + segActivity * 10.0, 46.0, 62.0),
+                    _ => Math.Clamp(45.0 + segActivity * 10.0, 45.0, 60.0)
+                };
+
+                var hasOphiolite = beltStyle == OrogenStyle.Collisional || (beltStyle == OrogenStyle.Accretionary && segActivity >= 0.45);
+                var (overridingPlate, forelandDir) = ResolveCollisionalAsymmetry(
+                    run,
+                    segment.PlateA,
+                    segment.PlateB,
+                    plateDomains,
+                    plateById,
+                    cratonFractionByPlate,
+                    topology);
+
+                var baseWidthKm = beltStyle switch
+                {
+                    OrogenStyle.Collisional => ClampPhysicalWidthKm(190.0 + segActivity * 145.0, meanCellKm * 1.6, Math.Min(420.0, characteristicExtentKm * 0.14)),
+                    OrogenStyle.Transpressional => ClampPhysicalWidthKm(115.0 + segActivity * 90.0, meanCellKm * 1.3, Math.Min(260.0, characteristicExtentKm * 0.10)),
+                    _ => ClampPhysicalWidthKm(135.0 + segActivity * 100.0, meanCellKm * 1.4, Math.Min(290.0, characteristicExtentKm * 0.11))
+                };
+
+                var meanScore = Math.Clamp(
+                    (beltStyle == OrogenStyle.Collisional ? 0.80 : 0.68) + segActivity * 0.18,
+                    0.55,
+                    1.0);
+
                 var province = new OrogenProvince(
                     nextId++,
-                    segment.Points,
-                    candidate.Age,
-                    segment.Activity,
-                    segment.MeanScore,
-                    segment.BaseWidth,
-                    candidate.SourceLineamentId,
-                    candidate.SourceBoundarySegmentId);
+                    run,
+                    beltAge,
+                    Math.Clamp(segActivity, 0.25, 1.25),
+                    meanScore,
+                    baseWidthKm / meanCellKm,
+                    SourceLineamentId: null,
+                    SourceBoundarySegmentId: segment.Id,
+                    Style: beltStyle,
+                    Epoch: beltEpoch,
+                    ExhumationLevel: exhumation,
+                    PeakCrustThicknessKm: peakCrustKm,
+                    HasOphioliteSuture: hasOphiolite,
+                    SuturePoints: hasOphiolite ? run : null,
+                    OverridingPlate: overridingPlate,
+                    ForelandDirection: forelandDir,
+                    IsReactivated: false);
+
                 provinces.Add(province);
-                StampProvince(mask, province, influence, strength, axis, topology);
+                StampProvince(
+                    mask,
+                    plateDomains,
+                    spatialContext,
+                    topology,
+                    rows,
+                    meanCellKm,
+                    province,
+                    baseWidthKm,
+                    spatialNoiseSeed,
+                    influence,
+                    strength,
+                    axis,
+                    provinceId,
+                    ageMa,
+                    epoch,
+                    style,
+                    exhumationLevel,
+                    ophioliteSuture,
+                    dominanceScore);
             }
         }
 
-        return new OrogenProvinceMap(mask.Width, mask.Height, provinces, influence, strength, axis);
-    }
-
-    private static IEnumerable<CandidateAxis> CreateCandidates(TectonicHistory history, TectonicBoundaryMap boundaries)
-    {
-        foreach (var segment in boundaries.Segments.Where(s => IsOrogenSupportMode(s.BoundaryMode)))
-            yield return new CandidateAxis(segment.Points, 0, Math.Clamp(segment.Activity, 0.15, 1.35), null, segment.Id, false);
-
-        foreach (var lineament in history.Lineaments.Where(l => l.Kind is TectonicFeatureKind.Orogen or TectonicFeatureKind.Suture))
-            yield return new CandidateAxis(lineament.Points, lineament.Age, Math.Clamp(lineament.Intensity, 0.10, 1.0), lineament.Id, null, true);
-    }
-
-    private static IEnumerable<ValidatedSegment> ValidateCandidate(
-        MapMask mask,
-        TectonicHistory history,
-        CrustFieldMap crustFields,
-        BoundarySupportMap support,
-        int[] landmassIds,
-        IReadOnlyDictionary<int, int> landmassSizes,
-        CandidateAxis candidate,
-        IReadOnlyList<GridPoint> points,
-        IGridTopology topology)
-    {
-        var width = mask.Width;
-        var supportRadius = SupportRadius(mask);
-        var chunkBase = Math.Clamp((int)Math.Round(width * (0.03 + TectonicNoise.Hash01(candidate.Seed, points[0].Y, 701) * 0.05)), 4, Math.Max(5, (int)Math.Round(width * 0.08)));
-        var maxContinuous = Math.Max(chunkBase, (int)Math.Round(width * (0.10 + TectonicNoise.Hash01(candidate.Seed, points[^1].Y, 709) * 0.08)));
-        var minRunLength = Math.Max(4, (int)Math.Round(width * 0.012));
-        var threshold = candidate.IsHistorical ? 0.13 : 0.17;
-        var start = 0;
-
-        while (start < points.Count)
+        // Source 2: Active Andean / Cordilleran ocean-continent subduction arc belts (Alpine, 0..66 Ma).
+        foreach (var segment in boundaries.Segments)
         {
-            var variedLength = Math.Clamp(
-                chunkBase + (int)Math.Round((TectonicNoise.Hash01(points[start].X, points[start].Y, candidate.Seed + 719) - 0.5) * chunkBase),
-                minRunLength,
-                maxContinuous);
-            var end = Math.Min(points.Count, start + variedLength);
-            var run = new List<ScoredPoint>();
-            var previousLandmassId = -2;
-            var cratonRun = 0;
-
-            for (var i = start; i < end; i++)
-            {
-                var point = points[i];
-                var index = point.Y * width + point.X;
-                var landmassId = landmassIds[index];
-                var score = ScorePoint(mask, history, crustFields, support, point, candidate, supportRadius, topology, out var cratonInterior, out var boundaryDistance);
-                var basinLike = IsBasinLike(crustFields.GetCrust(point), crustFields.GetCoastalZone(point), boundaryDistance, supportRadius);
-                var supported = boundaryDistance <= supportRadius * (candidate.IsHistorical ? 0.95 : 1.08);
-                var valid = landmassId >= 0 && score >= threshold && supported && !basinLike;
-
-                if (candidate.IsHistorical && cratonInterior > 0.78 && boundaryDistance > supportRadius * 0.42)
-                    cratonRun++;
-                else
-                    cratonRun = 0;
-
-                if (previousLandmassId != -2 && landmassId != previousLandmassId)
-                    valid = false;
-                if (cratonRun >= Math.Max(3, minRunLength / 2))
-                    valid = false;
-
-                if (valid)
-                {
-                    run.Add(new ScoredPoint(point, score, boundaryDistance, landmassId));
-                    previousLandmassId = landmassId;
-                    continue;
-                }
-
-                foreach (var segment in FinishRun(mask, support, landmassSizes, candidate, run, minRunLength, supportRadius))
-                    yield return segment;
-
-                run.Clear();
-                previousLandmassId = landmassId;
-            }
-
-            foreach (var segment in FinishRun(mask, support, landmassSizes, candidate, run, minRunLength, supportRadius))
-                yield return segment;
-
-            start = end;
-        }
-    }
-
-    private static IEnumerable<ValidatedSegment> FinishRun(
-        MapMask mask,
-        BoundarySupportMap support,
-        IReadOnlyDictionary<int, int> landmassSizes,
-        CandidateAxis candidate,
-        List<ScoredPoint> run,
-        int minRunLength,
-        double supportRadius)
-    {
-        if (run.Count < minRunLength)
-            yield break;
-
-        var first = run[0].Point;
-        var gapChance = 0.15 + TectonicNoise.Hash01(first.X, first.Y, candidate.Seed + 733) * 0.30;
-        if (TectonicNoise.Hash01(first.X, first.Y, candidate.Seed + 739) < gapChance)
-            yield break;
-
-        var scoreSum = 0.0;
-        var distanceSum = 0.0;
-        var points = new GridPoint[run.Count];
-
-        for (var i = 0; i < run.Count; i++)
-        {
-            scoreSum += run[i].Score;
-            distanceSum += run[i].BoundaryDistance;
-            points[i] = run[i].Point;
-        }
-
-        var meanScore = scoreSum / run.Count;
-        var meanBoundaryDistance = distanceSum / run.Count;
-
-        var supported = meanBoundaryDistance <= supportRadius * 0.62;
-        if (candidate.IsHistorical && !supported)
-        {
-            var landmassId = run[0].LandmassId;
-            if (landmassId >= 0 && landmassSizes.TryGetValue(landmassId, out var size))
-            {
-                var maxUnsupportedLength = Math.Max(minRunLength, (int)Math.Round(Math.Sqrt(size) * 0.22));
-                if (run.Count > maxUnsupportedLength)
-                    yield break;
-            }
-
-            meanScore *= 0.58;
-        }
-
-        var activity = Math.Clamp(candidate.Activity * (0.70 + meanScore * 0.75), 0.12, 1.25);
-        var ageWidth = candidate.Age <= 0 ? 1.0 : Math.Clamp(1.15 + candidate.Age / 900.0, 1.15, 2.25);
-        var baseWidth = Math.Clamp(
-            mask.Width * (candidate.IsHistorical ? 0.015 : 0.010) * ageWidth * (0.72 + activity * 0.42),
-            candidate.IsHistorical ? 3.0 : 2.0,
-            candidate.IsHistorical ? Math.Max(5.0, mask.Width * 0.055) : Math.Max(4.0, mask.Width * 0.035));
-
-        yield return new ValidatedSegment(run.Select(p => p.Point).ToArray(), meanScore, activity, baseWidth);
-    }
-
-    private static double ScorePoint(
-        MapMask mask,
-        TectonicHistory history,
-        CrustFieldMap crustFields,
-        BoundarySupportMap support,
-        GridPoint point,
-        CandidateAxis candidate,
-        double supportRadius,
-        IGridTopology topology,
-        out double cratonInterior,
-        out double boundaryDistance)
-    {
-        var crust = crustFields.GetCrust(point);
-        var coastal = crustFields.GetCoastalZone(point);
-        var supportIndex = point.Y * mask.Width + point.X;
-        boundaryDistance = support.Distance[supportIndex];
-        var boundaryProximity = Math.Clamp(1.0 - boundaryDistance / Math.Max(1.0, supportRadius), 0, 1);
-        var mode = support.Mode[supportIndex];
-        var convergence = BoundaryModeScore(mode) * Math.Clamp(support.Activity[supportIndex], 0.10, 1.35);
-        var continentalLike = ContinentalLikeScore(crust);
-        var ageContrast = CrustAgeContrast(mask, crustFields, point, topology);
-        var nonCoastalPreference = NonCoastalPreference(crust, coastal, mode, boundaryProximity);
-        cratonInterior = CratonInteriorScore(mask, history, crustFields, point, boundaryDistance, supportRadius, topology);
-        var cratonPenalty = 1.0 - cratonInterior * (boundaryProximity > 0.55 ? 0.25 : 0.78);
-        var noise = TectonicNoise.SmoothNoise2D(point.X, point.Y, mask.Width, topology, candidate.Seed + 757, Math.Max(8.0, mask.Width * 0.075));
-        var noiseGate = noise < 0.22 ? 0.18 + noise * 1.3 : 0.54 + noise * 0.58;
-
-        if (candidate.IsHistorical && ageContrast > 0.55 && boundaryProximity > 0.32)
-            boundaryProximity = Math.Max(boundaryProximity, 0.48);
-
-        return Math.Clamp(
-            continentalLike *
-            convergence *
-            boundaryProximity *
-            Math.Clamp(0.45 + ageContrast * 0.85, 0.25, 1.25) *
-            nonCoastalPreference *
-            Math.Clamp(cratonPenalty, 0.08, 1.0) *
-            noiseGate,
-            0,
-            1.5);
-    }
-
-    private static BoundarySupportMap BuildBoundarySupport(MapMask mask, TectonicBoundaryMap boundaries, IGridTopology topology)
-    {
-        var length = mask.Width * mask.Height;
-        var distance = Enumerable.Repeat(double.PositiveInfinity, length).ToArray();
-        var activity = new double[length];
-        var segmentId = new int[length];
-        var mode = Enumerable.Repeat(BoundaryMode.MixedSegmentBoundary, length).ToArray();
-        var queue = new PriorityQueue<BoundaryQueueItem, double>();
-        var maxDistance = SupportRadius(mask) * 1.15;
-
-        foreach (var segment in boundaries.Segments.Where(s => IsOrogenSupportMode(s.BoundaryMode)))
-        {
-            foreach (var point in segment.Points)
-            {
-                var index = point.Y * mask.Width + point.X;
-                if (distance[index] == 0 && activity[index] >= segment.Activity)
-                    continue;
-
-                distance[index] = 0;
-                activity[index] = segment.Activity;
-                segmentId[index] = segment.Id;
-                mode[index] = segment.BoundaryMode;
-                queue.Enqueue(new BoundaryQueueItem(point, 0, segment.BoundaryMode, segment.Activity, segment.Id), 0);
-            }
-        }
-
-        while (queue.Count > 0)
-        {
-            var current = queue.Dequeue();
-            var currentIndex = current.Point.Y * mask.Width + current.Point.X;
-            if (Math.Abs(distance[currentIndex] - current.Distance) > 0.0001)
+            if (segment.BoundaryMode is not (BoundaryMode.OceanContinentSubduction or BoundaryMode.ObliqueSubduction or BoundaryMode.OceanOceanSubduction))
+                continue;
+            if (segment.OverridingPlate is not { } overridingPlate)
                 continue;
 
-            foreach (var (neighbor, cost) in Neighbors8WithCost(current.Point, topology))
+            var candidateArc = segment.VolcanicArcPoints;
+            if (candidateArc is null || candidateArc.Count < minRunCells)
+                continue;
+
+            // Keep runs of the volcanic arc that overlie continental land (Andean / Cordilleran or major arc islands).
+            var arcRuns = ExtractOverridingLandRuns(mask, plateDomains, candidateArc, overridingPlate, topology, minRunCells);
+            if (arcRuns.Count == 0 && segment.BoundaryMode == BoundaryMode.OceanContinentSubduction)
             {
-                var nextDistance = current.Distance + cost;
-                if (nextDistance > maxDistance)
-                    continue;
+                // On compact masks where the arc projects near a narrow peninsula, try slightly nudging to adjacent land on OverridingPlate.
+                arcRuns = ExtractNearbyOverridingLandRuns(mask, plateDomains, candidateArc, overridingPlate, topology, minRunCells);
+            }
 
-                var index = neighbor.Y * mask.Width + neighbor.X;
-                if (distance[index] <= nextDistance)
-                    continue;
+            for (var runIdx = 0; runIdx < arcRuns.Count; runIdx++)
+            {
+                var run = arcRuns[runIdx];
+                var hash = TectonicNoise.Hash01(segment.Id, runIdx, unchecked(spatialNoiseSeed ^ 0x52B7));
+                var segActivity = Math.Clamp(segment.Activity * Math.Clamp(options.Activity, 0.25, 2.0), 0.24, 1.35);
+                var slabDip = segment.SlabDipDegrees ?? 40.0;
+                // Shallower slab dip (flat-slab subduction) drives a broader Cordilleran/Andean orogenic belt inland.
+                var shallowFactor = Math.Clamp((70.0 - slabDip) / 50.0, 0.0, 1.0);
 
-                distance[index] = nextDistance;
-                activity[index] = current.Activity;
-                segmentId[index] = current.SegmentId;
-                mode[index] = current.Mode;
-                queue.Enqueue(new BoundaryQueueItem(neighbor, nextDistance, current.Mode, current.Activity, current.SegmentId), nextDistance);
+                var beltAge = Math.Clamp(3.0 + (1.0 - Math.Min(1.0, segActivity)) * 18.0 + hash * 28.0, 2.0, 56.0);
+                var beltEpoch = TectonicChronology.EpochFromAge(beltAge);
+                var exhumation = TectonicChronology.ComputeExhumationLevel(beltAge);
+                var peakCrustKm = Math.Clamp(45.0 + segActivity * 11.0 + shallowFactor * 9.0, 45.0, 65.0);
+                var forelandDir = ComputeArcForelandDirection(segment.Points, run, topology);
+
+                var rawWidthKm = TectonicNoise.Lerp(105.0, 310.0, shallowFactor) * (0.78 + Math.Min(1.2, segActivity) * 0.30);
+                var baseWidthKm = ClampPhysicalWidthKm(rawWidthKm, meanCellKm * 1.2, Math.Min(370.0, characteristicExtentKm * 0.13));
+                var meanScore = Math.Clamp(0.68 + segActivity * 0.18 + shallowFactor * 0.06, 0.52, 0.94);
+
+                var province = new OrogenProvince(
+                    nextId++,
+                    run,
+                    beltAge,
+                    Math.Clamp(segActivity, 0.25, 1.25),
+                    meanScore,
+                    baseWidthKm / meanCellKm,
+                    SourceLineamentId: null,
+                    SourceBoundarySegmentId: segment.Id,
+                    Style: OrogenStyle.SubductionArc,
+                    Epoch: beltEpoch,
+                    ExhumationLevel: exhumation,
+                    PeakCrustThicknessKm: peakCrustKm,
+                    HasOphioliteSuture: false,
+                    SuturePoints: null,
+                    OverridingPlate: overridingPlate,
+                    ForelandDirection: forelandDir,
+                    IsReactivated: false);
+
+                provinces.Add(province);
+                StampProvince(
+                    mask,
+                    plateDomains,
+                    spatialContext,
+                    topology,
+                    rows,
+                    meanCellKm,
+                    province,
+                    baseWidthKm,
+                    spatialNoiseSeed,
+                    influence,
+                    strength,
+                    axis,
+                    provinceId,
+                    ageMa,
+                    epoch,
+                    style,
+                    exhumationLevel,
+                    ophioliteSuture,
+                    dominanceScore);
             }
         }
 
-        return new BoundarySupportMap(distance, activity, segmentId, mode);
-    }
+        // Source 3: Ancient fold belts (Mesozoic, Hercynian, Caledonian, Baikalian, Precambrian) from Wilson-cycle
+        // dated inter-cratonic and accretionary sutures — preserved independently of modern plate-boundary proximity.
+        var ancientCandidates = ResolveAncientCandidates(history);
+        var reactivationMinKm = Math.Max(meanCellKm * 2.5, 260.0);
+        var reactivationMaxKm = Math.Min(2500.0, characteristicExtentKm * 0.38);
 
-    private static int[] BuildLandmassIds(MapMask mask, IGridTopology topology, out IReadOnlyDictionary<int, int> sizes)
-    {
-        var ids = Enumerable.Repeat(-1, mask.Width * mask.Height).ToArray();
-        var counts = new Dictionary<int, int>();
-        var nextId = 1;
-
-        for (var y = 0; y < mask.Height; y++)
+        foreach (var candidate in ancientCandidates)
         {
-            for (var x = 0; x < mask.Width; x++)
+            var runs = ExtractContinentalRuns(mask, architecture, candidate.Points, topology, minRunCells);
+            for (var runIdx = 0; runIdx < runs.Count; runIdx++)
             {
-                var start = new GridPoint(x, y);
-                var startIndex = y * mask.Width + x;
-                if (!mask.IsLand(start) || ids[startIndex] >= 0)
-                    continue;
+                var run = runs[runIdx];
+                var beltAge = Math.Max(67.0, candidate.AgeMa);
+                var beltEpoch = candidate.Epoch != OrogenicEpoch.None
+                    ? candidate.Epoch
+                    : TectonicChronology.EpochFromAge(beltAge);
+                var exhumation = TectonicChronology.ComputeExhumationLevel(beltAge);
 
-                var id = nextId++;
-                var count = 0;
-                var queue = new Queue<GridPoint>();
-                ids[startIndex] = id;
-                queue.Enqueue(start);
+                // Check for far-field intraplate reactivation (Tian Shan / Altai style) near major modern collisions.
+                var meanCollisionDistKm = ComputeMeanDistanceKm(run, width, distToCollisionKm);
+                var canReactivate = beltEpoch is OrogenicEpoch.Mesozoic or OrogenicEpoch.Hercynian or OrogenicEpoch.Caledonian &&
+                                    double.IsFinite(meanCollisionDistKm) &&
+                                    meanCollisionDistKm >= reactivationMinKm &&
+                                    meanCollisionDistKm <= reactivationMaxKm &&
+                                    options.Activity >= 0.45;
+                var reactivateHash = TectonicNoise.Hash01(candidate.Id, runIdx, unchecked(spatialNoiseSeed ^ 0x53C3));
+                var isReactivated = canReactivate && reactivateHash < 0.62;
+                var reactivationStrength = isReactivated
+                    ? TectonicNoise.SmoothStep(1.0 - (meanCollisionDistKm - reactivationMinKm) / Math.Max(1.0, reactivationMaxKm - reactivationMinKm))
+                    : 0.0;
 
-                while (queue.Count > 0)
+                var beltStyle = isReactivated
+                    ? OrogenStyle.IntraplateReactivated
+                    : candidate.Style != OrogenStyle.None
+                        ? candidate.Style
+                        : candidate.IsInterCratonic ? OrogenStyle.Collisional : OrogenStyle.Accretionary;
+
+                var peakCrustKm = beltEpoch switch
                 {
-                    var current = queue.Dequeue();
-                    count++;
-                    foreach (var neighbor in topology.GetNeighbors4(current))
-                    {
-                        var index = neighbor.Y * mask.Width + neighbor.X;
-                        if (!mask.IsLand(neighbor) || ids[index] >= 0)
-                            continue;
+                    OrogenicEpoch.Mesozoic => 45.0 + candidate.Intensity * 7.0,
+                    OrogenicEpoch.Hercynian => 41.0 + candidate.Intensity * 6.0,
+                    OrogenicEpoch.Caledonian => 39.0 + candidate.Intensity * 5.0,
+                    OrogenicEpoch.Baikalian => 38.0 + candidate.Intensity * 4.0,
+                    _ => 37.0 + candidate.Intensity * 3.5
+                };
+                if (isReactivated)
+                    peakCrustKm += 7.0 + reactivationStrength * 8.0;
 
-                        ids[index] = id;
-                        queue.Enqueue(neighbor);
-                    }
-                }
+                var hasOphiolite = candidate.IsInterCratonic ||
+                                   (beltStyle is OrogenStyle.Accretionary or OrogenStyle.IntraplateReactivated && candidate.Intensity >= 0.50);
+                var forelandDir = ResolveAncientForelandDirection(run, architecture, candidate.IsInterCratonic, topology);
 
-                counts[id] = count;
+                var ageWidthBoost = beltEpoch switch
+                {
+                    OrogenicEpoch.Mesozoic => 1.05,
+                    OrogenicEpoch.Hercynian => 1.16,
+                    OrogenicEpoch.Caledonian => 1.24,
+                    OrogenicEpoch.Baikalian => 1.32,
+                    _ => 1.38
+                };
+                var baseWidthKm = ClampPhysicalWidthKm(
+                    (135.0 + candidate.Intensity * 110.0) * ageWidthBoost,
+                    meanCellKm * 1.4,
+                    Math.Min(340.0, characteristicExtentKm * 0.12));
+
+                var meanScore = beltEpoch switch
+                {
+                    OrogenicEpoch.Mesozoic => Math.Clamp(0.36 + candidate.Intensity * 0.16, 0.28, 0.54),
+                    OrogenicEpoch.Hercynian => Math.Clamp(0.22 + candidate.Intensity * 0.12, 0.18, 0.36),
+                    OrogenicEpoch.Caledonian => Math.Clamp(0.14 + candidate.Intensity * 0.09, 0.12, 0.24),
+                    OrogenicEpoch.Baikalian => Math.Clamp(0.10 + candidate.Intensity * 0.06, 0.08, 0.17),
+                    _ => Math.Clamp(0.06 + candidate.Intensity * 0.05, 0.06, 0.12)
+                };
+                if (isReactivated)
+                    meanScore = Math.Clamp(meanScore + 0.36 + reactivationStrength * 0.24, 0.52, 0.88);
+
+                var activity = isReactivated
+                    ? Math.Clamp(0.62 + reactivationStrength * 0.42, 0.50, 1.15)
+                    : Math.Clamp(candidate.Intensity * 0.78, 0.20, 0.92);
+
+                var province = new OrogenProvince(
+                    nextId++,
+                    run,
+                    beltAge,
+                    activity,
+                    meanScore,
+                    baseWidthKm / meanCellKm,
+                    SourceLineamentId: candidate.SourceLineamentId,
+                    SourceBoundarySegmentId: null,
+                    Style: beltStyle,
+                    Epoch: beltEpoch,
+                    ExhumationLevel: exhumation,
+                    PeakCrustThicknessKm: Math.Clamp(peakCrustKm, 36.0, 68.0),
+                    HasOphioliteSuture: hasOphiolite,
+                    SuturePoints: hasOphiolite ? run : null,
+                    OverridingPlate: null,
+                    ForelandDirection: forelandDir,
+                    IsReactivated: isReactivated);
+
+                provinces.Add(province);
+                StampProvince(
+                    mask,
+                    plateDomains,
+                    spatialContext,
+                    topology,
+                    rows,
+                    meanCellKm,
+                    province,
+                    baseWidthKm,
+                    spatialNoiseSeed,
+                    influence,
+                    strength,
+                    axis,
+                    provinceId,
+                    ageMa,
+                    epoch,
+                    style,
+                    exhumationLevel,
+                    ophioliteSuture,
+                    dominanceScore);
             }
         }
 
-        sizes = counts;
-        return ids;
+        return new OrogenProvinceMap(
+            width,
+            height,
+            provinces,
+            influence,
+            strength,
+            axis,
+            provinceId,
+            ageMa,
+            epoch,
+            style,
+            exhumationLevel,
+            ophioliteSuture);
     }
 
-    private static IReadOnlyList<GridPoint> OrderAxisPoints(IReadOnlyList<GridPoint> points, int width, bool preserveOrder, IGridTopology topology)
+    private static void StampProvince(
+        MapMask mask,
+        PlateDomainMap plateDomains,
+        MapSpatialContext? spatialContext,
+        IGridTopology topology,
+        CellMetricRow[] rows,
+        double meanCellKm,
+        OrogenProvince province,
+        double baseWidthKm,
+        int spatialNoiseSeed,
+        double[] influence,
+        double[] strength,
+        double[] axis,
+        int[] provinceId,
+        double[] ageMa,
+        byte[] epoch,
+        byte[] style,
+        double[] exhumationLevel,
+        double[] ophioliteSuture,
+        double[] dominanceScore)
     {
-        var distinct = points.Distinct().ToArray();
-        if (preserveOrder || distinct.Length <= 2)
-            return distinct;
-
-        var remaining = distinct.ToHashSet();
-        var start = distinct
-            .OrderBy(p => NeighborCount(p, remaining, topology))
-            .ThenBy(p => p.Y)
-            .ThenBy(p => p.X)
-            .First();
-        var ordered = new List<GridPoint>(distinct.Length) { start };
-        remaining.Remove(start);
-
-        while (remaining.Count > 0)
-        {
-            var current = ordered[^1];
-            var next = remaining
-                .OrderBy(p => WrappedDistanceSquared(current, p, topology))
-                .ThenBy(p => p.Y)
-                .ThenBy(p => p.X)
-                .First();
-            ordered.Add(next);
-            remaining.Remove(next);
-        }
-
-        return ordered;
-    }
-
-    private static void StampProvince(MapMask mask, OrogenProvince province, double[] influence, double[] strength, double[] axis, IGridTopology topology)
-    {
-        if (province.AxisPoints.Count == 0)
+        var points = province.AxisPoints;
+        if (points.Count == 0)
             return;
 
-        var taperLength = Math.Max(2.0, province.AxisPoints.Count * 0.22);
-        var ageDecay = province.Age <= 0 ? 1.0 : Math.Clamp(0.92 - province.Age / 1400.0, 0.22, 0.82);
-        var baseStrength = Math.Clamp(province.MeanScore * province.Activity * ageDecay, 0.05, 1.0);
+        var width = mask.Width;
+        var height = mask.Height;
+        var taperLength = Math.Clamp(points.Count * 0.16, 1.5, 6.0);
+        var reliefDecay = TectonicChronology.ReliefDecayForAge(province.Age);
+        if (province.IsReactivated)
+            reliefDecay = Math.Max(reliefDecay, 0.56 + Math.Clamp(province.Activity - 0.5, 0.0, 0.6) * 0.45);
 
-        for (var i = 0; i < province.AxisPoints.Count; i++)
+        var baseReliefStrength = Math.Clamp(province.MeanScore * province.Activity * reliefDecay, 0.06, 1.0);
+        var youthFactor = 1.0 / (1.0 + Math.Max(0.0, province.Age) / 180.0);
+        var dominanceMultiplier = (0.42 + 0.58 * youthFactor) * (province.IsReactivated ? 1.18 : 1.0);
+
+        var widthWavelengthKm = Math.Max(meanCellKm * 6.0, baseWidthKm * 2.6);
+        var breakupWavelengthKm = Math.Max(meanCellKm * 4.0, baseWidthKm * 1.15);
+        var ophioliteWavelengthKm = Math.Max(meanCellKm * 3.0, baseWidthKm * 0.85);
+        var widthSeed = unchecked(spatialNoiseSeed ^ (province.Id * 6131) ^ 0x2503);
+        var breakupSeed = unchecked(spatialNoiseSeed ^ (province.Id * 6733) ^ 0x2521);
+        var ophioliteSeed = unchecked(spatialNoiseSeed ^ (province.Id * 7127) ^ 0x2579);
+
+        var hasAsymmetry = province.ForelandDirection.HasValue &&
+                           province.Style is OrogenStyle.Collisional or OrogenStyle.SubductionArc;
+        var forelandDir = province.ForelandDirection ?? default;
+        var restrictToOverridingPlate = province.Style == OrogenStyle.SubductionArc && province.OverridingPlate.HasValue;
+        var overridingPlate = province.OverridingPlate ?? default;
+
+        // Ophiolite intensity scales gently with exhumation: strongest when eroded to crustal roots (Hercynian/Caledonian)
+        // and along active collisional sutures, slightly weaker in deeply metamorphosed Precambrian roots.
+        var ophioliteEpochScale = province.Epoch switch
         {
-            var point = province.AxisPoints[i];
-            var endDistance = Math.Min(i, province.AxisPoints.Count - 1 - i);
-            var taper = TectonicNoise.SmoothStep(Math.Clamp(endDistance / taperLength, 0, 1));
-            var widthNoise = TectonicNoise.SmoothNoise2D(point.X, point.Y, mask.Width, topology, province.Id * 61 + 2503, 28.0);
-            var breakupNoise = TectonicNoise.SmoothNoise2D(point.X - 17, point.Y + 29, mask.Width, topology, province.Id * 67 + 2521, 11.0);
-            var localWidth = province.BaseWidth
-                * TectonicNoise.Lerp(0.5, 2.2, widthNoise)
-                * TectonicNoise.Lerp(0.6, 1.6, province.Activity)
-                * (0.45 + taper * 0.55);
-            var localStrength = baseStrength * taper * (0.50 + breakupNoise * 0.62);
-            var radius = Math.Clamp((int)Math.Ceiling(localWidth), 1, Math.Max(2, (int)Math.Round(mask.Width * 0.08)));
+            OrogenicEpoch.Alpine => 0.92,
+            OrogenicEpoch.Mesozoic => 0.95,
+            OrogenicEpoch.Hercynian => 1.00,
+            OrogenicEpoch.Caledonian => 0.95,
+            OrogenicEpoch.Baikalian => 0.80,
+            OrogenicEpoch.Precambrian => 0.65,
+            _ => 0.85
+        };
 
-            axis[point.Y * mask.Width + point.X] = Math.Max(axis[point.Y * mask.Width + point.X], province.MeanScore * taper);
-            foreach (var stamped in PointsInRadius(point, radius, topology))
+        for (var i = 0; i < points.Count; i++)
+        {
+            var center = points[i];
+            var endDist = Math.Min(i, points.Count - 1 - i);
+            var taper = points.Count <= 3
+                ? 1.0
+                : 0.35 + 0.65 * TectonicNoise.SmoothStep(Math.Clamp((endDist + 0.5) / taperLength, 0.0, 1.0));
+
+            var widthNoise = TectonicNoise.SamplePhysicalField(
+                spatialContext,
+                topology,
+                rows,
+                width,
+                height,
+                center.X,
+                center.Y,
+                widthWavelengthKm,
+                widthSeed,
+                octaves: 2);
+            var breakupNoise = TectonicNoise.SamplePhysicalField(
+                spatialContext,
+                topology,
+                rows,
+                width,
+                height,
+                center.X,
+                center.Y,
+                breakupWavelengthKm,
+                breakupSeed,
+                octaves: 2);
+
+            var localWidthKm = Math.Max(
+                meanCellKm * 1.15,
+                baseWidthKm * TectonicNoise.Lerp(0.68, 1.42, widthNoise) * (0.58 + taper * 0.42));
+            var localStrength = baseReliefStrength * taper * (0.64 + breakupNoise * 0.42);
+            var maxReachKm = localWidthKm * 1.30;
+
+            if (mask.IsLand(center) && (!restrictToOverridingPlate || plateDomains.GetPlate(center) == overridingPlate))
             {
-                if (!mask.IsLand(stamped))
-                    continue;
+                var centerIdx = center.Y * width + center.X;
+                axis[centerIdx] = Math.Max(axis[centerIdx], province.MeanScore * taper);
+            }
 
-                var distance = Math.Sqrt(WrappedDistanceSquared(point, stamped, topology));
-                if (distance > localWidth)
-                    continue;
+            var centerRow = rows[center.Y];
+            var radiusY = Math.Clamp((int)Math.Ceiling(maxReachKm / Math.Max(1e-3, centerRow.StepYKm)), 1, Math.Max(2, height / 4));
+            var minStepXKm = Math.Max(meanCellKm * 0.25, centerRow.StepXKm);
+            var radiusX = Math.Clamp((int)Math.Ceiling(maxReachKm / minStepXKm), 1, Math.Max(2, width / 4));
 
-                var falloff = TectonicNoise.SmoothStep(Math.Clamp(1.0 - distance / Math.Max(1.0, localWidth), 0, 1));
-                var index = stamped.Y * mask.Width + stamped.X;
-                influence[index] = Math.Max(influence[index], falloff * province.MeanScore * (0.62 + taper * 0.38));
-                strength[index] = Math.Max(strength[index], falloff * localStrength);
+            for (var dy = -radiusY; dy <= radiusY; dy++)
+            {
+                for (var dx = -radiusX; dx <= radiusX; dx++)
+                {
+                    if (!topology.TryResolve(center, dx, dy, out var stamped))
+                        continue;
+
+                    if (!mask.IsLand(stamped))
+                        continue;
+
+                    if (restrictToOverridingPlate && plateDomains.GetPlate(stamped) != overridingPlate)
+                        continue;
+
+                    var rowMetric = rows[stamped.Y];
+                    var dxKm = dx * 0.5 * (centerRow.StepXKm + rowMetric.StepXKm);
+                    var dyKm = dy * 0.5 * (centerRow.StepYKm + rowMetric.StepYKm);
+                    var distKm = Math.Sqrt(dxKm * dxKm + dyKm * dyKm);
+                    if (distKm > maxReachKm)
+                        continue;
+
+                    var sideWidthKm = localWidthKm;
+                    if (hasAsymmetry && distKm > 1e-6)
+                    {
+                        var dot = (dxKm * forelandDir.X + dyKm * forelandDir.Y) / distKm;
+                        // Collisional: wider high-plateau hinterland opposite the subducting foreland;
+                        // SubductionArc: wider inland back-arc flank along ForelandDirection (away from trench).
+                        var sideScale = province.Style == OrogenStyle.Collisional
+                            ? TectonicNoise.Lerp(1.25, 0.85, (dot + 1.0) * 0.5)
+                            : TectonicNoise.Lerp(0.78, 1.22, (dot + 1.0) * 0.5);
+                        sideWidthKm = localWidthKm * sideScale;
+                    }
+
+                    if (distKm > sideWidthKm)
+                        continue;
+
+                    var falloff = TectonicNoise.SmoothStep(Math.Clamp(1.0 - distKm / Math.Max(1e-3, sideWidthKm), 0.0, 1.0));
+                    if (falloff <= 0.0)
+                        continue;
+
+                    var idx = stamped.Y * width + stamped.X;
+                    var localInfluence = falloff * province.MeanScore * (0.68 + taper * 0.32);
+                    var cellStrength = falloff * localStrength;
+
+                    if (localInfluence > influence[idx])
+                        influence[idx] = localInfluence;
+                    if (cellStrength > strength[idx])
+                        strength[idx] = cellStrength;
+
+                    if (province.HasOphioliteSuture)
+                    {
+                        var ophioliteWidthKm = Math.Max(meanCellKm * 1.05, localWidthKm * 0.24);
+                        if (distKm <= ophioliteWidthKm)
+                        {
+                            var ophNoise = TectonicNoise.SamplePhysicalField(
+                                spatialContext,
+                                topology,
+                                rows,
+                                width,
+                                height,
+                                stamped.X,
+                                stamped.Y,
+                                ophioliteWavelengthKm,
+                                ophioliteSeed,
+                                octaves: 2);
+                            // Ophiolites occur as discontinuous tectonic slivers ("beads") along the closure suture.
+                            var beadGate = TectonicNoise.SmoothStep((ophNoise - 0.22) / 0.55);
+                            var ophFalloff = TectonicNoise.SmoothStep(1.0 - distKm / Math.Max(1e-3, ophioliteWidthKm));
+                            var ophValue = Math.Clamp(ophFalloff * beadGate * ophioliteEpochScale * taper, 0.0, 1.0);
+                            if (ophValue > ophioliteSuture[idx])
+                                ophioliteSuture[idx] = ophValue;
+                        }
+                    }
+
+                    if (falloff >= 0.14)
+                    {
+                        var dominance = falloff * (0.35 + 0.65 * province.MeanScore) * dominanceMultiplier;
+                        if (dominance > dominanceScore[idx])
+                        {
+                            dominanceScore[idx] = dominance;
+                            provinceId[idx] = province.Id;
+                            ageMa[idx] = province.Age;
+                            epoch[idx] = (byte)province.Epoch;
+                            style[idx] = (byte)province.Style;
+                            exhumationLevel[idx] = province.ExhumationLevel;
+                        }
+                    }
+                }
             }
         }
     }
 
-    private static double CrustAgeContrast(MapMask mask, CrustFieldMap crustFields, GridPoint point, IGridTopology topology)
+    private static IReadOnlyList<AncientCandidate> ResolveAncientCandidates(TectonicHistory history)
     {
-        var centerAge = crustFields.GetContinentalAge(point);
-        var minAge = double.IsNaN(centerAge) ? double.PositiveInfinity : centerAge;
-        var maxAge = double.IsNaN(centerAge) ? double.NegativeInfinity : centerAge;
-        var terraneOrArc = crustFields.GetCrust(point) is CrustKind.Terrane or CrustKind.Arc ? 0.22 : 0.0;
-        var radius = Math.Clamp((int)Math.Round(Math.Min(mask.Width, mask.Height) * 0.025), 2, 7);
-
-        foreach (var stamped in PointsInRadius(point, radius, topology))
+        if (history.DatedSutures is { Count: > 0 } dated)
         {
-            var crust = crustFields.GetCrust(stamped);
-            if (crust is CrustKind.Terrane or CrustKind.Arc)
-                terraneOrArc = Math.Max(terraneOrArc, 0.26);
+            return dated
+                .Select(s => new AncientCandidate(s.Id, s.Points, s.AgeMa, s.Epoch, s.Style, s.IsInterCratonic, s.Intensity, s.SourceLineamentId))
+                .ToArray();
+        }
 
-            var age = crustFields.GetContinentalAge(stamped);
-            if (double.IsNaN(age))
+        // Compatibility fallback if a synthetic/custom TectonicHistory only populates legacy Lineaments.
+        return history.Lineaments
+            .Where(l => l.Kind is TectonicFeatureKind.Suture or TectonicFeatureKind.Orogen && l.Points.Count >= 2)
+            .Select(l =>
+            {
+                var age = Math.Max(67.0, l.Age);
+                var ep = TectonicChronology.EpochFromAge(age);
+                var st = l.Kind == TectonicFeatureKind.Suture ? OrogenStyle.Collisional : OrogenStyle.Accretionary;
+                return new AncientCandidate(l.Id, l.Points, age, ep, st, l.Kind == TectonicFeatureKind.Suture, l.Intensity, l.Id);
+            })
+            .ToArray();
+    }
+
+    private static double[] BuildActiveCollisionDistanceKm(
+        int width,
+        int height,
+        IGridTopology topology,
+        CellMetricRow[] rows,
+        TectonicBoundaryMap boundaries,
+        double characteristicExtentKm)
+    {
+        var sourceMask = new bool[width * height];
+        var anySource = false;
+
+        foreach (var seg in boundaries.Segments)
+        {
+            if (seg.BoundaryMode is BoundaryMode.ContinentContinentCollision ||
+                (seg.BoundaryMode == BoundaryMode.Transpression && seg.Activity >= 0.55))
+            {
+                foreach (var p in seg.Points)
+                {
+                    sourceMask[p.Y * width + p.X] = true;
+                    anySource = true;
+                }
+            }
+        }
+
+        if (!anySource)
+        {
+            var inf = new double[width * height];
+            Array.Fill(inf, double.PositiveInfinity);
+            return inf;
+        }
+
+        return TectonicSpatialMath.ComputeWeightedDistanceKm(
+            width,
+            height,
+            topology,
+            rows,
+            idx => sourceMask[idx],
+            maxDistanceKm: Math.Min(2600.0, characteristicExtentKm * 0.42));
+    }
+
+    private static Dictionary<TectonicPlateId, double> ComputeCratonFractionByPlate(
+        CrustalArchitectureMap architecture,
+        PlateDomainMap plateDomains,
+        int width,
+        int height)
+    {
+        var cratonCells = new Dictionary<TectonicPlateId, int>();
+        var totalCells = new Dictionary<TectonicPlateId, int>();
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var pid = plateDomains.GetPlate(x, y);
+                totalCells[pid] = totalCells.GetValueOrDefault(pid) + 1;
+                if (architecture.GetCratonId(x, y) > 0)
+                    cratonCells[pid] = cratonCells.GetValueOrDefault(pid) + 1;
+            }
+        }
+
+        var result = new Dictionary<TectonicPlateId, double>(totalCells.Count);
+        foreach (var (pid, total) in totalCells)
+            result[pid] = total == 0 ? 0.0 : cratonCells.GetValueOrDefault(pid) / (double)total;
+
+        return result;
+    }
+
+    private static List<IReadOnlyList<GridPoint>> ExtractContinentalRuns(
+        MapMask mask,
+        CrustalArchitectureMap architecture,
+        IReadOnlyList<GridPoint> points,
+        IGridTopology topology,
+        int minRunCells)
+    {
+        var runs = new List<IReadOnlyList<GridPoint>>();
+        var current = new List<GridPoint>();
+
+        foreach (var point in points)
+        {
+            var isContinentalContext = IsLandOrNearContinental(mask, architecture, point, topology);
+            if (isContinentalContext)
+            {
+                if (current.Count == 0 || current[^1] != point)
+                    current.Add(point);
+                continue;
+            }
+
+            if (current.Count >= minRunCells)
+                runs.Add(current.ToArray());
+            current.Clear();
+        }
+
+        if (current.Count >= minRunCells)
+            runs.Add(current.ToArray());
+
+        return runs;
+    }
+
+    private static List<IReadOnlyList<GridPoint>> ExtractOverridingLandRuns(
+        MapMask mask,
+        PlateDomainMap plateDomains,
+        IReadOnlyList<GridPoint> arcPoints,
+        TectonicPlateId overridingPlate,
+        IGridTopology topology,
+        int minRunCells)
+    {
+        var runs = new List<IReadOnlyList<GridPoint>>();
+        var current = new List<GridPoint>();
+
+        foreach (var point in arcPoints)
+        {
+            if (plateDomains.GetPlate(point) != overridingPlate)
+            {
+                FlushRun(runs, current, minRunCells);
+                continue;
+            }
+
+            var landHit = mask.IsLand(point);
+            if (!landHit)
+            {
+                foreach (var (dx, dy) in TectonicSpatialMath.EightOffsets)
+                {
+                    if (topology.TryResolve(point, dx, dy, out var neighbor) &&
+                        mask.IsLand(neighbor) &&
+                        plateDomains.GetPlate(neighbor) == overridingPlate)
+                    {
+                        landHit = true;
+                        break;
+                    }
+                }
+            }
+
+            if (landHit)
+            {
+                if (current.Count == 0 || current[^1] != point)
+                    current.Add(point);
+            }
+            else
+            {
+                FlushRun(runs, current, minRunCells);
+            }
+        }
+
+        FlushRun(runs, current, minRunCells);
+        return runs;
+    }
+
+    private static List<IReadOnlyList<GridPoint>> ExtractNearbyOverridingLandRuns(
+        MapMask mask,
+        PlateDomainMap plateDomains,
+        IReadOnlyList<GridPoint> arcPoints,
+        TectonicPlateId overridingPlate,
+        IGridTopology topology,
+        int minRunCells)
+    {
+        var runs = new List<IReadOnlyList<GridPoint>>();
+        var current = new List<GridPoint>();
+
+        foreach (var point in arcPoints)
+        {
+            if (TryFindNearestOverridingLand(mask, plateDomains, point, overridingPlate, topology, radius: 2, out var snapped))
+            {
+                if (current.Count == 0 || current[^1] != snapped)
+                    current.Add(snapped);
+            }
+            else
+            {
+                FlushRun(runs, current, minRunCells);
+            }
+        }
+
+        FlushRun(runs, current, minRunCells);
+        return runs;
+    }
+
+    private static bool TryFindNearestOverridingLand(
+        MapMask mask,
+        PlateDomainMap plateDomains,
+        GridPoint origin,
+        TectonicPlateId overridingPlate,
+        IGridTopology topology,
+        int radius,
+        out GridPoint found)
+    {
+        if (mask.IsLand(origin) && plateDomains.GetPlate(origin) == overridingPlate)
+        {
+            found = origin;
+            return true;
+        }
+
+        for (var r = 1; r <= radius; r++)
+        {
+            for (var dy = -r; dy <= r; dy++)
+            {
+                for (var dx = -r; dx <= r; dx++)
+                {
+                    if (Math.Max(Math.Abs(dx), Math.Abs(dy)) != r)
+                        continue;
+
+                    if (topology.TryResolve(origin, dx, dy, out var candidate) &&
+                        mask.IsLand(candidate) &&
+                        plateDomains.GetPlate(candidate) == overridingPlate)
+                    {
+                        found = candidate;
+                        return true;
+                    }
+                }
+            }
+        }
+
+        found = default;
+        return false;
+    }
+
+    private static void FlushRun(List<IReadOnlyList<GridPoint>> runs, List<GridPoint> current, int minRunCells)
+    {
+        if (current.Count >= minRunCells)
+            runs.Add(current.ToArray());
+        current.Clear();
+    }
+
+    private static bool IsLandOrNearContinental(MapMask mask, CrustalArchitectureMap architecture, GridPoint point, IGridTopology topology)
+    {
+        if (mask.IsLand(point))
+            return true;
+
+        var dom = architecture.GetBaseDomain(point);
+        if (dom is BaseCrustalDomainKind.InlandWater or BaseCrustalDomainKind.Craton or BaseCrustalDomainKind.ContinentalMargin)
+            return true;
+
+        if (dom == BaseCrustalDomainKind.ContinentalShelf)
+        {
+            foreach (var (dx, dy) in TectonicSpatialMath.EightOffsets)
+            {
+                if (topology.TryResolve(point, dx, dy, out var neighbor) && mask.IsLand(neighbor))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static (TectonicPlateId OverridingPlate, GridVector ForelandDirection) ResolveCollisionalAsymmetry(
+        IReadOnlyList<GridPoint> run,
+        TectonicPlateId plateA,
+        TectonicPlateId plateB,
+        PlateDomainMap plateDomains,
+        Dictionary<TectonicPlateId, PlateDomain> plateById,
+        Dictionary<TectonicPlateId, double> cratonFractionByPlate,
+        IGridTopology topology)
+    {
+        // The colder, more cratonized/thicker plate acts as the rigid subducting foreland (e.g., India);
+        // the softer/less-cratonized plate becomes the overriding plate hosting a broad high plateau (e.g., Tibet).
+        var rigidityA = cratonFractionByPlate.GetValueOrDefault(plateA) * 0.65 +
+                        (plateById.TryGetValue(plateA, out var domA) ? domA.Thickness * 0.35 : 0.35);
+        var rigidityB = cratonFractionByPlate.GetValueOrDefault(plateB) * 0.65 +
+                        (plateById.TryGetValue(plateB, out var domB) ? domB.Thickness * 0.35 : 0.35);
+
+        var forelandPlate = rigidityA >= rigidityB ? plateA : plateB;
+        var overridingPlate = forelandPlate == plateA ? plateB : plateA;
+
+        var fx = 0.0;
+        var fy = 0.0;
+        foreach (var point in run)
+        {
+            foreach (var (dx, dy) in TectonicSpatialMath.EightOffsets)
+            {
+                if (!topology.TryResolve(point, dx, dy, out var neighbor))
+                    continue;
+
+                var neighborPlate = plateDomains.GetPlate(neighbor);
+                if (neighborPlate == forelandPlate)
+                {
+                    fx += dx;
+                    fy += dy;
+                }
+                else if (neighborPlate == overridingPlate)
+                {
+                    fx -= dx;
+                    fy -= dy;
+                }
+            }
+        }
+
+        var len = Math.Sqrt(fx * fx + fy * fy);
+        var forelandDir = len > 1e-6 ? new GridVector(fx / len, fy / len) : ComputePerpendicularFallback(run, topology);
+        return (overridingPlate, forelandDir);
+    }
+
+    private static GridVector ComputeArcForelandDirection(
+        IReadOnlyList<GridPoint> trenchPoints,
+        IReadOnlyList<GridPoint> arcPoints,
+        IGridTopology topology)
+    {
+        if (trenchPoints.Count == 0 || arcPoints.Count == 0)
+            return ComputePerpendicularFallback(arcPoints, topology);
+
+        var trenchMid = trenchPoints[trenchPoints.Count / 2];
+        var arcMid = arcPoints[arcPoints.Count / 2];
+        var dx = GridTopologyMath.WrappedDeltaX(topology, arcMid.X - trenchMid.X);
+        var dy = arcMid.Y - trenchMid.Y;
+        var len = Math.Sqrt(dx * dx + dy * dy);
+        return len > 1e-6 ? new GridVector(dx / len, dy / len) : ComputePerpendicularFallback(arcPoints, topology);
+    }
+
+    private static GridVector ResolveAncientForelandDirection(
+        IReadOnlyList<GridPoint> run,
+        CrustalArchitectureMap architecture,
+        bool isInterCratonic,
+        IGridTopology topology)
+    {
+        var fx = 0.0;
+        var fy = 0.0;
+
+        foreach (var point in run)
+        {
+            foreach (var (dx, dy) in TectonicSpatialMath.EightOffsets)
+            {
+                if (!topology.TryResolve(point, dx, dy, out var neighbor))
+                    continue;
+
+                var cid = architecture.GetCratonId(neighbor);
+                if (!isInterCratonic)
+                {
+                    // For accretionary belts, point toward the interior craton foreland.
+                    if (cid > 0)
+                    {
+                        fx += dx;
+                        fy += dy;
+                    }
+                    else
+                    {
+                        fx -= dx;
+                        fy -= dy;
+                    }
+                }
+                else if (cid > 0)
+                {
+                    // For inter-cratonic sutures, orient consistently toward lower-ID craton.
+                    var sign = (cid & 1) == 0 ? 1.0 : -1.0;
+                    fx += dx * sign;
+                    fy += dy * sign;
+                }
+            }
+        }
+
+        var len = Math.Sqrt(fx * fx + fy * fy);
+        return len > 1e-6 ? new GridVector(fx / len, fy / len) : ComputePerpendicularFallback(run, topology);
+    }
+
+    private static GridVector ComputePerpendicularFallback(IReadOnlyList<GridPoint> points, IGridTopology topology)
+    {
+        if (points.Count < 2)
+            return new GridVector(1.0, 0.0);
+
+        var dx = GridTopologyMath.WrappedDeltaX(topology, points[^1].X - points[0].X);
+        var dy = points[^1].Y - points[0].Y;
+        var len = Math.Sqrt(dx * dx + dy * dy);
+        return len > 1e-6 ? new GridVector(-dy / len, dx / len) : new GridVector(1.0, 0.0);
+    }
+
+    private static double ComputeMeanDistanceKm(IReadOnlyList<GridPoint> points, int width, double[] distanceKm)
+    {
+        var sum = 0.0;
+        var finiteCount = 0;
+        foreach (var point in points)
+        {
+            var d = distanceKm[point.Y * width + point.X];
+            if (!double.IsFinite(d))
                 continue;
 
-            minAge = Math.Min(minAge, age);
-            maxAge = Math.Max(maxAge, age);
+            sum += d;
+            finiteCount++;
         }
 
-        var contrast = double.IsInfinity(minAge) || double.IsInfinity(maxAge)
-            ? 0
-            : Math.Clamp((maxAge - minAge) / 1800.0, 0, 1);
-        return Math.Clamp(contrast + terraneOrArc, 0, 1);
+        return finiteCount == 0 ? double.PositiveInfinity : sum / finiteCount;
     }
 
-    private static double CratonInteriorScore(MapMask mask, TectonicHistory history, CrustFieldMap crustFields, GridPoint point, double boundaryDistance, double supportRadius, IGridTopology topology)
+    private static double ClampPhysicalWidthKm(double desiredKm, double minKm, double maxKm)
     {
-        if (!mask.IsLand(point))
-            return 0;
-
-        var crust = crustFields.GetCrust(point);
-        var coastal = crustFields.GetCoastalZone(point);
-        var age = crustFields.GetContinentalAge(point);
-        var ageScore = double.IsNaN(age) ? 0 : Math.Clamp((age - 1700.0) / 1700.0, 0, 1);
-        var centerRadius = Math.Max(8.0, mask.Width * 0.14);
-        var centerScore = 0.0;
-
-        foreach (var center in history.CratonCenters)
-        {
-            var distance = Math.Sqrt(WrappedDistanceSquared(point, center, topology));
-            centerScore = Math.Max(centerScore, Math.Clamp(1.0 - distance / centerRadius, 0, 1));
-        }
-
-        var stableCrust = crust == CrustKind.Continental && coastal == CoastalZoneKind.None ? 1.0 : 0.42;
-        var supportRelief = boundaryDistance <= supportRadius * 0.45 ? 0.42 : 1.0;
-        return Math.Clamp(Math.Max(ageScore, centerScore) * stableCrust * supportRelief, 0, 1);
+        var effectiveMax = Math.Max(minKm, maxKm);
+        return Math.Clamp(desiredKm, minKm, effectiveMax);
     }
 
-    private static double ContinentalLikeScore(CrustKind crust) => crust switch
-    {
-        CrustKind.Continental => 1.0,
-        CrustKind.Terrane => 0.96,
-        CrustKind.Arc => 0.70,
-        CrustKind.Rift => 0.58,
-        CrustKind.Shelf => 0.24,
-        CrustKind.Oceanic => 0.06,
-        _ => 0.25
-    };
-
-    private static double BoundaryModeScore(BoundaryMode mode) => mode switch
-    {
-        BoundaryMode.ContinentContinentCollision => 1.0,
-        BoundaryMode.Transpression => 0.88,
-        BoundaryMode.AccretionaryBoundary => 0.54,
-        _ => 0.0
-    };
-
-    private static double NonCoastalPreference(CrustKind crust, CoastalZoneKind coastal, BoundaryMode mode, double boundaryProximity)
-    {
-        if (crust == CrustKind.Arc || coastal == CoastalZoneKind.ActiveMargin)
-            return 0.86 + boundaryProximity * 0.16;
-
-        return coastal switch
-        {
-            CoastalZoneKind.None => 1.0,
-            CoastalZoneKind.PassiveMargin => mode is BoundaryMode.ContinentContinentCollision or BoundaryMode.Transpression ? 0.70 : 0.35,
-            CoastalZoneKind.Shelf or CoastalZoneKind.Slope => mode == BoundaryMode.AccretionaryBoundary ? 0.62 : 0.34,
-            CoastalZoneKind.ShallowSea => 0.22,
-            _ => 0.65
-        };
-    }
-
-    private static bool IsBasinLike(CrustKind crust, CoastalZoneKind coastal, double boundaryDistance, double supportRadius)
-    {
-        if (boundaryDistance <= supportRadius * 0.40)
-            return false;
-
-        return crust == CrustKind.Rift ||
-               coastal is CoastalZoneKind.Shelf or CoastalZoneKind.Slope or CoastalZoneKind.PassiveMargin or CoastalZoneKind.ShallowSea;
-    }
-
-    private static bool IsOrogenSupportMode(BoundaryMode mode) =>
-        mode is BoundaryMode.ContinentContinentCollision or BoundaryMode.Transpression or BoundaryMode.AccretionaryBoundary;
-
-    private static double SupportRadius(MapMask mask) => Math.Clamp(mask.Width * 0.065, 6.0, 28.0);
-
-    private static int NeighborCount(GridPoint point, IReadOnlySet<GridPoint> points, IGridTopology topology) =>
-        topology.GetNeighbors8(point).Count(points.Contains);
-
-    private static IEnumerable<GridPoint> PointsInRadius(GridPoint center, int radius, IGridTopology topology)
-    {
-        for (var dy = -radius; dy <= radius; dy++)
-        {
-            for (var dx = -radius; dx <= radius; dx++)
-            {
-                if (dx * dx + dy * dy > radius * radius)
-                    continue;
-
-                if (topology.TryResolve(center, dx, dy, out var point))
-                    yield return point;
-            }
-        }
-    }
-    private static IEnumerable<(GridPoint Point, double Cost)> Neighbors8WithCost(GridPoint point, IGridTopology topology)
-    {
-        foreach (var neighbor in topology.GetNeighbors8(point))
-        {
-            var dx = GridTopologyMath.WrappedDeltaX(topology, neighbor.X - point.X);
-            var dy = neighbor.Y - point.Y;
-            var cost = dx != 0 && dy != 0 ? 1.4142135623730951 : 1.0;
-            yield return (neighbor, cost);
-        }
-    }
-
-    private static double WrappedDistanceSquared(GridPoint a, GridPoint b, IGridTopology topology)
-    {
-        var dx = GridTopologyMath.WrappedDeltaX(topology, a.X - b.X);
-        var dy = a.Y - b.Y;
-        return dx * dx + dy * dy;
-    }
-
-    private sealed record CandidateAxis(
+    private sealed record AncientCandidate(
+        int Id,
         IReadOnlyList<GridPoint> Points,
-        double Age,
-        double Activity,
-        int? SourceLineamentId,
-        int? SourceBoundarySegmentId,
-        bool IsHistorical)
-    {
-        public int Seed => SourceBoundarySegmentId ?? SourceLineamentId ?? 0;
-    }
-
-    private readonly record struct ScoredPoint(GridPoint Point, double Score, double BoundaryDistance, int LandmassId);
-
-    private sealed record ValidatedSegment(IReadOnlyList<GridPoint> Points, double MeanScore, double Activity, double BaseWidth);
-
-    private sealed record BoundaryQueueItem(GridPoint Point, double Distance, BoundaryMode Mode, double Activity, int SegmentId);
-
-    private sealed record BoundarySupportMap(double[] Distance, double[] Activity, int[] SegmentId, BoundaryMode[] Mode);
+        double AgeMa,
+        OrogenicEpoch Epoch,
+        OrogenStyle Style,
+        bool IsInterCratonic,
+        double Intensity,
+        int? SourceLineamentId);
 }

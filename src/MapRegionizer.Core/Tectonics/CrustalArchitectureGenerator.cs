@@ -86,6 +86,7 @@ internal sealed class CrustalArchitectureGenerator
 
         var cratonId = new int[length];
         var continentalBlockId = new int[length];
+        var cratonShieldExposure = new double[length];
         var cratons = BuildCratonsAndBlocks(
             mask,
             spatialContext,
@@ -97,6 +98,7 @@ internal sealed class CrustalArchitectureGenerator
             baseDomain,
             cratonId,
             continentalBlockId,
+            cratonShieldExposure,
             meanCellKm,
             options,
             spatialNoiseSeed);
@@ -121,7 +123,8 @@ internal sealed class CrustalArchitectureGenerator
             baseDomain,
             landComponentId,
             cratonId,
-            continentalBlockId);
+            continentalBlockId,
+            cratonShieldExposure);
     }
 
     private static bool[] BuildOceanMask(
@@ -510,6 +513,7 @@ internal sealed class CrustalArchitectureGenerator
         byte[] baseDomain,
         int[] cratonId,
         int[] continentalBlockId,
+        double[] cratonShieldExposure,
         double meanCellKm,
         TectonicPlateGenerationOptions options,
         int seed)
@@ -522,6 +526,23 @@ internal sealed class CrustalArchitectureGenerator
         var nextCratonId = 1;
         var marginAssignments = new List<(List<int> Cells, int[] OwnerCraton, List<int> LocalCratonIds, GridPoint PrimaryNucleus)>();
 
+        var effectiveCoverage = options.CratonCoverageFactor <= 0.0 || options.CratonCoverageFactor >= 1.0
+            ? options.CratonCoverageFactor
+            : options.PlanetProfile switch
+            {
+                TectonicPlanetProfile.AncientCratonic => Math.Clamp(options.CratonCoverageFactor * 1.15, 0.0, 0.90),
+                TectonicPlanetProfile.YoungActive => Math.Clamp(options.CratonCoverageFactor * 0.85, 0.05, 0.90),
+                _ => options.CratonCoverageFactor
+            };
+        var effectiveShieldRatio = options.ShieldExposureRatio <= 0.0 || options.ShieldExposureRatio >= 1.0
+            ? options.ShieldExposureRatio
+            : options.PlanetProfile switch
+            {
+                TectonicPlanetProfile.AncientCratonic => Math.Clamp(options.ShieldExposureRatio * 1.18, 0.05, 0.85),
+                TectonicPlanetProfile.YoungActive => Math.Clamp(options.ShieldExposureRatio * 0.85, 0.05, 0.85),
+                _ => options.ShieldExposureRatio
+            };
+
         var majorContinents = landComponents
             .Where(c => c.IsMajorContinent)
             .OrderByDescending(c => c.AreaKm2)
@@ -529,7 +550,7 @@ internal sealed class CrustalArchitectureGenerator
             .ToArray();
 
         // Pass 1: assign all craton cores (IDs strictly in 1..cratons.Count) across all major continents.
-        if (options.CratonCoverageFactor > 0.0)
+        if (effectiveCoverage > 0.0)
         {
             foreach (var continent in majorContinents)
             {
@@ -626,7 +647,7 @@ internal sealed class CrustalArchitectureGenerator
                     return cmp != 0 ? cmp : a.Index.CompareTo(b.Index);
                 });
 
-                var targetCratonAreaKm2 = continent.AreaKm2 * options.CratonCoverageFactor;
+                var targetCratonAreaKm2 = continent.AreaKm2 * effectiveCoverage;
                 var accumulatedArea = 0.0;
                 foreach (var entry in scored)
                 {
@@ -686,6 +707,33 @@ internal sealed class CrustalArchitectureGenerator
             });
         }
 
+        // Compute smooth crystalline shield vs platform cover exposure inside cratons.
+        if (finalizedCratons.Count > 0)
+        {
+            var shieldAreas = BuildCratonShieldExposure(
+                width,
+                height,
+                spatialContext,
+                topology,
+                rows,
+                distanceToWaterKm,
+                majorContinents,
+                componentCells,
+                cratonId,
+                finalizedCratons,
+                cratonShieldExposure,
+                meanCellKm,
+                effectiveShieldRatio,
+                seed);
+
+            for (var i = 0; i < finalizedCratons.Count; i++)
+            {
+                var craton = finalizedCratons[i];
+                var isShieldDominant = craton.AreaKm2 > 0.0 && shieldAreas[craton.Id] >= craton.AreaKm2 * 0.5;
+                finalizedCratons[i] = craton with { IsShieldDominant = isShieldDominant };
+            }
+        }
+
         // Ensure remaining non-major land components (microcontinents / islands) get deterministic continental block IDs.
         foreach (var comp in landComponents)
         {
@@ -705,6 +753,165 @@ internal sealed class CrustalArchitectureGenerator
         }
 
         return finalizedCratons;
+    }
+
+    private static double[] BuildCratonShieldExposure(
+        int width,
+        int height,
+        MapSpatialContext? spatialContext,
+        IGridTopology topology,
+        CellMetricRow[] rows,
+        double[] distanceToWaterKm,
+        ContinentalComponent[] majorContinents,
+        List<int>[] componentCells,
+        int[] cratonId,
+        List<CratonCore> cratons,
+        double[] cratonShieldExposure,
+        double meanCellKm,
+        double targetShieldRatio,
+        int seed)
+    {
+        var shieldAreaByCraton = new double[cratons.Count + 1];
+        var cratonById = new CratonCore[cratons.Count + 1];
+        var tiltXByCraton = new double[cratons.Count + 1];
+        var tiltYByCraton = new double[cratons.Count + 1];
+        var radiusKmByCraton = new double[cratons.Count + 1];
+
+        foreach (var craton in cratons)
+        {
+            cratonById[craton.Id] = craton;
+            var angle = TectonicNoise.Hash01(craton.Id, craton.Center.X, unchecked(seed ^ 0x4519)) * Math.PI * 2.0;
+            tiltXByCraton[craton.Id] = Math.Cos(angle);
+            tiltYByCraton[craton.Id] = Math.Sin(angle);
+            radiusKmByCraton[craton.Id] = Math.Max(meanCellKm * 2.0, Math.Sqrt(Math.Max(1.0, craton.AreaKm2) / Math.PI));
+        }
+
+        foreach (var continent in majorContinents)
+        {
+            var cells = componentCells[continent.Id];
+            var cratonCells = new List<int>(cells.Count);
+            var maxDepthKm = 0.0;
+            var totalCratonAreaKm2 = 0.0;
+
+            foreach (var idx in cells)
+            {
+                if (cratonId[idx] <= 0)
+                    continue;
+
+                cratonCells.Add(idx);
+                totalCratonAreaKm2 += rows[idx / width].AreaKm2;
+                if (distanceToWaterKm[idx] > maxDepthKm)
+                    maxDepthKm = distanceToWaterKm[idx];
+            }
+
+            if (cratonCells.Count == 0)
+                continue;
+
+            if (targetShieldRatio <= 0.0)
+            {
+                foreach (var idx in cratonCells)
+                    cratonShieldExposure[idx] = 0.0;
+                continue;
+            }
+
+            if (targetShieldRatio >= 1.0)
+            {
+                foreach (var idx in cratonCells)
+                {
+                    cratonShieldExposure[idx] = 1.0;
+                    shieldAreaByCraton[cratonId[idx]] += rows[idx / width].AreaKm2;
+                }
+
+                continue;
+            }
+
+            var wavelengthKm = Math.Max(meanCellKm * 8.0, Math.Sqrt(Math.Max(1.0, continent.AreaKm2)) * 0.42);
+            var shieldNoiseSeed = unchecked(seed ^ (continent.Id * 9157) ^ 0x6113);
+            var scored = new List<(int Index, double Raw, double AreaKm2)>(cratonCells.Count);
+            var minRaw = double.PositiveInfinity;
+            var maxRaw = double.NegativeInfinity;
+
+            foreach (var idx in cratonCells)
+            {
+                var x = idx % width;
+                var y = idx / width;
+                var cid = cratonId[idx];
+                var craton = cratonById[cid];
+
+                var field = TectonicNoise.SamplePhysicalField(
+                    spatialContext,
+                    topology,
+                    rows,
+                    width,
+                    height,
+                    x,
+                    y,
+                    wavelengthKm,
+                    shieldNoiseSeed,
+                    octaves: 3);
+
+                // Smooth regional isostatic tilt across each craton core produces coherent exposed shields on one flank
+                // and sediment-covered platform basins on the opposite flank (analogous to Fennoscandia vs Russian Platform).
+                var dxKm = GridTopologyMath.WrappedDeltaX(topology, x - craton.Center.X) * rows[y].StepXKm;
+                var dyKm = (y - craton.Center.Y) * rows[y].StepYKm;
+                var proj = (dxKm * tiltXByCraton[cid] + dyKm * tiltYByCraton[cid]) / Math.Max(1.0, radiusKmByCraton[cid] * 2.0);
+                var tilt = Math.Clamp(0.5 + proj, 0.0, 1.0);
+                var ageFactor = Math.Clamp((craton.FormationAgeMa - 1800.0) / 1800.0, 0.0, 1.0);
+                var interiorFactor = maxDepthKm > 1e-6 ? Math.Clamp(distanceToWaterKm[idx] / maxDepthKm, 0.0, 1.0) : 0.5;
+
+                var raw = 0.58 * field + 0.24 * tilt + 0.10 * ageFactor + 0.08 * interiorFactor;
+                if (raw < minRaw)
+                    minRaw = raw;
+                if (raw > maxRaw)
+                    maxRaw = raw;
+
+                scored.Add((idx, raw, rows[y].AreaKm2));
+            }
+
+            scored.Sort((a, b) =>
+            {
+                var cmp = b.Raw.CompareTo(a.Raw);
+                return cmp != 0 ? cmp : a.Index.CompareTo(b.Index);
+            });
+
+            var targetShieldAreaKm2 = totalCratonAreaKm2 * targetShieldRatio;
+            var accumulated = 0.0;
+            var shieldCutoffIndex = 0;
+            for (var i = 0; i < scored.Count; i++)
+            {
+                if (accumulated >= targetShieldAreaKm2 && i > 0)
+                    break;
+
+                accumulated += scored[i].AreaKm2;
+                shieldCutoffIndex = i + 1;
+            }
+
+            // Guarantee both shield and platform cells on multi-cell cratons when 0 < ratio < 1.
+            if (scored.Count >= 2)
+                shieldCutoffIndex = Math.Clamp(shieldCutoffIndex, 1, scored.Count - 1);
+
+            var threshold = scored[Math.Clamp(shieldCutoffIndex - 1, 0, scored.Count - 1)].Raw;
+            var upperSpan = Math.Max(1e-4, maxRaw - threshold);
+            var lowerSpan = Math.Max(1e-4, threshold - minRaw);
+
+            for (var i = 0; i < scored.Count; i++)
+            {
+                var entry = scored[i];
+                if (i < shieldCutoffIndex)
+                {
+                    var norm = Math.Clamp((entry.Raw - threshold) / upperSpan, 0.0, 1.0);
+                    cratonShieldExposure[entry.Index] = 0.5 + 0.5 * TectonicNoise.SmoothStep(norm);
+                    shieldAreaByCraton[cratonId[entry.Index]] += entry.AreaKm2;
+                }
+                else
+                {
+                    var norm = Math.Clamp((threshold - entry.Raw) / lowerSpan, 0.0, 1.0);
+                    cratonShieldExposure[entry.Index] = 0.499 * (1.0 - TectonicNoise.SmoothStep(norm));
+                }
+            }
+        }
+
+        return shieldAreaByCraton;
     }
 
     private static List<GridPoint> PlaceCratonNuclei(

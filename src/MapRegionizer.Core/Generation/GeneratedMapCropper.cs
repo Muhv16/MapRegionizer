@@ -511,7 +511,92 @@ internal static class GeneratedMapCropper
             .ToArray();
         var cratons = source.CratonCenters.Where(point => IsInside(point, arrays.OffsetX, arrays.OffsetY, requested)).Select(point => Translate(point, arrays.OffsetX, arrays.OffsetY)).ToArray();
         var hotspots = source.Hotspots.Where(point => IsInside(point, arrays.OffsetX, arrays.OffsetY, requested)).Select(point => Translate(point, arrays.OffsetX, arrays.OffsetY)).ToArray();
-        return new TectonicHistory(requested.Width, requested.Height, lineaments, events, cratons, hotspots);
+
+        IReadOnlyList<MantlePlumeTrack>? plumeTracks = null;
+        if (source.PlumeTracks is not null)
+        {
+            var croppedTracks = new List<MantlePlumeTrack>(source.PlumeTracks.Count);
+            foreach (var track in source.PlumeTracks)
+            {
+                var pts = new List<GridPoint>(track.TrackPoints.Count);
+                var ages = new List<double>(track.TrackAgesMa.Count);
+                var count = Math.Min(track.TrackPoints.Count, track.TrackAgesMa.Count);
+                for (var i = 0; i < count; i++)
+                {
+                    if (!IsInside(track.TrackPoints[i], arrays.OffsetX, arrays.OffsetY, requested))
+                        continue;
+
+                    pts.Add(Translate(track.TrackPoints[i], arrays.OffsetX, arrays.OffsetY));
+                    ages.Add(track.TrackAgesMa[i]);
+                }
+
+                if (pts.Count == 0)
+                    continue;
+
+                var activeCenter = IsInside(track.ActiveCenter, arrays.OffsetX, arrays.OffsetY, requested)
+                    ? Translate(track.ActiveCenter, arrays.OffsetX, arrays.OffsetY)
+                    : pts[0];
+                croppedTracks.Add(track with
+                {
+                    ActiveCenter = activeCenter,
+                    TrackPoints = pts,
+                    TrackAgesMa = ages
+                });
+            }
+
+            plumeTracks = croppedTracks;
+        }
+
+        var lips = source.LargeIgneousProvinces?
+            .Where(lip => IsInside(lip.Center, arrays.OffsetX, arrays.OffsetY, requested))
+            .Select(lip => lip with { Center = Translate(lip.Center, arrays.OffsetX, arrays.OffsetY) })
+            .ToArray();
+
+        var datedSutures = source.DatedSutures?
+            .Select(suture => suture with
+            {
+                Points = suture.Points
+                    .Where(point => IsInside(point, arrays.OffsetX, arrays.OffsetY, requested))
+                    .Select(point => Translate(point, arrays.OffsetX, arrays.OffsetY))
+                    .ToArray()
+            })
+            .Where(suture => suture.Points.Count > 0)
+            .ToArray();
+
+        var greenstoneBelts = source.GreenstoneBelts?
+            .Select(belt => belt with
+            {
+                Points = belt.Points
+                    .Where(point => IsInside(point, arrays.OffsetX, arrays.OffsetY, requested))
+                    .Select(point => Translate(point, arrays.OffsetX, arrays.OffsetY))
+                    .ToArray()
+            })
+            .Where(belt => belt.Points.Count > 0)
+            .ToArray();
+
+        var aulacogens = source.Aulacogens?
+            .Select(aulacogen => aulacogen with
+            {
+                Points = aulacogen.Points
+                    .Where(point => IsInside(point, arrays.OffsetX, arrays.OffsetY, requested))
+                    .Select(point => Translate(point, arrays.OffsetX, arrays.OffsetY))
+                    .ToArray()
+            })
+            .Where(aulacogen => aulacogen.Points.Count > 0)
+            .ToArray();
+
+        return new TectonicHistory(
+            requested.Width,
+            requested.Height,
+            lineaments,
+            events,
+            cratons,
+            hotspots,
+            plumeTracks,
+            lips,
+            datedSutures,
+            greenstoneBelts,
+            aulacogens);
     }
 
     private static CrustFieldMap? CropCrustFields(CrustFieldMap? source, MapGenerationContext context, RequestedDomain requested)
@@ -586,12 +671,48 @@ internal static class GeneratedMapCropper
         var arrays = CropOffsets(source.Width, source.Height, context, requested);
         var provinces = source.Provinces.Select(province => province with
         {
-            AxisPoints = province.AxisPoints.Where(point => IsInside(point, arrays.OffsetX, arrays.OffsetY, requested)).Select(point => Translate(point, arrays.OffsetX, arrays.OffsetY)).ToArray()
+            AxisPoints = province.AxisPoints.Where(point => IsInside(point, arrays.OffsetX, arrays.OffsetY, requested)).Select(point => Translate(point, arrays.OffsetX, arrays.OffsetY)).ToArray(),
+            SuturePoints = province.SuturePoints is null
+                ? null
+                : province.SuturePoints
+                    .Where(point => IsInside(point, arrays.OffsetX, arrays.OffsetY, requested))
+                    .Select(point => Translate(point, arrays.OffsetX, arrays.OffsetY))
+                    .ToArray()
         }).Where(province => province.AxisPoints.Count > 0).ToArray();
-        return new OrogenProvinceMap(requested.Width, requested.Height, provinces,
+
+        var survivingIds = provinces.Select(p => p.Id).ToHashSet();
+        var provinceId = Crop(source.ProvinceIdSpan, source.Width, arrays);
+        var ageMa = Crop(source.AgeMaSpan, source.Width, arrays);
+        var epoch = Crop(source.EpochSpan, source.Width, arrays);
+        var style = Crop(source.StyleSpan, source.Width, arrays);
+        var exhumationLevel = Crop(source.ExhumationLevelSpan, source.Width, arrays);
+        var ophioliteSuture = Crop(source.OphioliteSutureSpan, source.Width, arrays);
+
+        for (var i = 0; i < provinceId.Length; i++)
+        {
+            if (provinceId[i] > 0 && !survivingIds.Contains(provinceId[i]))
+            {
+                provinceId[i] = 0;
+                ageMa[i] = double.NaN;
+                epoch[i] = (byte)OrogenicEpoch.None;
+                style[i] = (byte)OrogenStyle.None;
+                exhumationLevel[i] = 0.0;
+            }
+        }
+
+        return new OrogenProvinceMap(
+            requested.Width,
+            requested.Height,
+            provinces,
             Crop(source.InfluenceSpan, source.Width, arrays),
             Crop(source.StrengthSpan, source.Width, arrays),
-            Crop(source.AxisSpan, source.Width, arrays));
+            Crop(source.AxisSpan, source.Width, arrays),
+            provinceId,
+            ageMa,
+            epoch,
+            style,
+            exhumationLevel,
+            ophioliteSuture);
     }
 
     private static RiftProvinceMap? CropRiftProvinces(RiftProvinceMap? source, MapGenerationContext context, RequestedDomain requested)
@@ -629,6 +750,7 @@ internal static class GeneratedMapCropper
         var landComponentId = Crop(source.LandComponentIdSpan, source.Width, arrays);
         var cratonId = Crop(source.CratonIdSpan, source.Width, arrays);
         var continentalBlockId = Crop(source.ContinentalBlockIdSpan, source.Width, arrays);
+        var cratonShieldExposure = Crop(source.CratonShieldExposureSpan, source.Width, arrays);
         var workingRows = Tectonics.TectonicSpatialMath.BuildRowMetrics(context.SpatialContext, source.Width, source.Height);
 
         var compCounts = new Dictionary<int, int>();
@@ -710,7 +832,8 @@ internal static class GeneratedMapCropper
             baseDomain,
             landComponentId,
             cratonId,
-            continentalBlockId);
+            continentalBlockId,
+            cratonShieldExposure);
     }
 
     private static WaterBodyTopology? CropWaterTopology(WaterBodyTopology? source, MapGenerationContext context, RequestedDomain requested)

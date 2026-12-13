@@ -136,20 +136,126 @@ public sealed record PlateBoundary(
     IReadOnlyList<PlateBoundarySegment>? Segments = null,
     IReadOnlyList<int>? SegmentIds = null);
 
-/// <summary>Simulated ancient geological lineaments, events, cratons, and mantle hotspots.</summary>
+/// <summary>Simulated ancient geological lineaments, events, cratons, mantle plume tracks, LIPs, dated sutures, and aulacogens.</summary>
 /// <param name="Width">Grid width in cells.</param>
 /// <param name="Height">Grid height in cells.</param>
-/// <param name="Lineaments">Ancient linear tectonic structures (sutures, paleo-orogens, rifts).</param>
+/// <param name="Lineaments">Linear tectonic structures (sutures, paleo-orogens, rifts, ridges, trenches, arcs, hotspots).</param>
 /// <param name="Events">Historical geological events.</param>
 /// <param name="CratonCenters">Grid centers of stable continental cratons.</param>
-/// <param name="Hotspots">Grid positions of mantle hotspots.</param>
+/// <param name="Hotspots">Grid positions of active mantle hotspots.</param>
+/// <param name="PlumeTracks">Optional Euler-pole-integrated mantle plume tracks with monotonic age progressions.</param>
+/// <param name="LargeIgneousProvinces">Optional continental flood basalt, oceanic plateau, alkaline-carbonatite, and kimberlite provinces.</param>
+/// <param name="DatedSutures">Optional Wilson-cycle dated inter-cratonic and accretionary fold-belt sutures.</param>
+/// <param name="GreenstoneBelts">Optional Archean greenstone belt traces hosted inside ancient craton cores.</param>
+/// <param name="Aulacogens">Optional ancient failed rift arms extending inland from passive-margin embayments.</param>
 public sealed record TectonicHistory(
     int Width,
     int Height,
     IReadOnlyList<TectonicLineament> Lineaments,
     IReadOnlyList<TectonicEvent> Events,
     IReadOnlyList<GridPoint> CratonCenters,
-    IReadOnlyList<GridPoint> Hotspots);
+    IReadOnlyList<GridPoint> Hotspots,
+    IReadOnlyList<MantlePlumeTrack>? PlumeTracks = null,
+    IReadOnlyList<LargeIgneousProvince>? LargeIgneousProvinces = null,
+    IReadOnlyList<DatedPaleoSuture>? DatedSutures = null,
+    IReadOnlyList<GreenstoneBeltTrace>? GreenstoneBelts = null,
+    IReadOnlyList<AncientAulacogen>? Aulacogens = null);
+
+/// <summary>Mantle plume hotspot and its age-progressive volcanic track integrated along plate kinematics.</summary>
+/// <param name="Id">Unique plume track identifier.</param>
+/// <param name="ActiveCenter">Present-day active hotspot center (<c>Age = 0 Ma</c>).</param>
+/// <param name="PlateId">Tectonic plate currently overriding the plume.</param>
+/// <param name="TrackPoints">Ordered grid cells from youngest (<paramref name="ActiveCenter"/>) to oldest along plate drift.</param>
+/// <param name="TrackAgesMa">Monotonically non-decreasing volcanic ages in Ma aligned 1:1 with <paramref name="TrackPoints"/>.</param>
+/// <param name="Intensity">Normalized mantle plume thermal and magmatic intensity.</param>
+public sealed record MantlePlumeTrack(
+    int Id,
+    GridPoint ActiveCenter,
+    TectonicPlateId PlateId,
+    IReadOnlyList<GridPoint> TrackPoints,
+    IReadOnlyList<double> TrackAgesMa,
+    double Intensity);
+
+/// <summary>Classification of a large igneous province or intraplate deep-mantle magmatic complex.</summary>
+public enum LargeIgneousProvinceKind : byte
+{
+    /// <summary>Continental flood-basalt (trap) province such as Siberian or Deccan traps.</summary>
+    ContinentalFloodBasalt = 0,
+    /// <summary>Thickened oceanic basaltic plateau such as Ontong Java.</summary>
+    OceanicPlateau = 1,
+    /// <summary>Alkaline-carbonatite intrusive complex along craton margins or aulacogens.</summary>
+    AlkalineCarbonatiteComplex = 2,
+    /// <summary>Deep-mantle kimberlite pipe field hosted on a thick cold cratonic lithospheric keel.</summary>
+    KimberliteField = 3
+}
+
+/// <summary>Large igneous province, oceanic plateau, alkaline-carbonatite complex, or kimberlite field.</summary>
+/// <param name="Id">Unique province identifier.</param>
+/// <param name="Center">Representative grid cell of the magmatic province.</param>
+/// <param name="AgeMa">Emplacement age in Ma.</param>
+/// <param name="RadiusKm">Physical radius of magmatic influence in kilometers.</param>
+/// <param name="IsContinental">Whether the province is emplaced on continental crust.</param>
+/// <param name="Kind">Province structural classification.</param>
+/// <param name="MagmatismKind">Dominant magmatic association.</param>
+/// <param name="Intensity">Normalized magmatic intensity in <c>(0, 1.5]</c>.</param>
+public sealed record LargeIgneousProvince(
+    int Id,
+    GridPoint Center,
+    double AgeMa,
+    double RadiusKm,
+    bool IsContinental,
+    LargeIgneousProvinceKind Kind,
+    MagmatismKind MagmatismKind,
+    double Intensity);
+
+/// <summary>Wilson-cycle dated ancient continental suture or accretionary fold-belt axis.</summary>
+/// <param name="Id">Unique dated suture identifier.</param>
+/// <param name="SourceArchitectureSutureId">Source <see cref="PaleoSutureCandidate.Id"/>, if directly derived from one.</param>
+/// <param name="Points">Ordered grid cells along the dated suture or accretionary axis.</param>
+/// <param name="Epoch">Orogenic epoch of suture closure or accretion.</param>
+/// <param name="Style">Tectonic style of the ancient belt.</param>
+/// <param name="AgeMa">Formation age in Ma.</param>
+/// <param name="IsInterCratonic">Whether the suture separates two ancient craton cores.</param>
+/// <param name="Intensity">Normalized tectonic intensity.</param>
+/// <param name="SourceLineamentId">Corresponding <see cref="TectonicLineament.Id"/>, if exported as a lineament.</param>
+public sealed record DatedPaleoSuture(
+    int Id,
+    int? SourceArchitectureSutureId,
+    IReadOnlyList<GridPoint> Points,
+    OrogenicEpoch Epoch,
+    OrogenStyle Style,
+    double AgeMa,
+    bool IsInterCratonic,
+    double Intensity,
+    int? SourceLineamentId = null);
+
+/// <summary>Archean or early Paleoproterozoic greenstone belt trace hosted inside an ancient craton core.</summary>
+/// <param name="Id">Unique greenstone belt identifier.</param>
+/// <param name="CratonId">Host <see cref="CratonCore.Id"/>.</param>
+/// <param name="Points">Ordered grid cells along the greenstone belt.</param>
+/// <param name="AgeMa">Formation age in Ma (typically <c>2500..3600 Ma</c>).</param>
+/// <param name="Intensity">Normalized geological prominence.</param>
+public sealed record GreenstoneBeltTrace(
+    int Id,
+    int CratonId,
+    IReadOnlyList<GridPoint> Points,
+    double AgeMa,
+    double Intensity);
+
+/// <summary>Ancient failed continental rift arm (aulacogen) extending inland from a passive-margin embayment.</summary>
+/// <param name="Id">Unique aulacogen identifier.</param>
+/// <param name="Points">Ordered grid cells tracing the aulacogen inland from the coast.</param>
+/// <param name="AgeMa">Rifting age in Ma (typically <c>150..1200 Ma</c>).</param>
+/// <param name="WidthKm">Characteristic physical half-width in kilometers.</param>
+/// <param name="Intensity">Normalized extensional intensity.</param>
+/// <param name="SourceLineamentId">Corresponding <see cref="TectonicLineament.Id"/>, if exported as a lineament.</param>
+public sealed record AncientAulacogen(
+    int Id,
+    IReadOnlyList<GridPoint> Points,
+    double AgeMa,
+    double WidthKm,
+    double Intensity,
+    int? SourceLineamentId = null);
 
 /// <summary>Linear ancient tectonic structure recorded in <see cref="TectonicHistory"/>.</summary>
 /// <param name="Id">Unique lineament identifier.</param>

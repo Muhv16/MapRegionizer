@@ -76,6 +76,7 @@ public sealed class CrustalArchitectureMap
     private readonly int[] _landComponentId;
     private readonly int[] _cratonId;
     private readonly int[] _continentalBlockId;
+    private readonly double[] _cratonShieldExposure;
 
     /// <summary>Grid width in cells.</summary>
     public int Width { get; }
@@ -101,7 +102,8 @@ public sealed class CrustalArchitectureMap
         byte[] baseDomain,
         int[] landComponentId,
         int[] cratonId,
-        int[] continentalBlockId)
+        int[] continentalBlockId,
+        double[]? cratonShieldExposure = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
@@ -117,6 +119,8 @@ public sealed class CrustalArchitectureMap
         ValidateLength(landComponentId, expectedLength, nameof(landComponentId));
         ValidateLength(cratonId, expectedLength, nameof(cratonId));
         ValidateLength(continentalBlockId, expectedLength, nameof(continentalBlockId));
+        cratonShieldExposure ??= new double[expectedLength];
+        ValidateLength(cratonShieldExposure, expectedLength, nameof(cratonShieldExposure));
 
         Width = width;
         Height = height;
@@ -130,6 +134,7 @@ public sealed class CrustalArchitectureMap
         _landComponentId = landComponentId;
         _cratonId = cratonId;
         _continentalBlockId = continentalBlockId;
+        _cratonShieldExposure = cratonShieldExposure;
     }
 
     /// <summary>Returns physical distance in kilometers from the nearest continental/land cell at <c>(x, y)</c>.</summary>
@@ -167,6 +172,31 @@ public sealed class CrustalArchitectureMap
     /// <summary>Returns the 1-based continental crustal block ID at <paramref name="point"/>, or <c>0</c> on oceanic water.</summary>
     public int GetContinentalBlockId(GridPoint point) => GetContinentalBlockId(point.X, point.Y);
 
+    /// <summary>Returns normalized crystalline shield exposure in <c>[0, 1]</c> at <c>(x, y)</c> (<c>&gt;= 0.5</c> denotes exposed shield within a craton; <c>0</c> outside cratons).</summary>
+    public double GetCratonShieldExposure(int x, int y) => _cratonShieldExposure[y * Width + x];
+    /// <summary>Returns normalized crystalline shield exposure in <c>[0, 1]</c> at <paramref name="point"/>.</summary>
+    public double GetCratonShieldExposure(GridPoint point) => GetCratonShieldExposure(point.X, point.Y);
+
+    /// <summary>Returns <see langword="true"/> when <c>(x, y)</c> belongs to an exposed crystalline craton shield.</summary>
+    public bool IsCratonShield(int x, int y)
+    {
+        var idx = y * Width + x;
+        return _cratonId[idx] > 0 && _cratonShieldExposure[idx] >= 0.5;
+    }
+
+    /// <summary>Returns <see langword="true"/> when <paramref name="point"/> belongs to an exposed crystalline craton shield.</summary>
+    public bool IsCratonShield(GridPoint point) => IsCratonShield(point.X, point.Y);
+
+    /// <summary>Returns <see langword="true"/> when <c>(x, y)</c> belongs to a sediment-covered craton platform.</summary>
+    public bool IsCratonPlatform(int x, int y)
+    {
+        var idx = y * Width + x;
+        return _cratonId[idx] > 0 && _cratonShieldExposure[idx] < 0.5;
+    }
+
+    /// <summary>Returns <see langword="true"/> when <paramref name="point"/> belongs to a sediment-covered craton platform.</summary>
+    public bool IsCratonPlatform(GridPoint point) => IsCratonPlatform(point.X, point.Y);
+
     /// <summary>Row-major span of physical distances to land in kilometers.</summary>
     public ReadOnlySpan<double> DistanceToLandKmSpan => _distanceToLandKm;
     /// <summary>Row-major span of physical distances to oceanic water in kilometers.</summary>
@@ -181,6 +211,8 @@ public sealed class CrustalArchitectureMap
     public ReadOnlySpan<int> CratonIdSpan => _cratonId;
     /// <summary>Row-major span of continental crustal block IDs.</summary>
     public ReadOnlySpan<int> ContinentalBlockIdSpan => _continentalBlockId;
+    /// <summary>Row-major span of normalized craton shield exposure values in <c>[0, 1]</c>.</summary>
+    public ReadOnlySpan<double> CratonShieldExposureSpan => _cratonShieldExposure;
 
     private static void ValidateLength<T>(T[] array, int expectedLength, string parameterName)
     {

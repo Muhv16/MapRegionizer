@@ -270,7 +270,7 @@ public sealed class HydrologySimulationContractTests
             {
                 BaseRainfallEfficiency = 0.30,
                 ContinentalDrying = 0.08,
-                OceanEvaporation = 0.65
+                OceanEvaporation = 1.50
             }
         };
 
@@ -281,7 +281,8 @@ public sealed class HydrologySimulationContractTests
             {
                 BaseRainfallEfficiency = 0.05,
                 ContinentalDrying = 0.78,
-                OceanEvaporation = 0.14
+                OceanEvaporation = 0.14,
+                MonsoonRainStrength = 0.08
             }
         };
 

@@ -1,10 +1,25 @@
 namespace MapRegionizer.Core.Options;
 
+/// <summary>Macro-geological planetary profile governing Wilson-cycle age distributions and cratonic maturity.</summary>
+public enum TectonicPlanetProfile
+{
+    /// <summary>Balanced Earth-like distribution of cratons, Phanerozoic fold belts, active margins, and LIPs.</summary>
+    EarthLike,
+    /// <summary>Younger, more tectonically active planet with younger fold belts, stronger volcanism, and more LIPs.</summary>
+    YoungActive,
+    /// <summary>Older, heavily stabilized cratonic planet with more Precambrian/Paleozoic fold belts and deep keels.</summary>
+    AncientCratonic,
+    /// <summary>Direct parameter control without planetary profile biases.</summary>
+    Custom
+}
+
 /// <summary>
 /// Options controlling tectonic plate partitioning, boundary noise, microplates, historical tectonics, and geometry validation.
 /// </summary>
 public sealed class TectonicPlateGenerationOptions
 {
+    /// <summary>Macro-geological planetary profile controlling age distributions and cratonic maturity (default: <see cref="TectonicPlanetProfile.EarthLike"/>).</summary>
+    public TectonicPlanetProfile PlanetProfile { get; init; } = TectonicPlanetProfile.EarthLike;
     /// <summary>Target tectonic plate count (&gt; 0), or <see langword="null"/> for automatic sizing from grid dimensions.</summary>
     public int? PlateCount { get; init; }
     /// <summary>Fraction of plate seeds initialized as continental plates in <c>[0, 1]</c> (default: <c>0.4</c>).</summary>
@@ -51,11 +66,16 @@ public sealed class TectonicPlateGenerationOptions
     public double CratonCoverageFactor { get; init; } = 0.55;
     /// <summary>Target fraction of craton cores dominated by exposed shields versus sediment-covered platforms in <c>[0, 1]</c> (default: <c>0.35</c>).</summary>
     public double ShieldExposureRatio { get; init; } = 0.35;
+    /// <summary>Multiplier controlling the density and preservation of ancient pre-Alpine fold belts (&gt;= 0, default: <c>1.0</c>).</summary>
+    public double AncientFoldBeltDensity { get; init; } = 1.0;
+    /// <summary>Target count of large igneous provinces and intraplate complexes (&gt;= 0), or <see langword="null"/> for automatic sizing.</summary>
+    public int? LargeIgneousProvinceCount { get; init; }
 
     /// <summary>Validates all option bounds and cross-property invariants.</summary>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when any property is outside its valid range.</exception>
     public void Validate()
     {
+        if (!Enum.IsDefined(PlanetProfile)) throw new ArgumentOutOfRangeException(nameof(PlanetProfile), "Planet profile is not defined.");
         if (PlateCount <= 0) throw new ArgumentOutOfRangeException(nameof(PlateCount), "Plate count must be greater than zero.");
         if (ContinentalSeedRatio < 0 || ContinentalSeedRatio > 1) throw new ArgumentOutOfRangeException(nameof(ContinentalSeedRatio), "Continental seed ratio must be in [0, 1].");
         if (BoundaryNoise < 0 || BoundaryNoise > 1) throw new ArgumentOutOfRangeException(nameof(BoundaryNoise), "Boundary noise must be in [0, 1].");
@@ -78,5 +98,7 @@ public sealed class TectonicPlateGenerationOptions
         if (MinPlateSizeRatio < 0 || MinPlateSizeRatio > 1) throw new ArgumentOutOfRangeException(nameof(MinPlateSizeRatio), "Min plate size ratio must be in [0, 1].");
         if (CratonCoverageFactor < 0 || CratonCoverageFactor > 1) throw new ArgumentOutOfRangeException(nameof(CratonCoverageFactor), "Craton coverage factor must be in [0, 1].");
         if (ShieldExposureRatio < 0 || ShieldExposureRatio > 1) throw new ArgumentOutOfRangeException(nameof(ShieldExposureRatio), "Shield exposure ratio must be in [0, 1].");
+        if (AncientFoldBeltDensity < 0) throw new ArgumentOutOfRangeException(nameof(AncientFoldBeltDensity), "Ancient fold belt density cannot be negative.");
+        if (LargeIgneousProvinceCount < 0) throw new ArgumentOutOfRangeException(nameof(LargeIgneousProvinceCount), "Large igneous province count cannot be negative.");
     }
 }

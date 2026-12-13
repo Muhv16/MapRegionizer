@@ -115,6 +115,29 @@ public sealed class CrustFieldMap
     }
 }
 
+/// <summary>Dominant magmatic association of a tectonic province or igneous event.</summary>
+public enum MagmatismKind : byte
+{
+    /// <summary>No significant magmatic association.</summary>
+    None = 0,
+    /// <summary>Mid-ocean ridge basaltic (MORB) spreading magmatism.</summary>
+    MidOceanRidge = 1,
+    /// <summary>Oceanic intraplate hotspot / ocean-island basalt (OIB) magmatism.</summary>
+    OceanHotspot = 2,
+    /// <summary>Subduction-related calc-alkaline volcanic and plutonic arc magmatism.</summary>
+    CalcAlkalineArc = 3,
+    /// <summary>Collisional crustal-anatexis (S-type felsic) granitic magmatism.</summary>
+    FelsicCollision = 4,
+    /// <summary>Extensional continental rift tholeiitic or bimodal magmatism.</summary>
+    TholeiiticRift = 5,
+    /// <summary>Continental or oceanic large igneous province flood-basalt trap magmatism.</summary>
+    FloodBasaltLip = 6,
+    /// <summary>Alkaline-carbonatite intrusive complex along craton rims or aulacogens.</summary>
+    AlkalineCarbonatite = 7,
+    /// <summary>Deep-mantle kimberlite or lamproite pipe field on thick cold cratonic keels.</summary>
+    Kimberlite = 8
+}
+
 /// <summary>Geological crust classification of a grid cell.</summary>
 public enum CrustKind
 {
