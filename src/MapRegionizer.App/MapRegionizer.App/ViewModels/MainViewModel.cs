@@ -1883,13 +1883,13 @@ public sealed class MainViewModel : ReactiveObject, IDisposable
         Stages.Add(CreateStage(MapStageIds.ExtractLandmasses, "StageLandmasses", MapDataKeys.Landmasses));
         Stages.Add(CreateStage(MapStageIds.ExtractWaterBodies, "StageWaterBodies", MapDataKeys.WaterBodies));
         Stages.Add(CreateStage(MapStageIds.ClassifyWaterBodies, "StageWaterBodyTopology", MapDataKeys.WaterBodyTopology));
-        Stages.Add(CreateStage(MapStageIds.GenerateTectonicHistory, "StageTectonicHistory", MapDataKeys.TectonicHistory));
-        Stages.Add(CreateStage(MapStageIds.GenerateCrustFields, "StageCrustFields", MapDataKeys.CrustFields));
         Stages.Add(CreateStage(MapStageIds.GeneratePlateDomains, "StagePlateDomains", MapDataKeys.PlateDomains));
         Stages.Add(CreateStage(MapStageIds.GenerateTectonicBoundaries, "StageTectonicBoundaries", MapDataKeys.TectonicBoundaries));
+        Stages.Add(CreateStage(MapStageIds.GenerateTectonicHistory, "StageTectonicHistory", MapDataKeys.TectonicHistory));
         Stages.Add(CreateStage(MapStageIds.GenerateOrogenProvinces, "StageOrogenProvinces", MapDataKeys.OrogenProvinces));
         Stages.Add(CreateStage(MapStageIds.GenerateRiftProvinces, "StageRiftProvinces", MapDataKeys.RiftProvinces));
         Stages.Add(CreateStage(MapStageIds.GenerateSedimentaryBasins, "StageSedimentaryBasins", MapDataKeys.SedimentaryBasins));
+        Stages.Add(CreateStage(MapStageIds.GenerateCrustFields, "StageCrustFields", MapDataKeys.CrustFields));
         Stages.Add(CreateStage(MapStageIds.GenerateTectonicFeatures, "StageTectonicFeatures", MapDataKeys.TectonicFeatures));
         Stages.Add(CreateStage(MapStageIds.GenerateElevation, "StageBaseTerrain", MapDataKeys.BaseTerrain));
         Stages.Add(CreateStage(MapStageIds.GenerateSmallLakes, "StageGeneratedLakes", MapDataKeys.GeneratedLakes));

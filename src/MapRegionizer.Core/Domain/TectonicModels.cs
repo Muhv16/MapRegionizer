@@ -475,7 +475,9 @@ public enum TectonicFeatureKind
     /// <summary>Tectonic microplate.</summary>
     Microplate,
     /// <summary>Back-arc extensional basin.</summary>
-    BackArcBasin
+    BackArcBasin,
+    /// <summary>Large igneous province, flood-basalt plateau, or intraplate deep-mantle magmatic complex.</summary>
+    LargeIgneousProvince
 }
 
 /// <summary>Classification of simulated historical tectonic events.</summary>

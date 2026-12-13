@@ -1,8 +1,9 @@
 namespace MapRegionizer.Core.Domain;
 
 /// <summary>
-/// Row-major (<c>y * Width + x</c>) rasters of crust types, coastal zones, and geological event ages (in Ma;
-/// <see cref="double.NaN"/> where an age is not applicable).
+/// Row-major (<c>y * Width + x</c>) rasters of crust types, coastal zones, geological event ages (in Ma;
+/// <see cref="double.NaN"/> where an age is not applicable), tectonic provinces, physical crustal and lithospheric
+/// thicknesses (in kilometers), magmatic associations, ophiolite suture intensities, and craton membership.
 /// </summary>
 public sealed class CrustFieldMap
 {
@@ -13,6 +14,13 @@ public sealed class CrustFieldMap
     private readonly double[] _lastRiftingAge;
     private readonly double[] _lastOrogenyAge;
     private readonly double[] _lastVolcanismAge;
+    private readonly byte[] _provinceKind;
+    private readonly double[] _crustThicknessKm;
+    private readonly double[] _lithosphereThicknessKm;
+    private readonly byte[] _magmatismKind;
+    private readonly double[] _magmatismIntensity;
+    private readonly double[] _ophioliteIntensity;
+    private readonly int[] _cratonId;
 
     /// <summary>Grid width in cells.</summary>
     public int Width { get; }
@@ -29,7 +37,14 @@ public sealed class CrustFieldMap
         double[] continentalAge,
         double[] lastRiftingAge,
         double[] lastOrogenyAge,
-        double[] lastVolcanismAge)
+        double[] lastVolcanismAge,
+        byte[]? provinceKind = null,
+        double[]? crustThicknessKm = null,
+        double[]? lithosphereThicknessKm = null,
+        byte[]? magmatismKind = null,
+        double[]? magmatismIntensity = null,
+        double[]? ophioliteIntensity = null,
+        int[]? cratonId = null)
     {
         var expectedLength = width * height;
         ValidateLength(crust, expectedLength, nameof(crust));
@@ -40,6 +55,22 @@ public sealed class CrustFieldMap
         ValidateLength(lastOrogenyAge, expectedLength, nameof(lastOrogenyAge));
         ValidateLength(lastVolcanismAge, expectedLength, nameof(lastVolcanismAge));
 
+        provinceKind ??= new byte[expectedLength];
+        crustThicknessKm ??= new double[expectedLength];
+        lithosphereThicknessKm ??= new double[expectedLength];
+        magmatismKind ??= new byte[expectedLength];
+        magmatismIntensity ??= new double[expectedLength];
+        ophioliteIntensity ??= new double[expectedLength];
+        cratonId ??= new int[expectedLength];
+
+        ValidateLength(provinceKind, expectedLength, nameof(provinceKind));
+        ValidateLength(crustThicknessKm, expectedLength, nameof(crustThicknessKm));
+        ValidateLength(lithosphereThicknessKm, expectedLength, nameof(lithosphereThicknessKm));
+        ValidateLength(magmatismKind, expectedLength, nameof(magmatismKind));
+        ValidateLength(magmatismIntensity, expectedLength, nameof(magmatismIntensity));
+        ValidateLength(ophioliteIntensity, expectedLength, nameof(ophioliteIntensity));
+        ValidateLength(cratonId, expectedLength, nameof(cratonId));
+
         Width = width;
         Height = height;
         _crust = crust;
@@ -49,6 +80,13 @@ public sealed class CrustFieldMap
         _lastRiftingAge = lastRiftingAge;
         _lastOrogenyAge = lastOrogenyAge;
         _lastVolcanismAge = lastVolcanismAge;
+        _provinceKind = provinceKind;
+        _crustThicknessKm = crustThicknessKm;
+        _lithosphereThicknessKm = lithosphereThicknessKm;
+        _magmatismKind = magmatismKind;
+        _magmatismIntensity = magmatismIntensity;
+        _ophioliteIntensity = ophioliteIntensity;
+        _cratonId = cratonId;
     }
 
     /// <summary>Returns the <see cref="CrustKind"/> at <c>(x, y)</c>.</summary>
@@ -93,6 +131,48 @@ public sealed class CrustFieldMap
     /// <summary>Returns the age in Ma since the last volcanism event at <paramref name="point"/>.</summary>
     public double GetLastVolcanismAge(GridPoint point) => GetLastVolcanismAge(point.X, point.Y);
 
+    /// <summary>Returns the authoritative <see cref="TectonicProvinceKind"/> at <c>(x, y)</c>.</summary>
+    public TectonicProvinceKind GetProvinceKind(int x, int y) => (TectonicProvinceKind)_provinceKind[y * Width + x];
+
+    /// <summary>Returns the authoritative <see cref="TectonicProvinceKind"/> at <paramref name="point"/>.</summary>
+    public TectonicProvinceKind GetProvinceKind(GridPoint point) => GetProvinceKind(point.X, point.Y);
+
+    /// <summary>Returns physical crustal thickness in kilometers at <c>(x, y)</c>.</summary>
+    public double GetCrustThicknessKm(int x, int y) => _crustThicknessKm[y * Width + x];
+
+    /// <summary>Returns physical crustal thickness in kilometers at <paramref name="point"/>.</summary>
+    public double GetCrustThicknessKm(GridPoint point) => GetCrustThicknessKm(point.X, point.Y);
+
+    /// <summary>Returns physical lithospheric thickness in kilometers at <c>(x, y)</c>.</summary>
+    public double GetLithosphereThicknessKm(int x, int y) => _lithosphereThicknessKm[y * Width + x];
+
+    /// <summary>Returns physical lithospheric thickness in kilometers at <paramref name="point"/>.</summary>
+    public double GetLithosphereThicknessKm(GridPoint point) => GetLithosphereThicknessKm(point.X, point.Y);
+
+    /// <summary>Returns the dominant <see cref="MagmatismKind"/> at <c>(x, y)</c>.</summary>
+    public MagmatismKind GetMagmatismKind(int x, int y) => (MagmatismKind)_magmatismKind[y * Width + x];
+
+    /// <summary>Returns the dominant <see cref="MagmatismKind"/> at <paramref name="point"/>.</summary>
+    public MagmatismKind GetMagmatismKind(GridPoint point) => GetMagmatismKind(point.X, point.Y);
+
+    /// <summary>Returns normalized magmatic intensity in <c>[0, 1]</c> at <c>(x, y)</c>.</summary>
+    public double GetMagmatismIntensity(int x, int y) => _magmatismIntensity[y * Width + x];
+
+    /// <summary>Returns normalized magmatic intensity in <c>[0, 1]</c> at <paramref name="point"/>.</summary>
+    public double GetMagmatismIntensity(GridPoint point) => GetMagmatismIntensity(point.X, point.Y);
+
+    /// <summary>Returns normalized ophiolite suture intensity in <c>[0, 1]</c> at <c>(x, y)</c>.</summary>
+    public double GetOphioliteIntensity(int x, int y) => _ophioliteIntensity[y * Width + x];
+
+    /// <summary>Returns normalized ophiolite suture intensity in <c>[0, 1]</c> at <paramref name="point"/>.</summary>
+    public double GetOphioliteIntensity(GridPoint point) => GetOphioliteIntensity(point.X, point.Y);
+
+    /// <summary>Returns the 1-based <see cref="CratonCore.Id"/> at <c>(x, y)</c>, or <c>0</c> outside cratons.</summary>
+    public int GetCratonId(int x, int y) => _cratonId[y * Width + x];
+
+    /// <summary>Returns the 1-based <see cref="CratonCore.Id"/> at <paramref name="point"/>, or <c>0</c> outside cratons.</summary>
+    public int GetCratonId(GridPoint point) => GetCratonId(point.X, point.Y);
+
     /// <summary>Row-major span of raw <see cref="CrustKind"/> byte values.</summary>
     public ReadOnlySpan<byte> CrustSpan => _crust;
     /// <summary>Row-major span of raw <see cref="CoastalZoneKind"/> byte values.</summary>
@@ -107,12 +187,75 @@ public sealed class CrustFieldMap
     public ReadOnlySpan<double> LastOrogenyAgeSpan => _lastOrogenyAge;
     /// <summary>Row-major span of last-volcanism ages in Ma.</summary>
     public ReadOnlySpan<double> LastVolcanismAgeSpan => _lastVolcanismAge;
+    /// <summary>Row-major span of raw <see cref="TectonicProvinceKind"/> byte values.</summary>
+    public ReadOnlySpan<byte> ProvinceKindSpan => _provinceKind;
+    /// <summary>Row-major span of physical crustal thickness values in kilometers.</summary>
+    public ReadOnlySpan<double> CrustThicknessKmSpan => _crustThicknessKm;
+    /// <summary>Row-major span of physical lithospheric thickness values in kilometers.</summary>
+    public ReadOnlySpan<double> LithosphereThicknessKmSpan => _lithosphereThicknessKm;
+    /// <summary>Row-major span of raw <see cref="MagmatismKind"/> byte values.</summary>
+    public ReadOnlySpan<byte> MagmatismKindSpan => _magmatismKind;
+    /// <summary>Row-major span of normalized magmatic intensity values in <c>[0, 1]</c>.</summary>
+    public ReadOnlySpan<double> MagmatismIntensitySpan => _magmatismIntensity;
+    /// <summary>Row-major span of normalized ophiolite suture intensity values in <c>[0, 1]</c>.</summary>
+    public ReadOnlySpan<double> OphioliteIntensitySpan => _ophioliteIntensity;
+    /// <summary>Row-major span of 1-based craton IDs (<c>0</c> outside cratons).</summary>
+    public ReadOnlySpan<int> CratonIdSpan => _cratonId;
 
     private static void ValidateLength<T>(T[] array, int expectedLength, string parameterName)
     {
         if (array.Length != expectedLength)
             throw new ArgumentException($"Array length must be {expectedLength}", parameterName);
     }
+}
+
+/// <summary>Authoritative geological and tectonic province classification of a grid cell.</summary>
+public enum TectonicProvinceKind : byte
+{
+    /// <summary>Deep abyssal oceanic plain away from spreading ridges, trenches, arcs, and plateaus.</summary>
+    OceanicAbyssal = 0,
+    /// <summary>Active oceanic mid-ocean spreading ridge axis and crest.</summary>
+    MidOceanRidge = 1,
+    /// <summary>Deep oceanic subduction trench trough.</summary>
+    OceanicTrench = 2,
+    /// <summary>Subduction-related oceanic island arc ridge.</summary>
+    OceanicArc = 3,
+    /// <summary>Thickened oceanic basaltic plateau formed by plume volcanism.</summary>
+    OceanicPlateau = 4,
+    /// <summary>Extensional oceanic back-arc basin behind a subduction arc.</summary>
+    BackArcOceanic = 5,
+    /// <summary>Tectonically quiet passive continental margin, shelf, or coastal prism.</summary>
+    PassiveMarginShelf = 6,
+    /// <summary>Tectonically active subduction or transform continental margin.</summary>
+    ActiveMargin = 7,
+    /// <summary>Exposed ancient crystalline craton shield with minimal sedimentary cover.</summary>
+    CratonShield = 8,
+    /// <summary>Stable ancient craton platform beneath thin-to-moderate sedimentary cover.</summary>
+    CratonPlatform = 9,
+    /// <summary>Archean or early Paleoproterozoic greenstone belt hosted inside an ancient craton.</summary>
+    GreenstoneBelt = 10,
+    /// <summary>Active Cenozoic/Alpine collisional, transpressional, or accretionary mountain belt.</summary>
+    ActiveCollisionalOrogen = 11,
+    /// <summary>Active Cenozoic/Alpine Andean/Cordilleran continental subduction magmatic-arc orogen.</summary>
+    ActiveSubductionOrogen = 12,
+    /// <summary>Pre-Alpine ancient fold belt (Mesozoic, Hercynian, Caledonian, Baikalian, or Precambrian), including reactivated sutures.</summary>
+    AncientFoldBelt = 13,
+    /// <summary>Ocean-closure ophiolite suture sliver preserved along a collisional or accretionary axis.</summary>
+    OphioliteSuture = 14,
+    /// <summary>Active continental extensional rift valley or diffuse rifting belt.</summary>
+    ContinentalRift = 15,
+    /// <summary>Ancient buried failed continental rift arm (aulacogen).</summary>
+    Aulacogen = 16,
+    /// <summary>Asymmetric flexural foreland sedimentary basin flanking an active or ancient fold belt.</summary>
+    ForelandBasin = 17,
+    /// <summary>Broad intracratonic platform sag sedimentary basin (syneclise).</summary>
+    IntracratonicBasin = 18,
+    /// <summary>Continental or marginal sedimentary basin in the back-arc region behind a subduction arc.</summary>
+    BackArcBasin = 19,
+    /// <summary>Localized sedimentary depression enclosed inside a wide fold belt.</summary>
+    IntermontaneBasin = 20,
+    /// <summary>Continental large igneous province (flood-basalt trap plateau).</summary>
+    LargeIgneousProvince = 21
 }
 
 /// <summary>Dominant magmatic association of a tectonic province or igneous event.</summary>

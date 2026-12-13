@@ -16,8 +16,19 @@ internal sealed class TectonicPlateAssembler
         CrustalArchitectureMap? crustalArchitecture = null,
         SedimentaryBasinMap? sedimentaryBasins = null)
     {
+        var plateMeanOceanicAge = ComputePlateMeanOceanicAges(plateDomains, crustFields);
         var plates = plateDomains.Domains
-            .Select(d => new TectonicPlate(d.Id, d.Kind, d.PointCount, d.Centroid, d.Motion, d.Activity, d.Density, d.Thickness, d.MeanOceanicAge, d.EulerPole))
+            .Select(d => new TectonicPlate(
+                d.Id,
+                d.Kind,
+                d.PointCount,
+                d.Centroid,
+                d.Motion,
+                d.Activity,
+                d.Density,
+                d.Thickness,
+                plateMeanOceanicAge.TryGetValue(d.Id.Value, out var meanAge) ? meanAge : d.MeanOceanicAge,
+                d.EulerPole))
             .ToArray();
         var plateBoundaries = BuildPlateBoundaries(boundaries);
         var raster = new TectonicPlateRaster(plateDomains.Width, plateDomains.Height, plateDomains.PlatesSpan.ToArray(), crustFields.CrustSpan.ToArray());
@@ -136,6 +147,36 @@ internal sealed class TectonicPlateAssembler
             .OrderByDescending(g => g.Sum(s => s.Points.Count))
             .Select(g => (TectonicPlateId?)g.Key)
             .FirstOrDefault();
+    }
+
+    private static Dictionary<int, double> ComputePlateMeanOceanicAges(PlateDomainMap plateDomains, CrustFieldMap crustFields)
+    {
+        var sums = new Dictionary<int, (double Sum, int Count)>();
+        var platesSpan = plateDomains.PlatesSpan;
+        var oceanAges = crustFields.OceanicAgeSpan;
+        var length = Math.Min(platesSpan.Length, oceanAges.Length);
+
+        for (var i = 0; i < length; i++)
+        {
+            var age = oceanAges[i];
+            if (!double.IsFinite(age))
+                continue;
+
+            var plateId = platesSpan[i];
+            if (sums.TryGetValue(plateId, out var acc))
+                sums[plateId] = (acc.Sum + age, acc.Count + 1);
+            else
+                sums[plateId] = (age, 1);
+        }
+
+        var result = new Dictionary<int, double>(sums.Count);
+        foreach (var (plateId, acc) in sums)
+        {
+            if (acc.Count > 0)
+                result[plateId] = acc.Sum / acc.Count;
+        }
+
+        return result;
     }
 
     private readonly record struct PlatePair(TectonicPlateId A, TectonicPlateId B)

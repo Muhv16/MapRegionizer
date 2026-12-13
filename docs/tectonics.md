@@ -17,10 +17,10 @@ Mask
  -> PlateDomains
  -> TectonicBoundaries
  -> TectonicHistory
- -> CrustFields
  -> OrogenProvinces
  -> RiftProvinces
  -> SedimentaryBasins
+ -> CrustFields
  -> TectonicFeatures
  -> TectonicPlates
 ```
@@ -55,7 +55,7 @@ Main tectonic domain types:
 
 - `CrustalArchitectureMap`: physical-kilometer macro-crustal structure extracted directly from the input mask before plate partitioning. Stores spherical/planar distances to land and oceanic water (`DistanceToLandKm`, `DistanceToWaterKm`), oceanic medial-axis ridge scores (`OceanMedialAxisScore`), primary `BaseCrustalDomainKind` shelves/slopes/cratons/inland water, connected `ContinentalComponent` metadata with physical areas, interior `CratonCore` records placed only on major continents, smooth crystalline shield vs platform cover exposure (`CratonShieldExposure`, `IsCratonShield`, `IsCratonPlatform`), continental crustal block IDs, and inter-cratonic / accretionary `PaleoSutureCandidate` polylines.
 - `TectonicHistory`: Wilson-cycle continental and mantle chronology built from `CrustalArchitecture`, `PlateDomains`, and `TectonicBoundaries`. Contains synchronized `TectonicLineament` and `TectonicEvent` records, craton centers, Archean `GreenstoneBeltTrace` polylines, Wilson-cycle `DatedPaleoSuture` belts, passive-margin `AncientAulacogen` arms, Euler-pole-integrated `MantlePlumeTrack` chains with monotonic `TrackAgesMa`, and `LargeIgneousProvince` records (continental flood-basalt traps, oceanic plateaus, cratonic `KimberliteField` provinces on keels > 160 km, and `AlkalineCarbonatiteComplex` bodies).
-- `CrustFieldMap`: raster fields for local crust type, coastal zone, oceanic age, continental age, last rifting age, last orogeny age, and last volcanism age.
+- `CrustFieldMap`: authoritative final raster synthesis of crust type (`CrustKind`), coastal zone (`CoastalZoneKind`), MOR-derived oceanic age (`0..220 Ma`), spatially coherent continental domain age (`>= 0 Ma`), synchronized event ages (`LastRiftingAge`, `LastOrogenyAge`, `LastVolcanismAge`), authoritative `TectonicProvinceKind`, physical crustal and lithospheric thicknesses (`CrustThicknessKm`, `LithosphereThicknessKm`), dominant `MagmatismKind` and `MagmatismIntensity`, `OphioliteIntensity`, and `CratonId`.
 - `PlateDomainMap`: raster plate id assignment plus `PlateDomain` metadata, including centroid velocity `Motion`, optional geocentric `EulerPole` for rigid-body spherical rotation, and mean oceanic-crust age where available. It is the primary plate-domain layer before compatibility assembly.
 - `TectonicBoundaryMap`: local segmented boundary model. Contains `PlateBoundarySegment` records with continuously ordered polyline `Points`, local type, precise `BoundaryMode`, segment activity, motion metrics, oceanic-age metadata, `OverridingPlate`, `SlabDipDegrees`, `SpreadingRate`, and overriding-plate `VolcanicArcPoints`.
 - `OrogenProvinceMap`: rasterized multi-age fold-belt layer synthesizing active collisional/transpressional/accretionary belts, Andean `SubductionArc` belts anchored on `VolcanicArcPoints`, and ancient Wilson-cycle fold belts (with optional `IntraplateReactivated` rejuvenation). Stores enriched `OrogenProvince` metadata (`Style`, `Epoch`, `Age`, `ExhumationLevel`, `PeakCrustThicknessKm`, `HasOphioliteSuture`, `SuturePoints`, `OverridingPlate`, `ForelandDirection`, `IsReactivated`) plus `Influence`, `Strength`, `Axis`, `ProvinceId`, `AgeMa`, `Epoch`, `Style`, `ExhumationLevel`, and `OphioliteSuture` rasters.
@@ -71,12 +71,13 @@ Important enums:
 - `OrogenStyle`: `None`, `Collisional`, `SubductionArc`, `Accretionary`, `Transpressional`, `IntraplateReactivated`.
 - `RiftProvinceKind`: `ContinentalRift`, `BackArcExtension`, `DiffuseExtension`, `Aulacogen`.
 - `SedimentaryBasinKind`: `None`, `PassiveMargin`, `Foreland`, `IntracratonicSag`, `RiftGraben`, `Aulacogen`, `BackArc`, `Intermontane`.
+- `TectonicProvinceKind`: authoritative 22-class geological province classification (`OceanicAbyssal`, `MidOceanRidge`, `OceanicTrench`, `OceanicArc`, `OceanicPlateau`, `BackArcOceanic`, `PassiveMarginShelf`, `ActiveMargin`, `CratonShield`, `CratonPlatform`, `GreenstoneBelt`, `ActiveCollisionalOrogen`, `ActiveSubductionOrogen`, `AncientFoldBelt`, `OphioliteSuture`, `ContinentalRift`, `Aulacogen`, `ForelandBasin`, `IntracratonicBasin`, `BackArcBasin`, `IntermontaneBasin`, `LargeIgneousProvince`).
 - `MagmatismKind`: `None`, `MidOceanRidge`, `OceanHotspot`, `CalcAlkalineArc`, `FelsicCollision`, `TholeiiticRift`, `FloodBasaltLip`, `AlkalineCarbonatite`, `Kimberlite`.
 - `LargeIgneousProvinceKind`: `ContinentalFloodBasalt`, `OceanicPlateau`, `AlkalineCarbonatiteComplex`, `KimberliteField`.
 - `TectonicPlanetProfile`: `EarthLike`, `YoungActive`, `AncientCratonic`, `Custom`.
 - `CrustKind`: `Continental`, `Oceanic`, `Shelf`, `Arc`, `Rift`, `Terrane`.
 - `CoastalZoneKind`: `None`, `Shelf`, `Slope`, `PassiveMargin`, `ActiveMargin`, `ShallowSea`.
-- `TectonicFeatureKind`: `Ridge`, `Trench`, `Arc`, `Rift`, `Suture`, `Orogen`, `Craton`, `PassiveMargin`, `Hotspot`, `SedimentaryBasin`, `Microplate`, `BackArcBasin`.
+- `TectonicFeatureKind`: `Ridge`, `Trench`, `Arc`, `Rift`, `Suture`, `Orogen`, `Craton`, `PassiveMargin`, `Hotspot`, `SedimentaryBasin`, `Microplate`, `BackArcBasin`, `LargeIgneousProvince`.
 - `BoundarySegmentKind`: `Subduction`, `Collision`, `ContinentalRift`, `MidOceanRidge`, `Transform`, `BackArcBasin`, `PassiveMargin`.
 - `BoundaryMode`: precise boundary behavior. Values are `PureTransform`, `Transpression`, `Transtension`, `ObliqueSubduction`, `MidOceanRidge`, `ContinentalRift`, `OceanOceanSubduction`, `OceanContinentSubduction`, `ContinentContinentCollision`, `PassiveMargin`, `DiffuseIntraplateBoundary`, `AccretionaryBoundary`, `BackArcSpreading`, `MixedSegmentBoundary`.
 - `IslandKind`: `VolcanicArc`, `Hotspot`, `Microcontinent`, `UpliftedRidge`, `ShelfArchipelago`.
@@ -142,32 +143,16 @@ Rendering options for diagnostic tectonic images live in `MapRegionizer.Renderin
 - mantle hotspots (`MantlePlumeTrack`) are integrated forward along rigid plate drift (`EulerPole` via Rodrigues rotation on spherical worlds or `Motion` on planar worlds) so ancient volcanoes carried away by the plate form curved tracks with strictly monotonic `TrackAgesMa` that terminate at subduction trenches;
 - `LargeIgneousProvince` bodies place continental flood-basalt traps, oceanic plateaus, cratonic `KimberliteField` provinces strictly on thick cold keels (`LithosphereThicknessKm > 160 km`), and `AlkalineCarbonatiteComplex` intrusions along craton rims and aulacogens.
 
-### 2. Crust Fields
+### 2. Crust Fields (Authoritative Final Synthesis)
 
-`CrustFieldGenerator` starts from weighted land/water distance and tectonic history context:
+`CrustFieldGenerator` executes after `OrogenProvinces`, `RiftProvinces`, and `SedimentaryBasins`, synthesizing all crustal, lithospheric, age, magmatic, and province rasters into one mutually consistent layer:
 
-- land becomes `Continental`;
-- nearshore water becomes `Shelf`;
-- deep water becomes `Oceanic`;
-- coastal cells become `Shelf`, `Slope`, `PassiveMargin`, `ActiveMargin`, or `ShallowSea`;
-- `Shelf` is the inner nearshore water belt, `Slope` is the outer shelf belt, `ShallowSea` is nearby ocean beyond the shelf, and `PassiveMargin` / `ActiveMargin` identify coastal land or water influenced by quiet margins versus trench/arc systems;
-- `ShallowSea` is controlled by distance from land, with smooth local width variation, not by distant rift lineaments. This prevents open-ocean tectonic traces from becoming shallow-water bands in the elevation renderer;
-- oceanic age increases with distance from ridge lineaments;
-- continental age is randomized and scaled by `HistoryDepth`.
-
-Land/water distance uses 8-neighbor weighted traversal with small smooth shelf-width variation. This keeps shelves and shallow seas from forming square buffers around small islands.
-
-Lineaments then override narrow local zones:
-
-- ridges force young oceanic crust;
-- trenches mark active margins;
-- arcs create `Arc` crust and recent volcanism ages;
-- historical rifts create narrow `Rift` crust memory and last-rifting age, used as weak province hints rather than direct terrain strokes;
-- sutures can locally create `Terrane` crust and last-orogeny age;
-- orogens update last-orogeny age;
-- hotspots update last-volcanism age.
-
-The crust map is a local geological layer. It is not just a land/sea copy.
+- **Oceanic age (`0..220 Ma`):** spreading-rate-weighted spherical/physical Dijkstra propagated from actual `MidOceanRidge` and `BackArcSpreading` segments (with `OceanMedialAxisScore` fallback if a basin lacks a spreading ridge), `NaN` on continental and shelf crust.
+- **Continental age (`>= 0 Ma`, zero pixel white noise):** coherent geological domains combining craton formation ages (`1600..3800 Ma` with Archean `GreenstoneBeltTrace` cores), multi-age `OrogenProvinceMap.AgeMa` fold belts, active magmatic arcs (`0..66 Ma`), and smooth outward-younging accretionary margins and shelves, with gentle domain-boundary diffusion only.
+- **Event ages:** `LastOrogenyAge` directly from `OrogenProvinceMap.AgeMa`; `LastRiftingAge` from active `RiftProvinceMap` provinces, `Aulacogen` arms, and `PassiveMargin` / `RiftGraben` / `Aulacogen` basins; `LastVolcanismAge` from `MidOceanRidge`, `VolcanicArcPoints`, active rifts, `MantlePlumeTrack.TrackAgesMa`, `LargeIgneousProvinces`, and arc fold belts.
+- **Crust & coastal zones:** `CoastalZoneKind.ActiveMargin` is placed strictly along real subduction, collisional, or transform margins (never in deep abyssal oceans); `Shelf`, `Slope`, and `ShallowSea` come directly from `CrustalArchitecture` physical shelf distances modulated by 3D spherical noise (never corrupted by open-ocean rifts); `CrustKind` classifies `Continental`, `Oceanic`, `Shelf`, `Arc` (around `VolcanicArcPoints`), `Rift` (active rift/aulacogen axes), and `Terrane` (ophiolite/accretionary belts).
+- **Physical thicknesses:** `CrustThicknessKm` (`6..12 km` abyssal ocean, `18..32 km` oceanic plateaus/arcs, `18..34 km` shelves, `35..42 km` normal continents, `45..76 km` Airy-thickened orogenic roots, `21..30 km` thinned active rifts) and `LithosphereThicknessKm` (`10..20 km` MOR crest cooling to `80..105 km` old ocean, `55..90 km` active rifts/arcs, `85..135 km` young orogens, `162..250 km` cold cratonic keels).
+- **Magmatism, ophiolites, and provinces:** `MagmatismKind` + `MagmatismIntensity` distinguish `MidOceanRidge`, `OceanHotspot`, `CalcAlkalineArc`, `FelsicCollision`, `TholeiiticRift`, `FloodBasaltLip`, `AlkalineCarbonatite`, and `Kimberlite` (strictly on cratonic keels `>= 160 km`); `OphioliteIntensity` mirrors `OrogenProvinceMap.OphioliteSuture`; `CratonId` mirrors `CrustalArchitecture.CratonId`; and priority classification assigns every cell an authoritative `TectonicProvinceKind`.
 
 ### 3. Plate Domains and Kinematics
 
@@ -240,26 +225,21 @@ Exposed crystalline craton shields (`IsCratonShield`) are protected from basin b
 
 ### 8. Tectonic Features
 
-`TectonicFeatureGenerator` converts history and boundary segments into downstream layers:
+`TectonicFeatureGenerator` synthesizes discrete `TectonicFeature` records, physically classified `TectonicIsland` markers, and mutually consistent downstream scalar fields (`Uplift`, `Subsidence`, `Volcanism`, `Seismicity`, `HeatFlow`, `SedimentSupply`) without synthetic lineament duplication or pixel-stacking bias:
 
-- explicit `TectonicFeature` records are created from history lineaments;
-- orogen province axes are added as diagnostic `Orogen` features, while province rasters provide the broad uplift field;
-- rift province segment centers are added as diagnostic `Rift` or `BackArcBasin` features, while province rasters provide the real subsidence, heat-flow, and shoulder-uplift fields;
-- boundary modes are converted into feature kinds such as trench, ridge, rift, back-arc basin, or orogen;
-- feature and segment points stamp raster fields: uplift, subsidence, volcanism, seismicity, heat flow, and sediment supply, but rift/back-arc lineaments and extensional boundary segments are metadata/diagnostic only; province rasters carry the terrain-relevant signal;
-- hotspot tracks stamp sparse volcanic/heat-flow patches instead of continuous heat-flow strokes, so marker chains do not create straight pink diagnostic lines;
-- boundary-derived feature intensity uses segment `Activity`;
-- shelves, slopes, and passive margins add subsidence and sediment supply;
-- rift crust adds only weak memory; active rift geometry comes from `RiftProvinceMap`;
-- small landmasses are classified as volcanic arcs, hotspots, microcontinents, uplifted ridges, or shelf archipelagos. This classification is intentionally descriptive: the elevation stage can scale and cap island relief separately so a volcanic or arc-classified island does not automatically become a near-maximum-height mountain wall.
-
-Historical sutures, old orogens, and old rifts now stamp only weak memory into feature rasters; strong orogenic uplift comes from `OrogenProvinceMap`, while rift subsidence/heat comes from `RiftProvinceMap`. The raw feature rasters are intentionally diagnostic and can contain line-shaped traces. The default feature PNG renderer filters these fields so the summary image stays readable.
+- explicit `TectonicFeature` records are published from authoritative layers: `Craton`, `Microplate`, boundary-derived `Ridge`/`Trench`/`Orogen`/`Rift`/`BackArcBasin`/`PassiveMargin`/`Suture`, overriding-plate `Arc` axes (`VolcanicArcPoints`), `Orogen` and ophiolite `Suture` belts, `Rift`/`BackArcBasin` provinces, `SedimentaryBasin` centers, `Hotspot` plume tracks, and `LargeIgneousProvince` centers;
+- boundary signals are stamped via resolution-independent physical-kilometer max-envelope kernels so volcanism sits strictly on overriding `VolcanicArcPoints` (never inside the cold trench), trenches carry subduction subsidence/seismicity, and MORs carry ridge heat flow and volcanism;
+- `OrogenProvinceMap` contributes age- and style-aware uplift, seismicity, and active-arc volcanism/heat (strong in `Alpine` and `IntraplateReactivated` belts, gently age-decayed and seismically quiet in ancient eroded belts);
+- `RiftProvinceMap` contributes graben subsidence, shoulder uplift, heat flow, breakup seismicity, and extensional volcanism;
+- `SedimentaryBasinMap` drives genetic basin subsidence, sediment supply, and back-arc/rift geothermal heat flow scaled by `SedimentThicknessKm`;
+- `MantlePlumeTrack`s and `LargeIgneousProvinces` stamp age-decayed volcanic/thermal patches and residual flood-basalt/oceanic-plateau uplift;
+- small landmasses (excluding craton-bearing major continents) are physically classified in `ClassifyIslands` by real physical proximity to `VolcanicArcPoints` (`VolcanicArc`), `MantlePlumeTrack`s / `OceanicPlateau`s (`Hotspot`), `MidOceanRidge` boundaries (`UpliftedRidge`), continental shelves bordering major continents (`ShelfArchipelago`), or isolated deep-ocean continental blocks (`Microcontinent`).
 
 ### 9. Compatibility Assembly
 
 `TectonicPlateAssembler` builds the existing `TectonicPlateMap` view:
 
-- copies plate-domain metadata into `TectonicPlate` records;
+- copies plate-domain metadata into `TectonicPlate` records and populates `MeanOceanicAge` from the authoritative `CrustFieldMap.OceanicAgeSpan` raster;
 - groups boundary segments into legacy `PlateBoundary` records;
 - maps local boundary modes to legacy `PlateBoundaryKind` while preserving aggregate `BoundaryMode`;
 - stores segment ids in aggregate boundaries to avoid duplicating point clouds in compact exports;

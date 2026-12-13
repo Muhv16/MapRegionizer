@@ -612,7 +612,14 @@ internal static class GeneratedMapCropper
             Crop(source.ContinentalAgeSpan, source.Width, arrays),
             Crop(source.LastRiftingAgeSpan, source.Width, arrays),
             Crop(source.LastOrogenyAgeSpan, source.Width, arrays),
-            Crop(source.LastVolcanismAgeSpan, source.Width, arrays));
+            Crop(source.LastVolcanismAgeSpan, source.Width, arrays),
+            Crop(source.ProvinceKindSpan, source.Width, arrays),
+            Crop(source.CrustThicknessKmSpan, source.Width, arrays),
+            Crop(source.LithosphereThicknessKmSpan, source.Width, arrays),
+            Crop(source.MagmatismKindSpan, source.Width, arrays),
+            Crop(source.MagmatismIntensitySpan, source.Width, arrays),
+            Crop(source.OphioliteIntensitySpan, source.Width, arrays),
+            Crop(source.CratonIdSpan, source.Width, arrays));
     }
 
     private static TectonicBoundaryMap? CropBoundaryMap(TectonicBoundaryMap? source, MapGenerationContext context, RequestedDomain requested)

@@ -1856,6 +1856,592 @@ public sealed class TectonicsGenerationContractTests
         return new MapMask(width, height, land);
     }
 
+    [Fact]
+    public void CrustFieldsRunAfterProvincesAndSynthesizeConsistentProvincesThicknessesAgesAndMagmatism()
+    {
+        var crustStage = new GenerateCrustFieldsStage();
+        Assert.Contains(MapDataKeys.CrustalArchitecture, crustStage.Requires);
+        Assert.Contains(MapDataKeys.PlateDomains, crustStage.Requires);
+        Assert.Contains(MapDataKeys.TectonicBoundaries, crustStage.Requires);
+        Assert.Contains(MapDataKeys.TectonicHistory, crustStage.Requires);
+        Assert.Contains(MapDataKeys.OrogenProvinces, crustStage.Requires);
+        Assert.Contains(MapDataKeys.RiftProvinces, crustStage.Requires);
+        Assert.Contains(MapDataKeys.SedimentaryBasins, crustStage.Requires);
+
+        const int width = 72;
+        const int height = 36;
+        // Ocean on [0..19], large continent spanning [20..66] with two colliding plates at x=43/44,
+        // MOR in the ocean at x=5/6, and ocean-continent subduction at x=19/20 with volcanic arc at x=23.
+        var land = new HashSet<GridPoint>();
+        for (var y = 2; y <= height - 3; y++)
+        {
+            for (var x = 20; x <= 66; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var plates = new short[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                plates[y * width + x] = x <= 5
+                    ? (short)1
+                    : x <= 19
+                        ? (short)2
+                        : x <= 43
+                            ? (short)3
+                            : (short)4;
+            }
+        }
+
+        var domains = new[]
+        {
+            new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Oceanic, 6 * height, new GridPoint(3, height / 2), new GridVector(-0.9, 0.0), 0.85, 1.0, 0.4, null, false),
+            new PlateDomain(new TectonicPlateId(2), TectonicPlateKind.Oceanic, 14 * height, new GridPoint(12, height / 2), new GridVector(1.0, 0.0), 0.95, 1.0, 0.4, null, false),
+            new PlateDomain(new TectonicPlateId(3), TectonicPlateKind.Continental, 24 * height, new GridPoint(32, height / 2), new GridVector(-0.3, 0.0), 0.90, 0.3, 1.0, null, false),
+            new PlateDomain(new TectonicPlateId(4), TectonicPlateKind.Continental, 28 * height, new GridPoint(56, height / 2), new GridVector(-1.1, 0.0), 0.92, 0.3, 1.0, null, false)
+        };
+        var syntheticPlates = new PlateDomainMap(width, height, plates, domains);
+
+        var morPts = Enumerable.Range(1, height - 2).Select(y => new GridPoint(5, y)).ToArray();
+        var trenchPts = Enumerable.Range(2, height - 4).Select(y => new GridPoint(19, y)).ToArray();
+        var arcPts = Enumerable.Range(2, height - 4).Select(y => new GridPoint(23, y)).ToArray();
+        var collisionPts = Enumerable.Range(3, height - 6).Select(y => new GridPoint(43, y)).ToArray();
+
+        var boundaries = new TectonicBoundaryMap(width, height,
+        [
+            new PlateBoundarySegment(
+                Id: 1,
+                PlateA: new TectonicPlateId(1),
+                PlateB: new TectonicPlateId(2),
+                Points: morPts,
+                Kind: BoundarySegmentKind.MidOceanRidge,
+                BoundaryMode: BoundaryMode.MidOceanRidge,
+                Convergence: 0.0,
+                Divergence: 1.4,
+                Shear: 0.0,
+                Activity: 0.95,
+                MeanOceanicAge: 2.0,
+                SubductingOceanicAge: null,
+                SubductingPlate: null,
+                OverridingPlate: null,
+                SlabDipDegrees: null,
+                SpreadingRate: 1.4,
+                VolcanicArcPoints: null),
+            new PlateBoundarySegment(
+                Id: 2,
+                PlateA: new TectonicPlateId(2),
+                PlateB: new TectonicPlateId(3),
+                Points: trenchPts,
+                Kind: BoundarySegmentKind.Subduction,
+                BoundaryMode: BoundaryMode.OceanContinentSubduction,
+                Convergence: 1.3,
+                Divergence: 0.0,
+                Shear: 0.0,
+                Activity: 0.95,
+                MeanOceanicAge: 85.0,
+                SubductingOceanicAge: 85.0,
+                SubductingPlate: new TectonicPlateId(2),
+                OverridingPlate: new TectonicPlateId(3),
+                SlabDipDegrees: 32.0,
+                SpreadingRate: null,
+                VolcanicArcPoints: arcPts),
+            new PlateBoundarySegment(
+                Id: 3,
+                PlateA: new TectonicPlateId(3),
+                PlateB: new TectonicPlateId(4),
+                Points: collisionPts,
+                Kind: BoundarySegmentKind.Collision,
+                BoundaryMode: BoundaryMode.ContinentContinentCollision,
+                Convergence: 1.35,
+                Divergence: 0.0,
+                Shear: 0.0,
+                Activity: 0.96,
+                MeanOceanicAge: null,
+                SubductingOceanicAge: null,
+                SubductingPlate: null,
+                OverridingPlate: new TectonicPlateId(4),
+                SlabDipDegrees: null,
+                SpreadingRate: null,
+                VolcanicArcPoints: null)
+        ]);
+
+        var pipeline = MapGenerationPipelineBuilder.CreateDefault()
+            .ReplaceStage(MapStageIds.GeneratePlateDomains, new SyntheticPlateDomainsStage(syntheticPlates))
+            .ReplaceStage(MapStageIds.GenerateTectonicBoundaries, new SyntheticBoundariesStage(boundaries))
+            .Build();
+
+        var options = new MapGenerationOptions
+        {
+            Seed = 505,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-60, 60), -30, 30),
+                Topology = GridTopologyKind.OpenRectangular,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                UseSphericalKinematics = false,
+                CratonCoverageFactor = 0.55,
+                ShieldExposureRatio = 0.45,
+                LargeIgneousProvinceCount = 6
+            }
+        };
+
+        var session = MapGenerationSession.Create(mask, options, pipeline);
+        session.RunUntil(MapDataKeys.TectonicPlates);
+
+        var arch = session.CrustalArchitecture!;
+        var orogens = session.OrogenProvinces!;
+        var crust = session.CrustFields!;
+        var tectonicPlates = session.TectonicPlates!;
+
+        // 1. Validate physical ranges and cross-layer consistency across every cell.
+        var morNearAges = new List<double>();
+        var morFarAges = new List<double>();
+        var activeCollisionCoreCount = 0;
+        var activeSubductionCount = 0;
+        var activeSubductionCalcAlkalineCount = 0;
+        var shieldCount = 0;
+        var morProvinceCount = 0;
+        var cratonNeighborDiffs = new List<double>();
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var pt = new GridPoint(x, y);
+                var isLand = mask.IsLand(pt);
+                var prov = crust.GetProvinceKind(x, y);
+                var crustKm = crust.GetCrustThicknessKm(x, y);
+                var lithKm = crust.GetLithosphereThicknessKm(x, y);
+                var magma = crust.GetMagmatismKind(x, y);
+                var magmaInt = crust.GetMagmatismIntensity(x, y);
+                var ophiolite = crust.GetOphioliteIntensity(x, y);
+
+                Assert.InRange(crustKm, 6.0, 76.0);
+                Assert.InRange(lithKm, 10.0, 255.0);
+                Assert.Equal(arch.GetCratonId(x, y), crust.GetCratonId(x, y));
+                Assert.Equal(Math.Clamp(orogens.GetOphioliteSuture(x, y), 0.0, 1.0), ophiolite, 6);
+
+                if (magma == MagmatismKind.None)
+                    Assert.Equal(0.0, magmaInt);
+                else
+                    Assert.InRange(magmaInt, 0.001, 1.0);
+
+                if (magma == MagmatismKind.Kimberlite)
+                {
+                    Assert.True(lithKm >= 160.0, $"Kimberlite at ({x},{y}) requires thick cratonic keel >= 160 km, got {lithKm}.");
+                    Assert.True(crust.GetCratonId(x, y) > 0);
+                }
+
+                if (prov == TectonicProvinceKind.OphioliteSuture)
+                    Assert.True(ophiolite >= 0.50);
+
+                if (isLand)
+                {
+                    var cAge = crust.GetContinentalAge(x, y);
+                    Assert.True(double.IsFinite(cAge) && cAge >= 1.0, $"Expected coherent positive continental age at ({x},{y}), got {cAge}.");
+                    Assert.True(double.IsNaN(crust.GetOceanicAge(x, y)));
+
+                    // Measure spatial smoothness inside craton interiors (eliminates legacy white-noise bug).
+                    var cid = crust.GetCratonId(x, y);
+                    if (cid > 0 && x + 1 < width && crust.GetCratonId(x + 1, y) == cid &&
+                        orogens.GetProvinceId(x, y) == 0 && orogens.GetProvinceId(x + 1, y) == 0)
+                    {
+                        cratonNeighborDiffs.Add(Math.Abs(cAge - crust.GetContinentalAge(x + 1, y)));
+                    }
+                }
+                else if (arch.GetBaseDomain(x, y) == BaseCrustalDomainKind.DeepOcean)
+                {
+                    var oAge = crust.GetOceanicAge(x, y);
+                    Assert.True(double.IsFinite(oAge));
+                    Assert.InRange(oAge, 0.0, 220.0);
+                    Assert.True(double.IsNaN(crust.GetContinentalAge(x, y)));
+
+                    if (x == 5)
+                        morNearAges.Add(oAge);
+                    else if (x is >= 14 and <= 16)
+                        morFarAges.Add(oAge);
+                }
+
+                if (prov == TectonicProvinceKind.ActiveCollisionalOrogen &&
+                    orogens.GetStyle(x, y) == OrogenStyle.Collisional &&
+                    orogens.GetStrength(x, y) >= 0.35)
+                {
+                    activeCollisionCoreCount++;
+                    Assert.True(crust.GetLastOrogenyAge(x, y) <= 66.0, $"Active collisional core must have LastOrogenyAge <= 66 Ma, got {crust.GetLastOrogenyAge(x, y)}.");
+                    Assert.True(crustKm >= 50.0, $"Active collisional core must have CrustThicknessKm >= 50 km, got {crustKm}.");
+                    Assert.True(magma is MagmatismKind.FelsicCollision or MagmatismKind.CalcAlkalineArc or MagmatismKind.FloodBasaltLip,
+                        $"Unexpected magmatism {magma} in active collisional core.");
+                }
+
+                if (prov == TectonicProvinceKind.ActiveSubductionOrogen)
+                {
+                    activeSubductionCount++;
+                    Assert.True(crust.GetLastOrogenyAge(x, y) <= 66.0);
+                    Assert.True(crustKm >= 40.0);
+                    Assert.True(
+                        magma is MagmatismKind.CalcAlkalineArc or MagmatismKind.FloodBasaltLip or MagmatismKind.AlkalineCarbonatite,
+                        $"Unexpected magmatism {magma} in ActiveSubductionOrogen at ({x},{y}).");
+                    if (magma == MagmatismKind.CalcAlkalineArc)
+                        activeSubductionCalcAlkalineCount++;
+                }
+
+                if (prov == TectonicProvinceKind.CratonShield)
+                {
+                    shieldCount++;
+                    Assert.True(crust.GetCratonId(x, y) > 0);
+                    Assert.True(lithKm >= 160.0, $"Craton shield lithosphere must be >= 160 km, got {lithKm}.");
+                    Assert.True(crust.GetContinentalAge(x, y) >= 1550.0, $"Craton shield age must be ancient, got {crust.GetContinentalAge(x, y)}.");
+                }
+
+                if (prov == TectonicProvinceKind.MidOceanRidge)
+                {
+                    morProvinceCount++;
+                    Assert.True(crust.GetOceanicAge(x, y) <= 20.0);
+                    Assert.InRange(crustKm, 6.0, 12.0);
+                    Assert.True(lithKm <= 45.0, $"MOR lithosphere should be thin, got {lithKm}.");
+                    Assert.Equal(MagmatismKind.MidOceanRidge, magma);
+                }
+            }
+        }
+
+        Assert.NotEmpty(morNearAges);
+        Assert.NotEmpty(morFarAges);
+        Assert.True(morNearAges.Average() <= 8.0, $"Expected young MOR crest ages, got mean {morNearAges.Average():F1} Ma.");
+        Assert.True(morFarAges.Average() > morNearAges.Average() + 20.0,
+            $"Expected oceanic age to grow away from MOR ({morNearAges.Average():F1} -> {morFarAges.Average():F1} Ma).");
+
+        Assert.True(activeCollisionCoreCount > 0, "Expected ActiveCollisionalOrogen core cells.");
+        Assert.True(activeSubductionCount > 0, "Expected ActiveSubductionOrogen cells.");
+        Assert.True(
+            activeSubductionCalcAlkalineCount >= activeSubductionCount * 0.70,
+            $"Expected CalcAlkalineArc to dominate ActiveSubductionOrogen ({activeSubductionCalcAlkalineCount}/{activeSubductionCount}).");
+        Assert.True(shieldCount > 0, "Expected CratonShield cells.");
+        Assert.True(morProvinceCount > 0, "Expected MidOceanRidge cells.");
+
+        Assert.NotEmpty(cratonNeighborDiffs);
+        Assert.True(cratonNeighborDiffs.Average() < 80.0,
+            $"Expected coherent craton ages without pixel white noise, got mean neighbor diff {cratonNeighborDiffs.Average():F1} Ma.");
+
+        // Plate assembler enriches MeanOceanicAge on oceanic plates from authoritative CrustFields.
+        var oceanicPlates = tectonicPlates.Plates.Where(p => p.Kind == TectonicPlateKind.Oceanic).ToArray();
+        Assert.NotEmpty(oceanicPlates);
+        Assert.All(oceanicPlates, p =>
+        {
+            Assert.NotNull(p.MeanOceanicAge);
+            Assert.InRange(p.MeanOceanicAge!.Value, 0.0, 220.0);
+        });
+    }
+
+    [Fact]
+    public void TectonicFeaturesPublishBasinsAndLipsAndClassifyAllFiveIslandKinds()
+    {
+        const int width = 80;
+        const int height = 40;
+        var land = new HashSet<GridPoint>();
+
+        // Major continent on [38..71] x [7..32].
+        for (var y = 7; y <= 32; y++)
+        {
+            for (var x = 38; x <= 71; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        void AddIsland(int x0, int y0, int size)
+        {
+            for (var dy = 0; dy < size; dy++)
+                for (var dx = 0; dx < size; dx++)
+                    land.Add(new GridPoint(x0 + dx, y0 + dy));
+        }
+
+        // Five distinct islands covering all five IslandKind classifications:
+        AddIsland(3, 8, 2);   // (1) UpliftedRidge: straddling MOR at x=4
+        AddIsland(23, 17, 2); // (2) VolcanicArc: sitting directly on VolcanicArcPoints at x=23
+        AddIsland(11, 31, 2); // (3) Hotspot: deep-ocean island over an active mantle plume at (11, 31)
+        AddIsland(74, 19, 2); // (4) ShelfArchipelago: small island on the passive continental shelf off x=71
+        AddIsland(14, 21, 3); // (5) Microcontinent: isolated deep-ocean continental fragment far from arc/plume/MOR/shelf
+
+        var mask = new MapMask(width, height, land);
+        var plates = new short[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+                plates[y * width + x] = x <= 4 ? (short)1 : x <= 19 ? (short)2 : (short)3;
+        }
+
+        var domains = new[]
+        {
+            new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Oceanic, 5 * height, new GridPoint(2, height / 2), new GridVector(-0.8, 0.0), 0.85, 1.0, 0.4, null, false),
+            new PlateDomain(new TectonicPlateId(2), TectonicPlateKind.Oceanic, 15 * height, new GridPoint(12, height / 2), new GridVector(0.95, 0.0), 0.90, 1.0, 0.4, null, false),
+            new PlateDomain(new TectonicPlateId(3), TectonicPlateKind.Mixed, 60 * height, new GridPoint(50, height / 2), new GridVector(-0.4, 0.0), 0.85, 0.5, 0.85, null, false)
+        };
+        var syntheticPlates = new PlateDomainMap(width, height, plates, domains);
+
+        var morPts = Enumerable.Range(2, height - 4).Select(y => new GridPoint(4, y)).ToArray();
+        var trenchPts = Enumerable.Range(4, height - 8).Select(y => new GridPoint(19, y)).ToArray();
+        var arcPts = Enumerable.Range(4, height - 8).Select(y => new GridPoint(23, y)).ToArray();
+
+        var boundaries = new TectonicBoundaryMap(width, height,
+        [
+            new PlateBoundarySegment(
+                Id: 1,
+                PlateA: new TectonicPlateId(1),
+                PlateB: new TectonicPlateId(2),
+                Points: morPts,
+                Kind: BoundarySegmentKind.MidOceanRidge,
+                BoundaryMode: BoundaryMode.MidOceanRidge,
+                Convergence: 0.0,
+                Divergence: 1.2,
+                Shear: 0.0,
+                Activity: 0.9,
+                MeanOceanicAge: 2.0,
+                SubductingOceanicAge: null,
+                SubductingPlate: null,
+                SpreadingRate: 1.2),
+            new PlateBoundarySegment(
+                Id: 2,
+                PlateA: new TectonicPlateId(2),
+                PlateB: new TectonicPlateId(3),
+                Points: trenchPts,
+                Kind: BoundarySegmentKind.Subduction,
+                BoundaryMode: BoundaryMode.OceanOceanSubduction,
+                Convergence: 1.2,
+                Divergence: 0.0,
+                Shear: 0.0,
+                Activity: 0.92,
+                MeanOceanicAge: 95.0,
+                SubductingOceanicAge: 95.0,
+                SubductingPlate: new TectonicPlateId(2),
+                OverridingPlate: new TectonicPlateId(3),
+                SlabDipDegrees: 52.0,
+                VolcanicArcPoints: arcPts)
+        ]);
+
+        var pinnedPlume = new MantlePlumeTrack(
+            Id: 99,
+            ActiveCenter: new GridPoint(11, 31),
+            PlateId: new TectonicPlateId(2),
+            TrackPoints: [new GridPoint(11, 31), new GridPoint(10, 31), new GridPoint(9, 31)],
+            TrackAgesMa: [0.0, 12.0, 24.0],
+            Intensity: 1.0);
+        var pinnedLip = new LargeIgneousProvince(
+            Id: 99,
+            Center: new GridPoint(54, 18),
+            AgeMa: 110.0,
+            RadiusKm: 320.0,
+            IsContinental: true,
+            Kind: LargeIgneousProvinceKind.ContinentalFloodBasalt,
+            MagmatismKind: MagmatismKind.FloodBasaltLip,
+            Intensity: 0.92);
+
+        var pipeline = MapGenerationPipelineBuilder.CreateDefault()
+            .ReplaceStage(MapStageIds.GeneratePlateDomains, new SyntheticPlateDomainsStage(syntheticPlates))
+            .ReplaceStage(MapStageIds.GenerateTectonicBoundaries, new SyntheticBoundariesStage(boundaries))
+            .ReplaceStage(MapStageIds.GenerateTectonicHistory, new AugmentedHistoryStage(pinnedPlume, pinnedLip))
+            .Build();
+
+        var options = new MapGenerationOptions
+        {
+            Seed = 612,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-60, 60), -30, 30),
+                Topology = GridTopologyKind.OpenRectangular,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                UseSphericalKinematics = false,
+                ShelfWidthFactor = 1.6,
+                HotspotCount = 0,
+                LargeIgneousProvinceCount = 0
+            }
+        };
+
+        var session = MapGenerationSession.Create(mask, options, pipeline);
+        session.RunUntil(MapDataKeys.TectonicFeatures);
+
+        var features = session.TectonicFeatures!;
+        AssertAllFiniteNonNegative(features.UpliftSpan);
+        AssertAllFiniteNonNegative(features.SubsidenceSpan);
+        AssertAllFiniteNonNegative(features.VolcanismSpan);
+        AssertAllFiniteNonNegative(features.SeismicitySpan);
+        AssertAllFiniteNonNegative(features.HeatFlowSpan);
+        AssertAllFiniteNonNegative(features.SedimentSupplySpan);
+
+        // Published feature records include SedimentaryBasin, LargeIgneousProvince, Hotspot, Arc, Ridge, Trench, Craton.
+        Assert.Contains(features.Features, f => f.Kind == TectonicFeatureKind.SedimentaryBasin);
+        Assert.Contains(features.Features, f => f.Kind == TectonicFeatureKind.LargeIgneousProvince);
+        Assert.Contains(features.Features, f => f.Kind == TectonicFeatureKind.Hotspot);
+        Assert.Contains(features.Features, f => f.Kind == TectonicFeatureKind.Arc);
+        Assert.Contains(features.Features, f => f.Kind == TectonicFeatureKind.Ridge);
+        Assert.Contains(features.Features, f => f.Kind == TectonicFeatureKind.Trench);
+
+        // Verify all 5 IslandKind classifications match their exact island positions.
+        IslandKind KindNear(int targetX, int targetY) =>
+            features.Islands
+                .OrderBy(i => Math.Abs(i.Center.X - targetX) + Math.Abs(i.Center.Y - targetY))
+                .First()
+                .Kind;
+
+        Assert.Equal(5, features.Islands.Count);
+        Assert.Equal(IslandKind.UpliftedRidge, KindNear(3, 8));
+        Assert.Equal(IslandKind.VolcanicArc, KindNear(23, 17));
+        Assert.Equal(IslandKind.Hotspot, KindNear(11, 31));
+        Assert.Equal(IslandKind.ShelfArchipelago, KindNear(74, 19));
+        Assert.Equal(IslandKind.Microcontinent, KindNear(14, 21));
+    }
+
+    [Fact]
+    public void CrustFieldsCropAndRegenerateDeterministicallyInAutomaticRegionalMode()
+    {
+        var requested = new RequestedDomain(10, 6, 36, 20);
+        var working = new WorkingDomain(new GridWindow(2, 2, 52, 28));
+        var source = new DelegateMapMaskSource(window =>
+        {
+            var land = new HashSet<GridPoint>();
+            for (var y = 4; y < window.Height - 4; y++)
+            {
+                for (var x = 8; x < window.Width - 8; x++)
+                    land.Add(new GridPoint(x, y));
+            }
+
+            return new MapMask(window, land);
+        });
+
+        var options = new MapGenerationOptions
+        {
+            Seed = 777,
+            WorldSeed = 777,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Spherical(),
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-45, 45), -25, 25),
+                Topology = GridTopologyKind.OpenRectangular,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            }
+        };
+
+        var request = MapGenerationRequest.Automatic(requested, working, source, options);
+        var session = MapGenerationSession.Create(request);
+        session.RunUntil(MapDataKeys.TectonicPlates);
+
+        var initialCrust = session.CrustFields!;
+        var initialFeatures = session.TectonicFeatures!;
+        var initialProvinceBytes = initialCrust.ProvinceKindSpan.ToArray();
+        var initialThickness = initialCrust.CrustThicknessKmSpan.ToArray();
+        var initialLith = initialCrust.LithosphereThicknessKmSpan.ToArray();
+        var initialUplift = initialFeatures.UpliftSpan.ToArray();
+
+        session.Regenerate(MapDataKeys.CrustFields);
+        Assert.True(initialProvinceBytes.AsSpan().SequenceEqual(session.CrustFields!.ProvinceKindSpan));
+        Assert.True(initialThickness.AsSpan().SequenceEqual(session.CrustFields!.CrustThicknessKmSpan));
+        Assert.True(initialLith.AsSpan().SequenceEqual(session.CrustFields!.LithosphereThicknessKmSpan));
+
+        session.Regenerate(MapDataKeys.TectonicFeatures);
+        Assert.True(initialUplift.AsSpan().SequenceEqual(session.TectonicFeatures!.UpliftSpan));
+
+        var map = session.CurrentMap;
+        var croppedCrust = map.TectonicPlates!.CrustFields!;
+        var croppedArch = map.TectonicPlates!.CrustalArchitecture!;
+
+        Assert.Equal(requested.Width, croppedCrust.Width);
+        Assert.Equal(requested.Height, croppedCrust.Height);
+        Assert.Equal(requested.Width * requested.Height, croppedCrust.ProvinceKindSpan.Length);
+        Assert.Equal(requested.Width * requested.Height, croppedCrust.CrustThicknessKmSpan.Length);
+        Assert.Equal(requested.Width * requested.Height, croppedCrust.LithosphereThicknessKmSpan.Length);
+        Assert.Equal(requested.Width * requested.Height, croppedCrust.MagmatismKindSpan.Length);
+        Assert.Equal(requested.Width * requested.Height, croppedCrust.MagmatismIntensitySpan.Length);
+        Assert.Equal(requested.Width * requested.Height, croppedCrust.OphioliteIntensitySpan.Length);
+        Assert.Equal(requested.Width * requested.Height, croppedCrust.CratonIdSpan.Length);
+        Assert.True(croppedArch.CratonIdSpan.SequenceEqual(croppedCrust.CratonIdSpan));
+    }
+
+    [Fact]
+    public void FullPipelineFromMaskThroughClimateAndRegionsRemainsValidOnMultiContinentWorld()
+    {
+        var mask = CreateTwoContinentGlobeMask(96, 48);
+        var options = new MapGenerationOptions { Seed = 1337 };
+
+        var first = MapGenerationSession.Create(mask, options);
+        first.RunFull();
+
+        var second = MapGenerationSession.Create(mask, options);
+        second.RunFull();
+
+        Assert.NotNull(first.CrustalArchitecture);
+        Assert.NotNull(first.PlateDomains);
+        Assert.NotNull(first.TectonicBoundaries);
+        Assert.NotNull(first.TectonicHistory);
+        Assert.NotNull(first.OrogenProvinces);
+        Assert.NotNull(first.RiftProvinces);
+        Assert.NotNull(first.SedimentaryBasins);
+        Assert.NotNull(first.CrustFields);
+        Assert.NotNull(first.TectonicFeatures);
+        Assert.NotNull(first.TectonicPlates);
+        Assert.NotNull(first.Elevation);
+        Assert.NotNull(first.Hydrology);
+        Assert.NotNull(first.Climate);
+        Assert.NotEmpty(first.Regions);
+
+        // Determinism across the entire pipeline.
+        Assert.True(first.CrustFields!.ProvinceKindSpan.SequenceEqual(second.CrustFields!.ProvinceKindSpan));
+        Assert.True(first.CrustFields!.CrustThicknessKmSpan.SequenceEqual(second.CrustFields!.CrustThicknessKmSpan));
+        Assert.True(first.Elevation!.ElevationMetersSpan.SequenceEqual(second.Elevation!.ElevationMetersSpan));
+        Assert.True(first.Climate!.MeanAnnualTemperatureSpan.SequenceEqual(second.Climate!.MeanAnnualTemperatureSpan));
+
+        // Elevation & climate sanity checks (no NaN, no runaway height spikes, realistic ocean & mountain relief).
+        var minElev = double.PositiveInfinity;
+        var maxElev = double.NegativeInfinity;
+        foreach (var elev in first.Elevation!.ElevationMetersSpan)
+        {
+            Assert.True(double.IsFinite(elev));
+            if (elev < minElev) minElev = elev;
+            if (elev > maxElev) maxElev = elev;
+        }
+
+        Assert.InRange(minElev, -11000.0, -1000.0);
+        Assert.InRange(maxElev, 600.0, 9500.0);
+
+        foreach (var temp in first.Climate!.MeanAnnualTemperatureSpan)
+        {
+            Assert.True(double.IsFinite(temp));
+            Assert.InRange(temp, -80.0, 60.0);
+        }
+
+        Assert.NotEmpty(first.Hydrology!.Rivers);
+    }
+
+    private sealed class AugmentedHistoryStage(MantlePlumeTrack extraPlume, LargeIgneousProvince extraLip) : IMapGenerationStage
+    {
+        private readonly GenerateTectonicHistoryStage _inner = new();
+
+        public string Id => _inner.Id;
+        public IReadOnlySet<MapDataKey> Requires => _inner.Requires;
+        public IReadOnlySet<MapDataKey> Produces => _inner.Produces;
+
+        public void Execute(MapGenerationContext context)
+        {
+            _inner.Execute(context);
+            var h = context.TectonicHistory!;
+            var tracks = (h.PlumeTracks ?? []).Concat([extraPlume]).ToArray();
+            var lips = (h.LargeIgneousProvinces ?? []).Concat([extraLip]).ToArray();
+            var hotspots = h.Hotspots.Concat([extraPlume.ActiveCenter]).ToArray();
+            context.TectonicHistory = h with
+            {
+                Hotspots = hotspots,
+                PlumeTracks = tracks,
+                LargeIgneousProvinces = lips
+            };
+        }
+    }
+
     private sealed class SyntheticPlateDomainsStage(PlateDomainMap plateDomains) : IMapGenerationStage
     {
         public string Id => MapStageIds.GeneratePlateDomains;
