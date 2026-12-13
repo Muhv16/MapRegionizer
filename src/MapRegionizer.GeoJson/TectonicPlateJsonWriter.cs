@@ -7,8 +7,9 @@ using MapRegionizer.Core.Domain;
 namespace MapRegionizer.GeoJson;
 
 /// <summary>
-/// Serializes <see cref="TectonicPlateMap"/> plates, boundaries, crust fields, orogen/rift provinces, features,
-/// islands, and run-length-encoded plate/crust rasters to JSON.
+/// Serializes <see cref="TectonicPlateMap"/> plates, Euler poles, boundaries, crust/lithosphere/magmatism fields,
+/// orogen/rift/sedimentary-basin provinces, cratons, mantle plume tracks, large igneous provinces, features,
+/// islands, and run-length-encoded rasters to JSON.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -96,7 +97,14 @@ public static class TectonicPlateJsonWriter
 
     private static TectonicLayersDto? ToLayersDto(TectonicPlateMap tectonicPlates, TectonicPlateJsonExportOptions options)
     {
-        if (tectonicPlates.CrustFields is null && tectonicPlates.BoundaryMap is null && tectonicPlates.Features is null && tectonicPlates.OrogenProvinces is null && tectonicPlates.RiftProvinces is null)
+        if (tectonicPlates.CrustFields is null &&
+            tectonicPlates.BoundaryMap is null &&
+            tectonicPlates.Features is null &&
+            tectonicPlates.OrogenProvinces is null &&
+            tectonicPlates.RiftProvinces is null &&
+            tectonicPlates.SedimentaryBasins is null &&
+            tectonicPlates.History is null &&
+            tectonicPlates.CrustalArchitecture is null)
             return null;
 
         return new TectonicLayersDto(
@@ -105,11 +113,16 @@ public static class TectonicPlateJsonWriter
             tectonicPlates.OrogenProvinces is null ? null : ToDto(tectonicPlates.OrogenProvinces, options),
             tectonicPlates.RiftProvinces is null ? null : ToDto(tectonicPlates.RiftProvinces, options),
             tectonicPlates.Features?.Features.Select(f => ToDto(f, options)).ToArray(),
-            tectonicPlates.Features?.Islands.Select(ToDto).ToArray());
+            tectonicPlates.Features?.Islands.Select(ToDto).ToArray(),
+            tectonicPlates.SedimentaryBasins is null ? null : ToDto(tectonicPlates.SedimentaryBasins, options),
+            tectonicPlates.CrustalArchitecture?.Cratons.Select(ToDto).ToArray(),
+            tectonicPlates.History?.PlumeTracks?.Select(t => ToDto(t, options)).ToArray(),
+            tectonicPlates.History?.LargeIgneousProvinces?.Select(ToDto).ToArray());
     }
 
     private static CrustFieldDto ToDto(CrustFieldMap crustFields, TectonicPlateJsonExportOptions options)
     {
+        var includeDetailedRasters = options.Mode != TectonicPlateJsonExportMode.Summary;
         var diagnostic = options.Mode == TectonicPlateJsonExportMode.Diagnostic;
         return new CrustFieldDto(
             EncodeCrustRows(crustFields),
@@ -118,7 +131,13 @@ public static class TectonicPlateJsonWriter
             EncodeAgeRows(crustFields, crustFields.GetContinentalAge, diagnostic ? 1 : 50),
             EncodeAgeRows(crustFields, crustFields.GetLastRiftingAge, diagnostic ? 1 : 5),
             EncodeAgeRows(crustFields, crustFields.GetLastOrogenyAge, diagnostic ? 1 : 10),
-            EncodeAgeRows(crustFields, crustFields.GetLastVolcanismAge, diagnostic ? 1 : 5));
+            EncodeAgeRows(crustFields, crustFields.GetLastVolcanismAge, diagnostic ? 1 : 5),
+            includeDetailedRasters ? EncodeByteRows(crustFields.Width, crustFields.Height, (x, y) => (byte)crustFields.GetProvinceKind(x, y)) : null,
+            includeDetailedRasters ? EncodeQuantizedRows(crustFields.Width, crustFields.Height, crustFields.GetCrustThicknessKm, diagnostic ? 1.0 : 2.0) : null,
+            includeDetailedRasters ? EncodeQuantizedRows(crustFields.Width, crustFields.Height, crustFields.GetLithosphereThicknessKm, diagnostic ? 2.0 : 5.0) : null,
+            includeDetailedRasters ? EncodeByteRows(crustFields.Width, crustFields.Height, (x, y) => (byte)crustFields.GetMagmatismKind(x, y)) : null,
+            includeDetailedRasters ? EncodeScalarRows(crustFields.Width, crustFields.Height, crustFields.GetMagmatismIntensity, diagnostic ? 100 : 25) : null,
+            includeDetailedRasters ? EncodeScalarRows(crustFields.Width, crustFields.Height, crustFields.GetOphioliteIntensity, diagnostic ? 100 : 25) : null);
     }
 
     private static TectonicPlateDto ToDto(TectonicPlate plate)
@@ -133,7 +152,8 @@ public static class TectonicPlateJsonWriter
             plate.Thickness,
             plate.MeanOceanicAge,
             plate.PointCount,
-            new PointDto(plate.Centroid.X, plate.Centroid.Y));
+            new PointDto(plate.Centroid.X, plate.Centroid.Y),
+            plate.EulerPole is { } pole ? new EulerPoleDto(pole.AxisX, pole.AxisY, pole.AxisZ, pole.AngularVelocity) : null);
     }
 
     private static PlateBoundaryDto ToDto(PlateBoundary boundary, TectonicPlateJsonExportOptions options)
@@ -172,7 +192,11 @@ public static class TectonicPlateJsonWriter
             segment.MeanOceanicAge,
             segment.SubductingOceanicAge,
             segment.SubductingPlate?.Value,
-            includePoints ? ToPoints(segment.Points) : null);
+            includePoints ? ToPoints(segment.Points) : null,
+            segment.OverridingPlate?.Value,
+            segment.SlabDipDegrees,
+            segment.SpreadingRate,
+            includePoints && segment.VolcanicArcPoints is { Count: > 0 } arcPoints ? ToOrderedPoints(arcPoints) : null);
     }
 
     private static TectonicFeatureDto ToDto(TectonicFeature feature, TectonicPlateJsonExportOptions options)
@@ -202,7 +226,12 @@ public static class TectonicPlateJsonWriter
             provinces.Provinces.Select(p => ToDto(p, options)).ToArray(),
             includeRows ? EncodeScalarRows(provinces.Width, provinces.Height, provinces.GetInfluence, diagnostic ? 100 : 25) : null,
             includeRows ? EncodeScalarRows(provinces.Width, provinces.Height, provinces.GetStrength, diagnostic ? 100 : 25) : null,
-            diagnostic ? EncodeScalarRows(provinces.Width, provinces.Height, provinces.GetAxis, 100) : null);
+            diagnostic ? EncodeScalarRows(provinces.Width, provinces.Height, provinces.GetAxis, 100) : null,
+            includeRows ? EncodeByteRows(provinces.Width, provinces.Height, (x, y) => (byte)provinces.GetEpoch(x, y)) : null,
+            includeRows ? EncodeByteRows(provinces.Width, provinces.Height, (x, y) => (byte)provinces.GetStyle(x, y)) : null,
+            includeRows ? EncodeScalarRows(provinces.Width, provinces.Height, provinces.GetExhumationLevel, diagnostic ? 100 : 25) : null,
+            includeRows ? EncodeScalarRows(provinces.Width, provinces.Height, provinces.GetOphioliteSuture, diagnostic ? 100 : 25) : null,
+            includeRows ? EncodeAgeRows(provinces.Width, provinces.Height, provinces.GetAgeMa, diagnostic ? 5 : 20) : null);
     }
 
     private static OrogenProvinceDto ToDto(OrogenProvince province, TectonicPlateJsonExportOptions options)
@@ -216,8 +245,77 @@ public static class TectonicPlateJsonWriter
             province.BaseWidth,
             province.SourceLineamentId,
             province.SourceBoundarySegmentId,
-            includePoints ? ToPoints(province.AxisPoints) : null);
+            includePoints ? ToPoints(province.AxisPoints) : null,
+            province.Style,
+            province.Epoch,
+            province.ExhumationLevel,
+            province.PeakCrustThicknessKm,
+            province.HasOphioliteSuture,
+            province.IsReactivated,
+            province.OverridingPlate?.Value,
+            includePoints && province.SuturePoints is { Count: > 0 } suturePoints ? ToOrderedPoints(suturePoints) : null);
     }
+
+    private static SedimentaryBasinLayerDto ToDto(SedimentaryBasinMap basins, TectonicPlateJsonExportOptions options)
+    {
+        var includeRows = options.Mode != TectonicPlateJsonExportMode.Summary;
+        var diagnostic = options.Mode == TectonicPlateJsonExportMode.Diagnostic;
+        return new SedimentaryBasinLayerDto(
+            basins.Basins.Select(ToDto).ToArray(),
+            includeRows ? EncodeByteRows(basins.Width, basins.Height, (x, y) => (byte)basins.GetBasinKind(x, y)) : null,
+            includeRows ? EncodeQuantizedRows(basins.Width, basins.Height, basins.GetSedimentThicknessKm, diagnostic ? 0.1 : 0.5) : null,
+            includeRows ? EncodeScalarRows(basins.Width, basins.Height, basins.GetThermalMaturity, diagnostic ? 100 : 25) : null,
+            includeRows ? EncodeAgeRows(basins.Width, basins.Height, basins.GetBasinAgeMa, diagnostic ? 5 : 20) : null);
+    }
+
+    private static SedimentaryBasinDto ToDto(SedimentaryBasin basin) =>
+        new(
+            basin.Id,
+            basin.Kind,
+            basin.AgeMa,
+            basin.MaxSedimentThicknessKm,
+            basin.MeanThermalMaturity,
+            basin.CellCount,
+            new PointDto(basin.Centroid.X, basin.Centroid.Y),
+            basin.RelatedOrogenId,
+            basin.RelatedRiftId);
+
+    private static CratonCoreDto ToDto(CratonCore craton) =>
+        new(
+            craton.Id,
+            craton.LandComponentId,
+            new PointDto(craton.Center.X, craton.Center.Y),
+            craton.AreaKm2,
+            craton.CellCount,
+            craton.FormationAgeMa,
+            craton.LithosphereThicknessKm,
+            craton.IsShieldDominant);
+
+    private static MantlePlumeTrackDto ToDto(MantlePlumeTrack track, TectonicPlateJsonExportOptions options)
+    {
+        var includeTrack = options.Mode != TectonicPlateJsonExportMode.Summary;
+        var maxAge = track.TrackAgesMa.Count > 0 ? track.TrackAgesMa[^1] : 0.0;
+        return new MantlePlumeTrackDto(
+            track.Id,
+            new PointDto(track.ActiveCenter.X, track.ActiveCenter.Y),
+            track.PlateId.Value,
+            track.Intensity,
+            track.TrackPoints.Count,
+            maxAge,
+            includeTrack ? ToOrderedPoints(track.TrackPoints) : null,
+            includeTrack ? track.TrackAgesMa : null);
+    }
+
+    private static LargeIgneousProvinceDto ToDto(LargeIgneousProvince lip) =>
+        new(
+            lip.Id,
+            new PointDto(lip.Center.X, lip.Center.Y),
+            lip.AgeMa,
+            lip.RadiusKm,
+            lip.IsContinental,
+            lip.Kind,
+            lip.MagmatismKind,
+            lip.Intensity);
 
     private static RiftProvinceLayerDto ToDto(RiftProvinceMap provinces, TectonicPlateJsonExportOptions options)
     {
@@ -263,6 +361,11 @@ public static class TectonicPlateJsonWriter
     private static IReadOnlyList<PointDto> ToPoints(IEnumerable<GridPoint> points)
     {
         return points.Select(p => new PointDto(p.X, p.Y)).OrderBy(p => p.Y).ThenBy(p => p.X).ToArray();
+    }
+
+    private static IReadOnlyList<PointDto> ToOrderedPoints(IEnumerable<GridPoint> points)
+    {
+        return points.Select(p => new PointDto(p.X, p.Y)).ToArray();
     }
 
     private static IReadOnlyList<string> EncodePlateRows(TectonicPlateRaster raster)
@@ -382,17 +485,20 @@ public static class TectonicPlateJsonWriter
     }
 
     private static IReadOnlyList<string> EncodeAgeRows(CrustFieldMap crustFields, Func<int, int, double> readAge, int binSize)
+        => EncodeAgeRows(crustFields.Width, crustFields.Height, readAge, binSize);
+
+    private static IReadOnlyList<string> EncodeAgeRows(int width, int height, Func<int, int, double> readAge, int binSize)
     {
-        var rows = new string[crustFields.Height];
+        var rows = new string[height];
         var sb = new StringBuilder();
 
-        for (var y = 0; y < crustFields.Height; y++)
+        for (var y = 0; y < height; y++)
         {
             sb.Clear();
             var runStart = 0;
             var current = AgeCode(readAge(0, y), binSize);
 
-            for (var x = 1; x < crustFields.Width; x++)
+            for (var x = 1; x < width; x++)
             {
                 var value = AgeCode(readAge(x, y), binSize);
                 if (value == current)
@@ -403,7 +509,66 @@ public static class TectonicPlateJsonWriter
                 runStart = x;
             }
 
-            AppendRun(sb, current, crustFields.Width - runStart);
+            AppendRun(sb, current, width - runStart);
+            rows[y] = sb.ToString();
+        }
+
+        return rows;
+    }
+
+    private static IReadOnlyList<string> EncodeByteRows(int width, int height, Func<int, int, byte> readValue)
+    {
+        var rows = new string[height];
+        var sb = new StringBuilder();
+
+        for (var y = 0; y < height; y++)
+        {
+            sb.Clear();
+            var runStart = 0;
+            var current = readValue(0, y);
+
+            for (var x = 1; x < width; x++)
+            {
+                var value = readValue(x, y);
+                if (value == current)
+                    continue;
+
+                AppendRun(sb, current.ToString(CultureInfo.InvariantCulture), x - runStart);
+                current = value;
+                runStart = x;
+            }
+
+            AppendRun(sb, current.ToString(CultureInfo.InvariantCulture), width - runStart);
+            rows[y] = sb.ToString();
+        }
+
+        return rows;
+    }
+
+    private static IReadOnlyList<string> EncodeQuantizedRows(int width, int height, Func<int, int, double> readValue, double step)
+    {
+        var rows = new string[height];
+        var sb = new StringBuilder();
+        var safeStep = Math.Max(1e-6, step);
+
+        for (var y = 0; y < height; y++)
+        {
+            sb.Clear();
+            var runStart = 0;
+            var current = QuantizedCode(readValue(0, y), safeStep);
+
+            for (var x = 1; x < width; x++)
+            {
+                var value = QuantizedCode(readValue(x, y), safeStep);
+                if (value == current)
+                    continue;
+
+                AppendRun(sb, current, x - runStart);
+                current = value;
+                runStart = x;
+            }
+
+            AppendRun(sb, current, width - runStart);
             rows[y] = sb.ToString();
         }
 
@@ -484,6 +649,15 @@ public static class TectonicPlateJsonWriter
         return bin.ToString(CultureInfo.InvariantCulture);
     }
 
+    private static string QuantizedCode(double value, double step)
+    {
+        if (double.IsNaN(value))
+            return "n";
+
+        var bin = (int)Math.Clamp(Math.Round(Math.Max(0.0, value) / step), 0, ushort.MaxValue);
+        return bin.ToString(CultureInfo.InvariantCulture);
+    }
+
     private sealed record TectonicPlateMapDto(
         int Width,
         int Height,
@@ -502,13 +676,22 @@ public static class TectonicPlateJsonWriter
         OrogenProvinceLayerDto? OrogenProvinces,
         RiftProvinceLayerDto? RiftProvinces,
         IReadOnlyList<TectonicFeatureDto>? Features,
-        IReadOnlyList<TectonicIslandDto>? Islands);
+        IReadOnlyList<TectonicIslandDto>? Islands,
+        SedimentaryBasinLayerDto? SedimentaryBasins,
+        IReadOnlyList<CratonCoreDto>? Cratons,
+        IReadOnlyList<MantlePlumeTrackDto>? PlumeTracks,
+        IReadOnlyList<LargeIgneousProvinceDto>? LargeIgneousProvinces);
 
     private sealed record OrogenProvinceLayerDto(
         IReadOnlyList<OrogenProvinceDto> Provinces,
         IReadOnlyList<string>? InfluenceRows,
         IReadOnlyList<string>? StrengthRows,
-        IReadOnlyList<string>? AxisRows);
+        IReadOnlyList<string>? AxisRows,
+        IReadOnlyList<string>? EpochRows,
+        IReadOnlyList<string>? StyleRows,
+        IReadOnlyList<string>? ExhumationLevelRows,
+        IReadOnlyList<string>? OphioliteSutureRows,
+        IReadOnlyList<string>? AgeMaRows);
 
     private sealed record OrogenProvinceDto(
         int Id,
@@ -518,7 +701,63 @@ public static class TectonicPlateJsonWriter
         double BaseWidth,
         int? SourceLineamentId,
         int? SourceBoundarySegmentId,
-        IReadOnlyList<PointDto>? AxisPoints);
+        IReadOnlyList<PointDto>? AxisPoints,
+        OrogenStyle Style,
+        OrogenicEpoch Epoch,
+        double ExhumationLevel,
+        double PeakCrustThicknessKm,
+        bool HasOphioliteSuture,
+        bool IsReactivated,
+        int? OverridingPlate,
+        IReadOnlyList<PointDto>? SuturePoints);
+
+    private sealed record SedimentaryBasinLayerDto(
+        IReadOnlyList<SedimentaryBasinDto> Basins,
+        IReadOnlyList<string>? BasinKindRows,
+        IReadOnlyList<string>? SedimentThicknessKmRows,
+        IReadOnlyList<string>? ThermalMaturityRows,
+        IReadOnlyList<string>? BasinAgeMaRows);
+
+    private sealed record SedimentaryBasinDto(
+        int Id,
+        SedimentaryBasinKind Kind,
+        double AgeMa,
+        double MaxSedimentThicknessKm,
+        double MeanThermalMaturity,
+        int CellCount,
+        PointDto Centroid,
+        int? RelatedOrogenId,
+        int? RelatedRiftId);
+
+    private sealed record CratonCoreDto(
+        int Id,
+        int LandComponentId,
+        PointDto Center,
+        double AreaKm2,
+        int CellCount,
+        double FormationAgeMa,
+        double LithosphereThicknessKm,
+        bool IsShieldDominant);
+
+    private sealed record MantlePlumeTrackDto(
+        int Id,
+        PointDto ActiveCenter,
+        int PlateId,
+        double Intensity,
+        int PointCount,
+        double MaxAgeMa,
+        IReadOnlyList<PointDto>? TrackPoints,
+        IReadOnlyList<double>? TrackAgesMa);
+
+    private sealed record LargeIgneousProvinceDto(
+        int Id,
+        PointDto Center,
+        double AgeMa,
+        double RadiusKm,
+        bool IsContinental,
+        LargeIgneousProvinceKind Kind,
+        MagmatismKind MagmatismKind,
+        double Intensity);
 
     private sealed record RiftProvinceLayerDto(
         IReadOnlyList<RiftProvinceDto> Provinces,
@@ -557,7 +796,13 @@ public static class TectonicPlateJsonWriter
         IReadOnlyList<string> ContinentalAgeRows,
         IReadOnlyList<string> LastRiftingAgeRows,
         IReadOnlyList<string> LastOrogenyAgeRows,
-        IReadOnlyList<string> LastVolcanismAgeRows);
+        IReadOnlyList<string> LastVolcanismAgeRows,
+        IReadOnlyList<string>? ProvinceKindRows,
+        IReadOnlyList<string>? CrustThicknessKmRows,
+        IReadOnlyList<string>? LithosphereThicknessKmRows,
+        IReadOnlyList<string>? MagmatismKindRows,
+        IReadOnlyList<string>? MagmatismIntensityRows,
+        IReadOnlyList<string>? OphioliteIntensityRows);
 
     private sealed record TectonicPlateDto(
         int Id,
@@ -569,7 +814,14 @@ public static class TectonicPlateJsonWriter
         double Thickness,
         double? MeanOceanicAge,
         int PointCount,
-        PointDto Centroid);
+        PointDto Centroid,
+        EulerPoleDto? EulerPole);
+
+    private sealed record EulerPoleDto(
+        double AxisX,
+        double AxisY,
+        double AxisZ,
+        double AngularVelocity);
 
     private sealed record PlateBoundaryDto(
         int PlateA,
@@ -600,7 +852,11 @@ public static class TectonicPlateJsonWriter
         double? MeanOceanicAge,
         double? SubductingOceanicAge,
         int? SubductingPlate,
-        IReadOnlyList<PointDto>? Points);
+        IReadOnlyList<PointDto>? Points,
+        int? OverridingPlate,
+        double? SlabDipDegrees,
+        double? SpreadingRate,
+        IReadOnlyList<PointDto>? VolcanicArcPoints);
 
     private sealed record TectonicFeatureDto(
         int Id,

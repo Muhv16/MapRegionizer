@@ -1,9 +1,14 @@
+using System.Text.Json;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Generation;
 using MapRegionizer.Core.Generation.Stages;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
 using MapRegionizer.Core.Tectonics;
+using MapRegionizer.GeoJson;
+using MapRegionizer.Rendering;
+using MapRegionizer.Rendering.ImageSharp;
+using MapRegionizer.Runner;
 using Xunit;
 
 namespace MapRegionizer.Core.Tests;
@@ -2537,5 +2542,295 @@ public sealed class TectonicsGenerationContractTests
         Assert.True(expected.CratonIdSpan.SequenceEqual(actual.CratonIdSpan));
         Assert.True(expected.ContinentalBlockIdSpan.SequenceEqual(actual.ContinentalBlockIdSpan));
         Assert.True(expected.CratonShieldExposureSpan.SequenceEqual(actual.CratonShieldExposureSpan));
+    }
+
+    [Fact]
+    public void TectonicPlateJsonWriterExportsCompactSummaryAndDetailedDiagnosticRleRasters()
+    {
+        var mask = CreateTwoContinentGlobeMask(64, 32);
+        var session = MapGenerationSession.Create(mask, new MapGenerationOptions
+        {
+            Seed = 601,
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 8,
+                MinPlateSize = 20,
+                LargeIgneousProvinceCount = 4
+            }
+        });
+        session.RunUntil(MapDataKeys.TectonicPlates);
+        var map = session.CurrentMap;
+
+        var summaryJson = TectonicPlateJsonWriter.Write(map, new TectonicPlateJsonExportOptions
+        {
+            Mode = TectonicPlateJsonExportMode.Summary
+        });
+        var summaryRepeat = TectonicPlateJsonWriter.Write(map, new TectonicPlateJsonExportOptions
+        {
+            Mode = TectonicPlateJsonExportMode.Summary
+        });
+        Assert.Equal(summaryJson, summaryRepeat);
+
+        var compactJson = TectonicPlateJsonWriter.Write(map, new TectonicPlateJsonExportOptions
+        {
+            Mode = TectonicPlateJsonExportMode.CompactDiagnostic
+        });
+        var diagnosticJson = TectonicPlateJsonWriter.Write(map, new TectonicPlateJsonExportOptions
+        {
+            Mode = TectonicPlateJsonExportMode.Diagnostic
+        });
+
+        using (var doc = JsonDocument.Parse(summaryJson))
+        {
+            var root = doc.RootElement;
+            Assert.Equal(64, root.GetProperty("Width").GetInt32());
+            Assert.Equal(32, root.GetProperty("Height").GetInt32());
+
+            var firstPlate = root.GetProperty("Plates")[0];
+            Assert.True(firstPlate.TryGetProperty("EulerPole", out var pole), "Spherical plates should export EulerPole in Summary.");
+            Assert.True(pole.TryGetProperty("AngularVelocity", out _));
+
+            var layers = root.GetProperty("Layers");
+            var crustFields = layers.GetProperty("CrustFields");
+            Assert.False(crustFields.TryGetProperty("ProvinceKindRows", out _));
+            Assert.False(crustFields.TryGetProperty("CrustThicknessKmRows", out _));
+            Assert.False(crustFields.TryGetProperty("LithosphereThicknessKmRows", out _));
+            Assert.False(crustFields.TryGetProperty("MagmatismKindRows", out _));
+
+            var orogens = layers.GetProperty("OrogenProvinces");
+            Assert.False(orogens.TryGetProperty("EpochRows", out _));
+            var firstOrogen = orogens.GetProperty("Provinces")[0];
+            Assert.True(firstOrogen.TryGetProperty("Style", out _));
+            Assert.True(firstOrogen.TryGetProperty("Epoch", out _));
+            Assert.True(firstOrogen.TryGetProperty("ExhumationLevel", out _));
+            Assert.True(firstOrogen.TryGetProperty("PeakCrustThicknessKm", out _));
+            Assert.True(firstOrogen.TryGetProperty("HasOphioliteSuture", out _));
+            Assert.True(firstOrogen.TryGetProperty("IsReactivated", out _));
+
+            var basins = layers.GetProperty("SedimentaryBasins");
+            Assert.True(basins.GetProperty("Basins").GetArrayLength() > 0);
+            Assert.False(basins.TryGetProperty("BasinKindRows", out _));
+            Assert.False(basins.TryGetProperty("SedimentThicknessKmRows", out _));
+            Assert.False(basins.TryGetProperty("ThermalMaturityRows", out _));
+
+            Assert.True(layers.GetProperty("Cratons").GetArrayLength() > 0);
+            Assert.True(layers.GetProperty("LargeIgneousProvinces").GetArrayLength() > 0);
+
+            if (layers.TryGetProperty("PlumeTracks", out var tracks) && tracks.GetArrayLength() > 0)
+            {
+                var firstTrack = tracks[0];
+                Assert.True(firstTrack.TryGetProperty("PointCount", out _));
+                Assert.True(firstTrack.TryGetProperty("MaxAgeMa", out _));
+                Assert.False(firstTrack.TryGetProperty("TrackPoints", out _));
+            }
+        }
+
+        foreach (var json in new[] { compactJson, diagnosticJson })
+        {
+            using var doc = JsonDocument.Parse(json);
+            var layers = doc.RootElement.GetProperty("Layers");
+
+            var crustFields = layers.GetProperty("CrustFields");
+            AssertRleRasterDimensions(crustFields.GetProperty("ProvinceKindRows"), 64, 32);
+            AssertRleRasterDimensions(crustFields.GetProperty("CrustThicknessKmRows"), 64, 32);
+            AssertRleRasterDimensions(crustFields.GetProperty("LithosphereThicknessKmRows"), 64, 32);
+            AssertRleRasterDimensions(crustFields.GetProperty("MagmatismKindRows"), 64, 32);
+            AssertRleRasterDimensions(crustFields.GetProperty("MagmatismIntensityRows"), 64, 32);
+            AssertRleRasterDimensions(crustFields.GetProperty("OphioliteIntensityRows"), 64, 32);
+
+            var orogens = layers.GetProperty("OrogenProvinces");
+            AssertRleRasterDimensions(orogens.GetProperty("EpochRows"), 64, 32);
+            AssertRleRasterDimensions(orogens.GetProperty("StyleRows"), 64, 32);
+            AssertRleRasterDimensions(orogens.GetProperty("ExhumationLevelRows"), 64, 32);
+            AssertRleRasterDimensions(orogens.GetProperty("OphioliteSutureRows"), 64, 32);
+            AssertRleRasterDimensions(orogens.GetProperty("AgeMaRows"), 64, 32);
+
+            var basins = layers.GetProperty("SedimentaryBasins");
+            AssertRleRasterDimensions(basins.GetProperty("BasinKindRows"), 64, 32);
+            AssertRleRasterDimensions(basins.GetProperty("SedimentThicknessKmRows"), 64, 32);
+            AssertRleRasterDimensions(basins.GetProperty("ThermalMaturityRows"), 64, 32);
+            AssertRleRasterDimensions(basins.GetProperty("BasinAgeMaRows"), 64, 32);
+
+            if (layers.TryGetProperty("PlumeTracks", out var tracks) && tracks.GetArrayLength() > 0)
+            {
+                var firstTrack = tracks[0];
+                var trackPoints = firstTrack.GetProperty("TrackPoints");
+                var trackAges = firstTrack.GetProperty("TrackAgesMa");
+                Assert.Equal(trackPoints.GetArrayLength(), trackAges.GetArrayLength());
+            }
+        }
+    }
+
+    [Fact]
+    public void DetailedTectonicRenderersMatchImageSharpAndRespectArtifactExportSettings()
+    {
+        var mask = CreateTwoContinentGlobeMask(64, 32);
+        var options = new MapGenerationOptions
+        {
+            Seed = 612,
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 8,
+                MinPlateSize = 20,
+                LargeIgneousProvinceCount = 4
+            }
+        };
+        var session = MapGenerationSession.Create(mask, options);
+        session.RunUntil(MapDataKeys.TectonicPlates);
+        session.RunUntil(MapDataKeys.Regions);
+        var map = session.CurrentMap;
+
+        var plateOpts = new TectonicPlateRenderOptions { ColorBoundariesByMode = true, DrawVelocityArrows = true };
+        AssertNeutralMatchesImageSharp(MapImageRenderer.RenderTectonicPlates(map, plateOpts), MapImageSharpRenderer.RenderTectonicPlates(map, plateOpts));
+        AssertNeutralMatchesImageSharp(MapImageRenderer.RenderTectonicProvinces(map), MapImageSharpRenderer.RenderTectonicProvinces(map));
+        AssertNeutralMatchesImageSharp(MapImageRenderer.RenderTectonicOrogenyAge(map), MapImageSharpRenderer.RenderTectonicOrogenyAge(map));
+        AssertNeutralMatchesImageSharp(MapImageRenderer.RenderTectonicBasins(map), MapImageSharpRenderer.RenderTectonicBasins(map));
+        AssertNeutralMatchesImageSharp(MapImageRenderer.RenderTectonicMagmatismLithosphere(map), MapImageSharpRenderer.RenderTectonicMagmatismLithosphere(map));
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"mapregionizer-stage6-{Guid.NewGuid():N}");
+        var defaultOut = Path.Combine(tempRoot, "default");
+        var detailedOut = Path.Combine(tempRoot, "detailed");
+        try
+        {
+            var defaultResult = MapGenerationArtifactWriter.Write(
+                map,
+                Path.Combine(tempRoot, "synthetic.png"),
+                defaultOut,
+                options,
+                TectonicPlateJsonExportMode.Summary);
+
+            Assert.Null(defaultResult.Artifacts.TectonicProvincesImage);
+            Assert.Null(defaultResult.Artifacts.TectonicOrogenyAgeImage);
+            Assert.Null(defaultResult.Artifacts.TectonicBasinsImage);
+            Assert.Null(defaultResult.Artifacts.TectonicMagmatismLithosphereImage);
+            Assert.False(File.Exists(Path.Combine(defaultOut, "tectonic-provinces.png")));
+            Assert.False(File.Exists(Path.Combine(defaultOut, "tectonic-orogeny-age.png")));
+            Assert.False(File.Exists(Path.Combine(defaultOut, "tectonic-basins.png")));
+            Assert.False(File.Exists(Path.Combine(defaultOut, "tectonic-magmatism-lithosphere.png")));
+            Assert.Equal(false, defaultResult.Summary.Options.DetailedTectonicMaps);
+
+            var detailedResult = MapGenerationArtifactWriter.Write(
+                map,
+                Path.Combine(tempRoot, "synthetic.png"),
+                detailedOut,
+                options,
+                TectonicPlateJsonExportMode.Diagnostic,
+                renderOptions: new MapArtifactRenderOptions { ExportDetailedTectonicMaps = true });
+
+            Assert.NotNull(detailedResult.Artifacts.TectonicProvincesImage);
+            Assert.NotNull(detailedResult.Artifacts.TectonicOrogenyAgeImage);
+            Assert.NotNull(detailedResult.Artifacts.TectonicBasinsImage);
+            Assert.NotNull(detailedResult.Artifacts.TectonicMagmatismLithosphereImage);
+            Assert.True(File.Exists(detailedResult.Artifacts.TectonicProvincesImage));
+            Assert.True(File.Exists(detailedResult.Artifacts.TectonicOrogenyAgeImage));
+            Assert.True(File.Exists(detailedResult.Artifacts.TectonicBasinsImage));
+            Assert.True(File.Exists(detailedResult.Artifacts.TectonicMagmatismLithosphereImage));
+
+            Assert.Equal(true, detailedResult.Summary.Options.DetailedTectonicMaps);
+            Assert.Equal(nameof(TectonicPlanetProfile.EarthLike), detailedResult.Summary.Options.TectonicPlanetProfile);
+            Assert.True(detailedResult.Summary.Map.TectonicCratonCount > 0);
+            Assert.True(detailedResult.Summary.Map.TectonicOrogenProvinceCount > 0);
+            Assert.NotNull(detailedResult.Summary.Map.TectonicOrogenCountsByEpoch);
+            Assert.Equal(
+                detailedResult.Summary.Map.TectonicOrogenProvinceCount,
+                detailedResult.Summary.Map.TectonicOrogenCountsByEpoch!.Values.Sum());
+            Assert.True(detailedResult.Summary.Map.TectonicSedimentaryBasinCount > 0);
+            Assert.True(detailedResult.Summary.Map.TectonicLargeIgneousProvinceCount > 0);
+
+            var avifPaths = MapGenerationArtifactWriter.BuildArtifactPaths(detailedOut, map, RenderedImageFormat.Avif, exportDetailedTectonicMaps: true);
+            Assert.EndsWith(".avif", avifPaths.TectonicProvincesImage!, StringComparison.Ordinal);
+            Assert.EndsWith(".avif", avifPaths.TectonicOrogenyAgeImage!, StringComparison.Ordinal);
+            Assert.EndsWith(".avif", avifPaths.TectonicBasinsImage!, StringComparison.Ordinal);
+            Assert.EndsWith(".avif", avifPaths.TectonicMagmatismLithosphereImage!, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void MapGenerationRunOptionsWiresStage6TectonicOptionsAndAutoDetailRules()
+    {
+        var runOptions = new MapGenerationRunOptions
+        {
+            TectonicPlanetProfile = TectonicPlanetProfile.AncientCratonic,
+            UseSphericalKinematics = false,
+            CratonCoverageFactor = 0.72,
+            ShieldExposureRatio = 0.48,
+            AncientFoldBeltDensity = 1.4,
+            SedimentaryBasinDepthFactor = 1.25,
+            LargeIgneousProvinceCount = 7
+        };
+
+        var coreTectonics = runOptions.ToGenerationOptions().TectonicPlates;
+        Assert.Equal(TectonicPlanetProfile.AncientCratonic, coreTectonics.PlanetProfile);
+        Assert.False(coreTectonics.UseSphericalKinematics);
+        Assert.Equal(0.72, coreTectonics.CratonCoverageFactor);
+        Assert.Equal(0.48, coreTectonics.ShieldExposureRatio);
+        Assert.Equal(1.4, coreTectonics.AncientFoldBeltDensity);
+        Assert.Equal(1.25, coreTectonics.SedimentaryBasinDepthFactor);
+        Assert.Equal(7, coreTectonics.LargeIgneousProvinceCount);
+
+        // Default Summary + non-debug leaves detailed maps off.
+        Assert.False(runOptions.ToRequestOptions().RenderOptions.ExportDetailedTectonicMaps);
+
+        // Diagnostic JSON or Debug auto-enables detailed maps unless explicitly turned off.
+        runOptions.TectonicJsonMode = TectonicPlateJsonExportMode.Diagnostic;
+        Assert.True(runOptions.ToRequestOptions().RenderOptions.ExportDetailedTectonicMaps);
+
+        runOptions.DetailedTectonicMaps = false;
+        Assert.False(runOptions.ToRequestOptions().RenderOptions.ExportDetailedTectonicMaps);
+
+        runOptions.TectonicJsonMode = TectonicPlateJsonExportMode.Summary;
+        runOptions.DetailedTectonicMaps = null;
+        runOptions.Debug = true;
+        Assert.True(runOptions.ToRequestOptions().RenderOptions.ExportDetailedTectonicMaps);
+
+        runOptions.Debug = false;
+        runOptions.DetailedTectonicMaps = true;
+        Assert.True(runOptions.ToRequestOptions().RenderOptions.ExportDetailedTectonicMaps);
+    }
+
+    private static void AssertRleRasterDimensions(JsonElement rowsElement, int expectedWidth, int expectedHeight)
+    {
+        Assert.Equal(JsonValueKind.Array, rowsElement.ValueKind);
+        Assert.Equal(expectedHeight, rowsElement.GetArrayLength());
+        foreach (var row in rowsElement.EnumerateArray())
+        {
+            var text = row.GetString();
+            Assert.False(string.IsNullOrEmpty(text));
+            var decodedWidth = 0;
+            foreach (var token in text!.Split(','))
+            {
+                var sep = token.IndexOf('x');
+                Assert.True(sep > 0, $"Invalid RLE token '{token}'.");
+                decodedWidth += int.Parse(token[(sep + 1)..], System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            Assert.Equal(expectedWidth, decodedWidth);
+        }
+    }
+
+    private static void AssertNeutralMatchesImageSharp(RenderedImage neutral, SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Rgba32> direct)
+    {
+        using (direct)
+        {
+            var roundTripped = direct.ToRenderedImage();
+            Assert.Equal(direct.Width, neutral.Width);
+            Assert.Equal(direct.Height, neutral.Height);
+            Assert.True(neutral.GetPixelBytes().SequenceEqual(roundTripped.GetPixelBytes()));
+
+            var distinctColors = new HashSet<uint>();
+            var bytes = neutral.GetPixelBytes();
+            for (var i = 0; i + 3 < bytes.Length; i += 4)
+            {
+                var packed = ((uint)bytes[i] << 24) | ((uint)bytes[i + 1] << 16) | ((uint)bytes[i + 2] << 8) | bytes[i + 3];
+                distinctColors.Add(packed);
+            }
+
+            Assert.True(distinctColors.Count >= 4, $"Expected at least 4 distinct colors in rendered image, got {distinctColors.Count}.");
+        }
     }
 }

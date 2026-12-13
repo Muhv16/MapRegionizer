@@ -38,6 +38,30 @@ public class TectonicPlateRenderOptions
     public RgbaColor PlateIdColor { get; init; } = RgbaColor.Black;
     /// <summary>Semi-transparent background color behind plate ID labels.</summary>
     public RgbaColor PlateIdBackgroundColor { get; init; } = RenderingColor.FromRgba(255, 255, 255, 180);
+    /// <summary>Whether to color plate boundaries by kinematic <c>BoundaryMode</c> (subduction, collision, MOR, rift, transform).</summary>
+    public bool ColorBoundariesByMode { get; init; }
+    /// <summary>Whether to draw plate velocity arrows at plate centroids.</summary>
+    public bool DrawVelocityArrows { get; init; }
+    /// <summary>Pixel length scale multiplier for centroid plate velocity arrows (default: <c>20</c>).</summary>
+    public float VelocityArrowScale { get; init; } = 20f;
+    /// <summary>Stroke color for subduction plate boundaries when <see cref="ColorBoundariesByMode"/> is enabled.</summary>
+    public RgbaColor SubductionBoundaryColor { get; init; } = RenderingColor.FromRgb(220, 42, 42);
+    /// <summary>Stroke color for continental collision and transpressional boundaries when <see cref="ColorBoundariesByMode"/> is enabled.</summary>
+    public RgbaColor CollisionBoundaryColor { get; init; } = RenderingColor.FromRgb(166, 30, 118);
+    /// <summary>Stroke color for oceanic mid-ocean spreading ridges when <see cref="ColorBoundariesByMode"/> is enabled.</summary>
+    public RgbaColor MidOceanRidgeBoundaryColor { get; init; } = RenderingColor.FromRgb(16, 174, 112);
+    /// <summary>Stroke color for continental rifts and transtensional boundaries when <see cref="ColorBoundariesByMode"/> is enabled.</summary>
+    public RgbaColor ContinentalRiftBoundaryColor { get; init; } = RenderingColor.FromRgb(236, 74, 152);
+    /// <summary>Stroke color for transform boundaries when <see cref="ColorBoundariesByMode"/> is enabled.</summary>
+    public RgbaColor TransformBoundaryColor { get; init; } = RenderingColor.FromRgb(230, 166, 34);
+    /// <summary>Stroke color for back-arc spreading boundaries when <see cref="ColorBoundariesByMode"/> is enabled.</summary>
+    public RgbaColor BackArcBoundaryColor { get; init; } = RenderingColor.FromRgb(74, 142, 232);
+    /// <summary>Stroke color for passive or unclassified boundaries when <see cref="ColorBoundariesByMode"/> is enabled.</summary>
+    public RgbaColor PassiveBoundaryColor { get; init; } = RenderingColor.FromRgb(126, 138, 150);
+    /// <summary>Foreground stroke color for centroid plate velocity arrows.</summary>
+    public RgbaColor VelocityArrowColor { get; init; } = RenderingColor.FromRgb(20, 30, 48);
+    /// <summary>Contrast halo stroke color behind centroid plate velocity arrows.</summary>
+    public RgbaColor VelocityArrowHaloColor { get; init; } = RenderingColor.FromRgba(255, 255, 255, 215);
 }
 
 /// <summary>
@@ -531,10 +555,242 @@ public sealed class TectonicFeatureRenderOptions : TectonicPlateRenderOptions
     public RgbaColor MicroplateColor { get; init; } = RenderingColor.FromRgb(255, 255, 255);
     /// <summary>Color for back-arc basin features.</summary>
     public RgbaColor BackArcBasinColor { get; init; } = RenderingColor.FromRgb(83, 152, 213);
+    /// <summary>Color for large igneous province features.</summary>
+    public RgbaColor LargeIgneousProvinceColor { get; init; } = RenderingColor.FromRgb(152, 62, 46);
     /// <summary>Color for volcanic/tectonic island markers.</summary>
     public RgbaColor IslandColor { get; init; } = RgbaColor.White;
     /// <summary>Fallback color for unrecognized tectonic feature kinds.</summary>
     public RgbaColor UnknownFeatureColor { get; init; } = RgbaColor.LightGray;
+}
+
+/// <summary>
+/// Options for rendering the authoritative tectonic/geological province map (<c>tectonic-provinces</c>).
+/// </summary>
+public sealed class TectonicProvincesRenderOptions : TectonicPlateRenderOptions
+{
+    /// <summary>
+    /// Initializes a new instance of <see cref="TectonicProvincesRenderOptions"/> with geological map defaults.
+    /// </summary>
+    public TectonicProvincesRenderOptions()
+    {
+        PlateBoundaryColor = RenderingColor.FromRgba(44, 34, 38, 150);
+        PlateBoundaryWidth = 0.75f;
+    }
+
+    /// <summary>Whether to draw subtle coastline outlines around landmasses (default: <see langword="true"/>).</summary>
+    public bool DrawCoastlines { get; init; } = true;
+    /// <summary>Whether to highlight thin ophiolite suture traces over fold belts (default: <see langword="true"/>).</summary>
+    public bool DrawOphioliteSutures { get; init; } = true;
+    /// <summary>Whether to overlay tectonic plate boundaries (default: <see langword="false"/>).</summary>
+    public bool DrawPlateBoundaries { get; init; }
+    /// <summary>Minimum ophiolite intensity in <c>[0, 1]</c> highlighted as a dark suture trace (default: <c>0.42</c>).</summary>
+    public double OphioliteHighlightThreshold { get; init; } = 0.42;
+    /// <summary>Stroke color for landmass coastlines.</summary>
+    public RgbaColor CoastlineColor { get; init; } = RenderingColor.FromRgba(26, 30, 36, 175);
+    /// <summary>Color for deep abyssal oceanic plains.</summary>
+    public RgbaColor OceanicAbyssalColor { get; init; } = RenderingColor.FromRgb(24, 62, 108);
+    /// <summary>Color for mid-ocean spreading ridges.</summary>
+    public RgbaColor MidOceanRidgeColor { get; init; } = RenderingColor.FromRgb(64, 198, 214);
+    /// <summary>Color for oceanic subduction trenches.</summary>
+    public RgbaColor OceanicTrenchColor { get; init; } = RenderingColor.FromRgb(10, 26, 62);
+    /// <summary>Color for oceanic island arcs.</summary>
+    public RgbaColor OceanicArcColor { get; init; } = RenderingColor.FromRgb(238, 124, 68);
+    /// <summary>Color for thickened oceanic plateaus.</summary>
+    public RgbaColor OceanicPlateauColor { get; init; } = RenderingColor.FromRgb(74, 94, 138);
+    /// <summary>Color for oceanic back-arc basins.</summary>
+    public RgbaColor BackArcOceanicColor { get; init; } = RenderingColor.FromRgb(52, 128, 184);
+    /// <summary>Color for submerged passive-margin shelves.</summary>
+    public RgbaColor PassiveMarginShelfWaterColor { get; init; } = RenderingColor.FromRgb(116, 186, 202);
+    /// <summary>Color for onshore passive-margin coastal plains.</summary>
+    public RgbaColor PassiveMarginLandColor { get; init; } = RenderingColor.FromRgb(212, 214, 176);
+    /// <summary>Color for active continental margin land strips.</summary>
+    public RgbaColor ActiveMarginLandColor { get; init; } = RenderingColor.FromRgb(186, 126, 98);
+    /// <summary>Color for nearshore active continental margin slopes/water.</summary>
+    public RgbaColor ActiveMarginWaterColor { get; init; } = RenderingColor.FromRgb(58, 104, 136);
+    /// <summary>Color for exposed ancient crystalline craton shields.</summary>
+    public RgbaColor CratonShieldColor { get; init; } = RenderingColor.FromRgb(172, 74, 96);
+    /// <summary>Color for sediment-covered craton platforms.</summary>
+    public RgbaColor CratonPlatformColor { get; init; } = RenderingColor.FromRgb(228, 196, 186);
+    /// <summary>Color for Archean greenstone belts inside cratons.</summary>
+    public RgbaColor GreenstoneBeltColor { get; init; } = RenderingColor.FromRgb(34, 112, 68);
+    /// <summary>Color for active Alpine collisional orogens.</summary>
+    public RgbaColor ActiveCollisionalOrogenColor { get; init; } = RenderingColor.FromRgb(224, 64, 42);
+    /// <summary>Color for active Alpine Andean/subduction-arc orogens.</summary>
+    public RgbaColor ActiveSubductionOrogenColor { get; init; } = RenderingColor.FromRgb(242, 118, 44);
+    /// <summary>Color for Mesozoic fold belts.</summary>
+    public RgbaColor MesozoicFoldBeltColor { get; init; } = RenderingColor.FromRgb(234, 168, 56);
+    /// <summary>Color for Hercynian / Variscan fold belts.</summary>
+    public RgbaColor HercynianFoldBeltColor { get; init; } = RenderingColor.FromRgb(168, 114, 58);
+    /// <summary>Color for Caledonian fold belts.</summary>
+    public RgbaColor CaledonianFoldBeltColor { get; init; } = RenderingColor.FromRgb(146, 104, 172);
+    /// <summary>Color for Baikalian / Pan-African fold belts.</summary>
+    public RgbaColor BaikalianFoldBeltColor { get; init; } = RenderingColor.FromRgb(98, 124, 154);
+    /// <summary>Color for Precambrian fold belts.</summary>
+    public RgbaColor PrecambrianFoldBeltColor { get; init; } = RenderingColor.FromRgb(116, 92, 118);
+    /// <summary>Color for ophiolite ocean-closure suture traces.</summary>
+    public RgbaColor OphioliteSutureColor { get; init; } = RenderingColor.FromRgb(18, 56, 34);
+    /// <summary>Color for active continental rifts.</summary>
+    public RgbaColor ContinentalRiftColor { get; init; } = RenderingColor.FromRgb(204, 54, 146);
+    /// <summary>Color for ancient buried failed rifts (aulacogens).</summary>
+    public RgbaColor AulacogenColor { get; init; } = RenderingColor.FromRgb(152, 78, 138);
+    /// <summary>Color for flexural foreland sedimentary basins.</summary>
+    public RgbaColor ForelandBasinColor { get; init; } = RenderingColor.FromRgb(192, 212, 124);
+    /// <summary>Color for intracratonic platform sag basins.</summary>
+    public RgbaColor IntracratonicBasinColor { get; init; } = RenderingColor.FromRgb(226, 214, 150);
+    /// <summary>Color for continental/marginal back-arc sedimentary basins.</summary>
+    public RgbaColor BackArcBasinColor { get; init; } = RenderingColor.FromRgb(126, 186, 192);
+    /// <summary>Color for intermontane sedimentary basins.</summary>
+    public RgbaColor IntermontaneBasinColor { get; init; } = RenderingColor.FromRgb(234, 196, 132);
+    /// <summary>Color for continental large igneous provinces (flood-basalt traps).</summary>
+    public RgbaColor LargeIgneousProvinceColor { get; init; } = RenderingColor.FromRgb(104, 52, 42);
+}
+
+/// <summary>
+/// Options for rendering the chronostratigraphic crust and last-orogeny age map (<c>tectonic-orogeny-age</c>).
+/// </summary>
+public sealed class TectonicOrogenyAgeRenderOptions : TectonicPlateRenderOptions
+{
+    /// <summary>
+    /// Initializes a new instance of <see cref="TectonicOrogenyAgeRenderOptions"/> with age-map defaults.
+    /// </summary>
+    public TectonicOrogenyAgeRenderOptions()
+    {
+        PlateBoundaryColor = RenderingColor.FromRgba(34, 34, 38, 150);
+        PlateBoundaryWidth = 0.75f;
+    }
+
+    /// <summary>Whether to draw subtle coastline outlines around landmasses (default: <see langword="true"/>).</summary>
+    public bool DrawCoastlines { get; init; } = true;
+    /// <summary>Whether to overlay tectonic plate boundaries (default: <see langword="false"/>).</summary>
+    public bool DrawPlateBoundaries { get; init; }
+    /// <summary>Darkening/desaturation blend toward ocean slate applied to submerged shelf basement (default: <c>0.26</c>).</summary>
+    public double ShelfTintStrength { get; init; } = 0.26;
+    /// <summary>Upper reference age in Ma for the oceanic crust color ramp (default: <c>220</c>).</summary>
+    public double MaxOceanicAgeMa { get; init; } = 220.0;
+    /// <summary>Upper reference age in Ma for the continental crust color ramp (default: <c>3600</c>).</summary>
+    public double MaxContinentalAgeMa { get; init; } = 3600.0;
+    /// <summary>Stroke color for landmass coastlines.</summary>
+    public RgbaColor CoastlineColor { get; init; } = RenderingColor.FromRgba(26, 30, 36, 180);
+    /// <summary>Tint blended into submerged continental shelves so coastlines stay distinct.</summary>
+    public RgbaColor ShelfSlateTintColor { get; init; } = RenderingColor.FromRgb(34, 52, 76);
+}
+
+/// <summary>
+/// Options for rendering genetic sedimentary basins, sediment column thickness, and thermal maturity windows (<c>tectonic-basins</c>).
+/// </summary>
+public sealed class TectonicBasinsRenderOptions : TectonicPlateRenderOptions
+{
+    /// <summary>
+    /// Initializes a new instance of <see cref="TectonicBasinsRenderOptions"/> with basin-map defaults.
+    /// </summary>
+    public TectonicBasinsRenderOptions()
+    {
+        PlateBoundaryColor = RenderingColor.FromRgba(210, 215, 225, 110);
+        PlateBoundaryWidth = 0.75f;
+    }
+
+    /// <summary>Whether to draw subtle coastline outlines around landmasses (default: <see langword="true"/>).</summary>
+    public bool DrawCoastlines { get; init; } = true;
+    /// <summary>Whether to overlay tectonic plate boundaries (default: <see langword="false"/>).</summary>
+    public bool DrawPlateBoundaries { get; init; }
+    /// <summary>Whether to draw thermal maturity contours for oil, gas, and overmature windows (default: <see langword="true"/>).</summary>
+    public bool DrawThermalMaturityContours { get; init; } = true;
+    /// <summary>Subtle interior tint strength for oil/gas/overmature thermal windows in <c>[0, 1]</c> (default: <c>0.08</c>).</summary>
+    public double ThermalMaturityTintStrength { get; init; } = 0.08;
+    /// <summary>Reference sediment column thickness in kilometers mapped to full basin color brightness (default: <c>10</c>).</summary>
+    public double MaxThicknessReferenceKm { get; init; } = 10.0;
+    /// <summary>Lower thermal maturity threshold of the oil window (default: <c>0.30</c>).</summary>
+    public double OilWindowMinMaturity { get; init; } = 0.30;
+    /// <summary>Lower thermal maturity threshold of the gas window (default: <c>0.65</c>).</summary>
+    public double GasWindowMinMaturity { get; init; } = 0.65;
+    /// <summary>Lower thermal maturity threshold of the overmature/anthracite zone (default: <c>0.88</c>).</summary>
+    public double OvermatureMinMaturity { get; init; } = 0.88;
+    /// <summary>Background color for non-basin oceanic water cells.</summary>
+    public RgbaColor OceanBackgroundColor { get; init; } = RenderingColor.FromRgb(20, 34, 52);
+    /// <summary>Background color for non-basin exposed crystalline shields.</summary>
+    public RgbaColor ShieldBackgroundColor { get; init; } = RenderingColor.FromRgb(78, 62, 68);
+    /// <summary>Background color for non-basin orogenic mountain belts.</summary>
+    public RgbaColor OrogenBackgroundColor { get; init; } = RenderingColor.FromRgb(64, 58, 54);
+    /// <summary>Background color for other non-basin land cells.</summary>
+    public RgbaColor LandBackgroundColor { get; init; } = RenderingColor.FromRgb(52, 58, 62);
+    /// <summary>Stroke color for landmass coastlines.</summary>
+    public RgbaColor CoastlineColor { get; init; } = RenderingColor.FromRgba(200, 212, 224, 160);
+    /// <summary>Hue color for passive continental margin sedimentary basins.</summary>
+    public RgbaColor PassiveMarginBasinColor { get; init; } = RenderingColor.FromRgb(42, 180, 198);
+    /// <summary>Hue color for flexural foreland sedimentary basins.</summary>
+    public RgbaColor ForelandBasinColor { get; init; } = RenderingColor.FromRgb(144, 208, 68);
+    /// <summary>Hue color for intracratonic platform sag basins.</summary>
+    public RgbaColor IntracratonicSagBasinColor { get; init; } = RenderingColor.FromRgb(228, 194, 76);
+    /// <summary>Hue color for active continental rift graben basins.</summary>
+    public RgbaColor RiftGrabenBasinColor { get; init; } = RenderingColor.FromRgb(224, 72, 134);
+    /// <summary>Hue color for ancient buried failed-rift (aulacogen) basins.</summary>
+    public RgbaColor AulacogenBasinColor { get; init; } = RenderingColor.FromRgb(166, 88, 212);
+    /// <summary>Hue color for back-arc sedimentary basins.</summary>
+    public RgbaColor BackArcBasinColor { get; init; } = RenderingColor.FromRgb(74, 148, 234);
+    /// <summary>Hue color for intermontane sedimentary basins.</summary>
+    public RgbaColor IntermontaneBasinColor { get; init; } = RenderingColor.FromRgb(236, 148, 58);
+    /// <summary>Contour highlight color for the oil thermal maturity window.</summary>
+    public RgbaColor OilWindowContourColor { get; init; } = RenderingColor.FromRgb(255, 226, 78);
+    /// <summary>Contour highlight color for the gas thermal maturity window.</summary>
+    public RgbaColor GasWindowContourColor { get; init; } = RenderingColor.FromRgb(255, 82, 52);
+    /// <summary>Contour highlight color for overmature/anthracite cores.</summary>
+    public RgbaColor OvermatureContourColor { get; init; } = RenderingColor.FromRgb(250, 218, 255);
+}
+
+/// <summary>
+/// Options for rendering lithospheric thickness, magmatic associations, mantle plume tracks, and LIPs (<c>tectonic-magmatism-lithosphere</c>).
+/// </summary>
+public sealed class TectonicMagmatismLithosphereRenderOptions : TectonicPlateRenderOptions
+{
+    /// <summary>
+    /// Initializes a new instance of <see cref="TectonicMagmatismLithosphereRenderOptions"/> with lithosphere/magmatism defaults.
+    /// </summary>
+    public TectonicMagmatismLithosphereRenderOptions()
+    {
+        PlateBoundaryColor = RenderingColor.FromRgba(235, 240, 248, 110);
+        PlateBoundaryWidth = 0.75f;
+    }
+
+    /// <summary>Whether to draw subtle coastline outlines around landmasses (default: <see langword="true"/>).</summary>
+    public bool DrawCoastlines { get; init; } = true;
+    /// <summary>Whether to overlay tectonic plate boundaries (default: <see langword="false"/>).</summary>
+    public bool DrawPlateBoundaries { get; init; }
+    /// <summary>Whether to highlight the thick cold cratonic keel contour (default: <see langword="true"/>).</summary>
+    public bool DrawCratonKeelContour { get; init; } = true;
+    /// <summary>Lithospheric thickness threshold in kilometers for highlighting cratonic keels (default: <c>160</c>).</summary>
+    public double CratonKeelThresholdKm { get; init; } = 160.0;
+    /// <summary>Whether to draw mantle plume tracks and active hotspot markers (default: <see langword="true"/>).</summary>
+    public bool DrawPlumeTracks { get; init; } = true;
+    /// <summary>Whether to draw compact markers for kimberlite fields, carbonatites, and LIP centers (default: <see langword="true"/>).</summary>
+    public bool DrawLipMarkers { get; init; } = true;
+    /// <summary>Minimum normalized magmatic intensity in <c>[0, 1]</c> blended over the lithosphere background (default: <c>0.06</c>).</summary>
+    public double MinVisibleMagmatismIntensity { get; init; } = 0.06;
+    /// <summary>Upper reference lithospheric thickness in kilometers for the background ramp (default: <c>245</c>).</summary>
+    public double MaxLithosphereThicknessKm { get; init; } = 245.0;
+    /// <summary>Stroke color for landmass coastlines.</summary>
+    public RgbaColor CoastlineColor { get; init; } = RenderingColor.FromRgba(20, 24, 32, 180);
+    /// <summary>Contour highlight color outlining cold cratonic keels (&gt;= <see cref="CratonKeelThresholdKm"/>).</summary>
+    public RgbaColor CratonKeelContourColor { get; init; } = RenderingColor.FromRgb(220, 244, 255);
+    /// <summary>Color for mid-ocean ridge basaltic (MORB) magmatism.</summary>
+    public RgbaColor MidOceanRidgeMagmatismColor { get; init; } = RenderingColor.FromRgb(52, 212, 224);
+    /// <summary>Color for oceanic hotspot (OIB) magmatism.</summary>
+    public RgbaColor OceanHotspotMagmatismColor { get; init; } = RenderingColor.FromRgb(252, 218, 56);
+    /// <summary>Color for subduction calc-alkaline arc magmatism.</summary>
+    public RgbaColor CalcAlkalineArcMagmatismColor { get; init; } = RenderingColor.FromRgb(246, 98, 42);
+    /// <summary>Color for collisional S-type felsic granitic magmatism.</summary>
+    public RgbaColor FelsicCollisionMagmatismColor { get; init; } = RenderingColor.FromRgb(218, 72, 118);
+    /// <summary>Color for continental rift tholeiitic/bimodal magmatism.</summary>
+    public RgbaColor TholeiiticRiftMagmatismColor { get; init; } = RenderingColor.FromRgb(194, 68, 214);
+    /// <summary>Color for continental and oceanic flood-basalt LIP trap magmatism.</summary>
+    public RgbaColor FloodBasaltLipMagmatismColor { get; init; } = RenderingColor.FromRgb(176, 56, 36);
+    /// <summary>Color for alkaline-carbonatite intrusive complexes.</summary>
+    public RgbaColor AlkalineCarbonatiteMagmatismColor { get; init; } = RenderingColor.FromRgb(114, 232, 74);
+    /// <summary>Color for cratonic kimberlite pipe fields.</summary>
+    public RgbaColor KimberliteMagmatismColor { get; init; } = RenderingColor.FromRgb(255, 112, 244);
+    /// <summary>Stroke color for mantle plume hotspot track lines.</summary>
+    public RgbaColor PlumeTrackColor { get; init; } = RenderingColor.FromRgb(255, 224, 92);
+    /// <summary>Marker fill color for present-day active mantle plume heads.</summary>
+    public RgbaColor ActivePlumeHeadColor { get; init; } = RenderingColor.FromRgb(255, 252, 196);
 }
 
 /// <summary>

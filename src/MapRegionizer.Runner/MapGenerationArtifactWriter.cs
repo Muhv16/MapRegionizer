@@ -48,7 +48,10 @@ public static class MapGenerationArtifactWriter
     {
         ArgumentNullException.ThrowIfNull(map);
         ArgumentNullException.ThrowIfNull(options);
-        renderOptions ??= new MapArtifactRenderOptions();
+        renderOptions ??= new MapArtifactRenderOptions
+        {
+            ExportDetailedTectonicMaps = tectonicJsonMode != TectonicPlateJsonExportMode.Summary
+        };
         renderOptions.AvifOptions?.Validate();
         outputOptions ??= new MapOutputOptions();
         outputOptions.Validate();
@@ -56,10 +59,19 @@ public static class MapGenerationArtifactWriter
         outputDirectory = Path.GetFullPath(outputDirectory);
         Directory.CreateDirectory(outputDirectory);
 
-        var artifacts = BuildArtifactPaths(outputDirectory, map, renderOptions.ImageFormat);
+        var artifacts = BuildArtifactPaths(outputDirectory, map, renderOptions.ImageFormat, renderOptions.ExportDetailedTectonicMaps);
         WriteArtifacts(map, artifacts, outputDirectory, tectonicJsonMode, elevationJsonMode, climateJsonMode, renderOptions, outputOptions);
 
-        var summary = BuildSummary(map, artifacts, Path.GetFullPath(maskPath), outputDirectory, options, tectonicJsonMode, elevationJsonMode, climateJsonMode);
+        var summary = BuildSummary(
+            map,
+            artifacts,
+            Path.GetFullPath(maskPath),
+            outputDirectory,
+            options,
+            tectonicJsonMode,
+            elevationJsonMode,
+            climateJsonMode,
+            renderOptions.ExportDetailedTectonicMaps);
         WriteSummary(summary);
 
         return new MapGenerationRunResult(map, artifacts, summary);
@@ -83,14 +95,18 @@ public static class MapGenerationArtifactWriter
     /// <param name="outputDirectory">Target output directory.</param>
     /// <param name="map">Generated map whose populated layers determine which artifacts are planned.</param>
     /// <param name="imageFormat">Image format used to choose the file extension (<c>.png</c> or <c>.avif</c>).</param>
+    /// <param name="exportDetailedTectonicMaps">Whether detailed tectonic diagnostic maps (provinces, orogeny age, basins, magmatism/lithosphere) are planned.</param>
     /// <returns>A <see cref="MapGenerationArtifactPaths"/> record describing all output paths.</returns>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="imageFormat"/> is unsupported.</exception>
     public static MapGenerationArtifactPaths BuildArtifactPaths(
         string outputDirectory,
         GeneratedMap map,
-        RenderedImageFormat imageFormat = RenderedImageFormat.Png)
+        RenderedImageFormat imageFormat = RenderedImageFormat.Png,
+        bool exportDetailedTectonicMaps = false)
     {
         var hasTectonics = map.TectonicPlates is not null;
+        var hasDetailedCrustFields = hasTectonics && exportDetailedTectonicMaps && map.TectonicPlates?.CrustFields is not null;
+        var hasDetailedBasins = hasTectonics && exportDetailedTectonicMaps && map.TectonicPlates?.SedimentaryBasins is not null;
         var hasElevation = map.Elevation is not null;
         var hasLakes = map.WaterSurfaces is not null || map.Elevation?.WaterSurfaces is not null;
         var hasHydrology = map.Hydrology is not null;
@@ -141,7 +157,11 @@ public static class MapGenerationArtifactWriter
             SummaryJson: Path.Combine(outputDirectory, "summary.json"),
             MapPackageJson: Path.Combine(outputDirectory, "map-package.json"),
             MaritimeZonesImage: hasMaritimeZones ? Path.Combine(outputDirectory, $"maritime-zones{imageExtension}") : null,
-            MaritimeZonesGeoJson: hasMaritimeZones ? Path.Combine(outputDirectory, "maritime-zones.geojson") : null);
+            MaritimeZonesGeoJson: hasMaritimeZones ? Path.Combine(outputDirectory, "maritime-zones.geojson") : null,
+            TectonicProvincesImage: hasDetailedCrustFields ? Path.Combine(outputDirectory, $"tectonic-provinces{imageExtension}") : null,
+            TectonicOrogenyAgeImage: hasDetailedCrustFields ? Path.Combine(outputDirectory, $"tectonic-orogeny-age{imageExtension}") : null,
+            TectonicBasinsImage: hasDetailedBasins ? Path.Combine(outputDirectory, $"tectonic-basins{imageExtension}") : null,
+            TectonicMagmatismLithosphereImage: hasDetailedCrustFields ? Path.Combine(outputDirectory, $"tectonic-magmatism-lithosphere{imageExtension}") : null);
     }
 
     private static void WriteArtifacts(
@@ -166,7 +186,9 @@ public static class MapGenerationArtifactWriter
             MapImageRenderer.RenderTectonicPlatesToFile(map, artifacts.TectonicPlatesImage!, new TectonicPlateRenderOptions
             {
                 Scale = renderOptions.Scale,
-                PlateBoundaryWidth = renderOptions.TectonicBoundaryWidth
+                PlateBoundaryWidth = renderOptions.TectonicBoundaryWidth,
+                ColorBoundariesByMode = renderOptions.ExportDetailedTectonicMaps,
+                DrawVelocityArrows = renderOptions.ExportDetailedTectonicMaps
             }, avifOptions);
             MapImageRenderer.RenderCrustToFile(map, artifacts.TectonicCrustImage!, new CrustRenderOptions
             {
@@ -180,6 +202,44 @@ public static class MapGenerationArtifactWriter
                 PlateBoundaryWidth = renderOptions.TectonicBoundaryWidth,
                 DrawPlateBoundaries = renderOptions.DrawFeaturePlateBoundaries
             }, avifOptions);
+
+            if (artifacts.TectonicProvincesImage is not null)
+            {
+                MapImageRenderer.RenderTectonicProvincesToFile(map, artifacts.TectonicProvincesImage, new TectonicProvincesRenderOptions
+                {
+                    Scale = renderOptions.Scale,
+                    PlateBoundaryWidth = renderOptions.TectonicBoundaryWidth,
+                    DrawPlateBoundaries = renderOptions.DrawCrustPlateBoundaries
+                }, avifOptions);
+            }
+
+            if (artifacts.TectonicOrogenyAgeImage is not null)
+            {
+                MapImageRenderer.RenderTectonicOrogenyAgeToFile(map, artifacts.TectonicOrogenyAgeImage, new TectonicOrogenyAgeRenderOptions
+                {
+                    Scale = renderOptions.Scale,
+                    PlateBoundaryWidth = renderOptions.TectonicBoundaryWidth
+                }, avifOptions);
+            }
+
+            if (artifacts.TectonicBasinsImage is not null)
+            {
+                MapImageRenderer.RenderTectonicBasinsToFile(map, artifacts.TectonicBasinsImage, new TectonicBasinsRenderOptions
+                {
+                    Scale = renderOptions.Scale,
+                    PlateBoundaryWidth = renderOptions.TectonicBoundaryWidth
+                }, avifOptions);
+            }
+
+            if (artifacts.TectonicMagmatismLithosphereImage is not null)
+            {
+                MapImageRenderer.RenderTectonicMagmatismLithosphereToFile(map, artifacts.TectonicMagmatismLithosphereImage, new TectonicMagmatismLithosphereRenderOptions
+                {
+                    Scale = renderOptions.Scale,
+                    PlateBoundaryWidth = renderOptions.TectonicBoundaryWidth
+                }, avifOptions);
+            }
+
             TectonicPlateJsonWriter.WriteToFile(map, artifacts.TectonicPlatesJson!, new TectonicPlateJsonExportOptions
             {
                 Mode = tectonicJsonMode
@@ -279,7 +339,8 @@ public static class MapGenerationArtifactWriter
         MapGenerationOptions options,
         TectonicPlateJsonExportMode tectonicJsonMode,
         ElevationJsonExportMode elevationJsonMode,
-        ClimateJsonExportMode climateJsonMode)
+        ClimateJsonExportMode climateJsonMode,
+        bool detailedTectonicMaps)
     {
         var (minElevation, maxElevation) = GetElevationRange(map.Elevation);
         var (minTemperature, maxTemperature) = GetTemperatureRange(map.Climate);
@@ -332,7 +393,15 @@ public static class MapGenerationArtifactWriter
                 options.Climate.LapseRateCelsiusPerMeter,
                 tectonicJsonMode.ToString(),
                 elevationJsonMode.ToString(),
-                climateJsonMode.ToString()),
+                climateJsonMode.ToString(),
+                options.TectonicPlates.PlanetProfile.ToString(),
+                options.TectonicPlates.UseSphericalKinematics,
+                options.TectonicPlates.CratonCoverageFactor,
+                options.TectonicPlates.ShieldExposureRatio,
+                options.TectonicPlates.AncientFoldBeltDensity,
+                options.TectonicPlates.SedimentaryBasinDepthFactor,
+                options.TectonicPlates.LargeIgneousProvinceCount,
+                detailedTectonicMaps),
             new MapGenerationMapSummary(
                 map.Bounds.Width,
                 map.Bounds.Height,
@@ -363,8 +432,41 @@ public static class MapGenerationArtifactWriter
                 map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Ocean),
                 map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Sea),
                 map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Gulf),
-                map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Strait)),
+                map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Strait),
+                map.TectonicPlates?.CrustalArchitecture?.Cratons.Count,
+                map.TectonicPlates?.OrogenProvinces?.Provinces.Count,
+                BuildOrogenCountsByEpoch(map.TectonicPlates?.OrogenProvinces),
+                map.TectonicPlates?.SedimentaryBasins?.Basins.Count,
+                map.TectonicPlates?.History?.LargeIgneousProvinces?.Count,
+                map.TectonicPlates?.History?.PlumeTracks?.Count),
             artifacts);
+    }
+
+    private static IReadOnlyDictionary<string, int>? BuildOrogenCountsByEpoch(OrogenProvinceMap? orogens)
+    {
+        if (orogens is null)
+            return null;
+
+        var counts = new Dictionary<string, int>(6, StringComparer.Ordinal)
+        {
+            [nameof(OrogenicEpoch.Alpine)] = 0,
+            [nameof(OrogenicEpoch.Mesozoic)] = 0,
+            [nameof(OrogenicEpoch.Hercynian)] = 0,
+            [nameof(OrogenicEpoch.Caledonian)] = 0,
+            [nameof(OrogenicEpoch.Baikalian)] = 0,
+            [nameof(OrogenicEpoch.Precambrian)] = 0
+        };
+
+        foreach (var province in orogens.Provinces)
+        {
+            if (province.Epoch == OrogenicEpoch.None)
+                continue;
+
+            var key = province.Epoch.ToString();
+            counts[key] = counts.TryGetValue(key, out var existing) ? existing + 1 : 1;
+        }
+
+        return counts;
     }
 
     private static (int? AssignedRegionPixels, int? WaterOrOutsidePixels) GetRegionRasterCounts(RegionRaster? raster)
@@ -441,6 +543,12 @@ public sealed class MapArtifactRenderOptions
     public bool DrawCrustPlateBoundaries { get; init; }
     /// <summary>Whether to overlay plate boundaries on the tectonic features image.</summary>
     public bool DrawFeaturePlateBoundaries { get; init; }
+    /// <summary>
+    /// Whether to export detailed tectonic diagnostic maps (<c>tectonic-provinces</c>, <c>tectonic-orogeny-age</c>,
+    /// <c>tectonic-basins</c>, and <c>tectonic-magmatism-lithosphere</c>) and enable velocity arrows plus boundary-mode
+    /// colors on <c>tectonic-plates</c> (default: <see langword="false"/>).
+    /// </summary>
+    public bool ExportDetailedTectonicMaps { get; init; }
     /// <summary>Whether to apply hillshading on elevation images (default: <see langword="true"/>).</summary>
     public bool DrawElevationHillshade { get; init; } = true;
     /// <summary>Whether to overlay plate boundaries on elevation images.</summary>

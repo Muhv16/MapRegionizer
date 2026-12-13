@@ -178,6 +178,8 @@ public sealed class MapGenerationRunOptions
     public int MaritimeMaxAnalysisDimension { get; set; } = 1024;
     /// <summary>Number of smoothing iterations applied to internal maritime zone boundaries.</summary>
     public int MaritimeInternalBoundarySmoothingIterations { get; set; } = 2;
+    /// <summary>Macro-geological planetary profile controlling tectonic age distributions and cratonic maturity.</summary>
+    public TectonicPlanetProfile TectonicPlanetProfile { get; set; } = TectonicPlanetProfile.EarthLike;
     /// <summary>Target tectonic plate count, or <see langword="null"/> for automatic sizing.</summary>
     public int? PlateCount { get; set; }
     /// <summary>Target mantle hotspot count, or <see langword="null"/> for automatic sizing.</summary>
@@ -218,6 +220,18 @@ public sealed class MapGenerationRunOptions
     public int MinPlateSize { get; set; } = 100;
     /// <summary>Minimum plate area ratio relative to the full grid.</summary>
     public double MinPlateSizeRatio { get; set; } = 0.001;
+    /// <summary>Whether spherical worlds use 3D Euler-pole plate kinematics and spherical surface metrics.</summary>
+    public bool UseSphericalKinematics { get; set; } = true;
+    /// <summary>Target area share of major continents occupied by stabilized craton cores in <c>[0, 1]</c>.</summary>
+    public double CratonCoverageFactor { get; set; } = 0.55;
+    /// <summary>Target area share of cratons exposed as crystalline shields versus covered platforms in <c>[0, 1]</c>.</summary>
+    public double ShieldExposureRatio { get; set; } = 0.35;
+    /// <summary>Density and preservation multiplier for pre-Alpine ancient fold belts.</summary>
+    public double AncientFoldBeltDensity { get; set; } = 1.0;
+    /// <summary>Thickness multiplier scaling synthesized sedimentary basins.</summary>
+    public double SedimentaryBasinDepthFactor { get; set; } = 1.0;
+    /// <summary>Target count of large igneous provinces and intraplate magmatic complexes, or <see langword="null"/> for automatic sizing.</summary>
+    public int? LargeIgneousProvinceCount { get; set; }
     /// <summary>Global vertical relief amplitude multiplier.</summary>
     public double ReliefScale { get; set; } = 1.0;
     /// <summary>Mountain uplift intensity multiplier.</summary>
@@ -384,6 +398,12 @@ public sealed class MapGenerationRunOptions
     public double ClimateSnowPrecipitationScale { get; set; } = 0.42;
     /// <summary>Detail level for <c>tectonic-plates.json</c>.</summary>
     public TectonicPlateJsonExportMode TectonicJsonMode { get; set; } = TectonicPlateJsonExportMode.Summary;
+    /// <summary>
+    /// Optional explicit toggle for exporting detailed tectonic diagnostic maps. When <see langword="null"/>,
+    /// automatically enabled when <see cref="TectonicJsonMode"/> is not <see cref="TectonicPlateJsonExportMode.Summary"/>
+    /// or <see cref="Debug"/> is <see langword="true"/>.
+    /// </summary>
+    public bool? DetailedTectonicMaps { get; set; }
     /// <summary>Detail level for <c>elevation.json</c>.</summary>
     public ElevationJsonExportMode ElevationJsonMode { get; set; } = ElevationJsonExportMode.Summary;
     /// <summary>Detail level for <c>climate.json</c>.</summary>
@@ -468,6 +488,7 @@ public sealed class MapGenerationRunOptions
             },
             TectonicPlates = new TectonicPlateGenerationOptions
             {
+                PlanetProfile = TectonicPlanetProfile,
                 PlateCount = PlateCount,
                 HotspotCount = HotspotCount,
                 ContinentalSeedRatio = ContinentalSeedRatio,
@@ -487,7 +508,13 @@ public sealed class MapGenerationRunOptions
                 ValidateGeometry = ValidateGeometry,
                 MaxValidationCycles = MaxValidationCycles,
                 MinPlateSize = MinPlateSize,
-                MinPlateSizeRatio = MinPlateSizeRatio
+                MinPlateSizeRatio = MinPlateSizeRatio,
+                UseSphericalKinematics = UseSphericalKinematics,
+                CratonCoverageFactor = CratonCoverageFactor,
+                ShieldExposureRatio = ShieldExposureRatio,
+                AncientFoldBeltDensity = AncientFoldBeltDensity,
+                SedimentaryBasinDepthFactor = SedimentaryBasinDepthFactor,
+                LargeIgneousProvinceCount = LargeIgneousProvinceCount
             },
             Elevation = new ElevationGenerationOptions
             {
@@ -643,6 +670,8 @@ public sealed class MapGenerationRunOptions
             ClimateJsonMode = ClimateJsonMode,
             RenderOptions = new MapArtifactRenderOptions
             {
+                ExportDetailedTectonicMaps = DetailedTectonicMaps
+                    ?? (TectonicJsonMode != TectonicPlateJsonExportMode.Summary || Debug),
                 ImageFormat = ImageFormat,
                 AvifOptions = ImageFormat == RenderedImageFormat.Avif
                     ? new AvifEncodeOptions

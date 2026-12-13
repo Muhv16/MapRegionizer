@@ -292,6 +292,7 @@ internal static class TectonicFeatureRenderer
         TectonicFeatureKind.SedimentaryBasin => options.SedimentaryBasinColor,
         TectonicFeatureKind.Microplate => options.MicroplateColor,
         TectonicFeatureKind.BackArcBasin => options.BackArcBasinColor,
+        TectonicFeatureKind.LargeIgneousProvince => options.LargeIgneousProvinceColor,
         _ => options.UnknownFeatureColor
     };
 
@@ -317,7 +318,8 @@ internal static class TectonicFeatureRenderer
         TectonicFeatureKind.Trench => 8,
         TectonicFeatureKind.Arc => 9,
         TectonicFeatureKind.Microplate => 10,
-        TectonicFeatureKind.Hotspot => 11,
-        _ => 12
+        TectonicFeatureKind.LargeIgneousProvince => 11,
+        TectonicFeatureKind.Hotspot => 12,
+        _ => 13
     };
 }

@@ -109,6 +109,95 @@ public static class MapImageRenderer
     }
 
     /// <summary>
+    /// Renders the authoritative geological/tectonic province map (craton shields, platforms, greenstone belts,
+    /// epoch-colored fold belts, ophiolite sutures, sedimentary basins, rifts, LIPs, ridges, and trenches) to an image file.
+    /// </summary>
+    /// <param name="map">The generated map with <see cref="GeneratedMap.TectonicPlates"/> and crust fields populated.</param>
+    /// <param name="filePath">Destination file path; the extension determines the image format.</param>
+    /// <param name="options">Optional province palette and overlay settings. Defaults are used when <see langword="null"/>.</param>
+    /// <param name="avifOptions">Optional AVIF encoder settings used when saving as <c>.avif</c>.</param>
+    public static void RenderTectonicProvincesToFile(GeneratedMap map, string filePath, TectonicProvincesRenderOptions? options = null, AvifEncodeOptions? avifOptions = null)
+        => TectonicDiagnosticRenderer.RenderTectonicProvincesToFile(map, filePath, options, avifOptions);
+
+    /// <summary>
+    /// Renders the authoritative geological/tectonic province map into an in-memory <see cref="RenderedImage"/>.
+    /// </summary>
+    /// <param name="map">The generated map with <see cref="GeneratedMap.TectonicPlates"/> and crust fields populated.</param>
+    /// <param name="options">Optional province palette and overlay settings. Defaults are used when <see langword="null"/>.</param>
+    /// <returns>An RGBA8888 rendered image of tectonic provinces.</returns>
+    public static RenderedImage RenderTectonicProvinces(GeneratedMap map, TectonicProvincesRenderOptions? options = null)
+    {
+        using var image = TectonicDiagnosticRenderer.RenderTectonicProvinces(map, options);
+        return RenderedImage.FromImageSharp(image);
+    }
+
+    /// <summary>
+    /// Renders the chronostratigraphic crust and last-orogeny age map (land basement/orogeny age and seafloor spreading age) to an image file.
+    /// </summary>
+    /// <param name="map">The generated map with <see cref="GeneratedMap.TectonicPlates"/> and crust fields populated.</param>
+    /// <param name="filePath">Destination file path; the extension determines the image format.</param>
+    /// <param name="options">Optional age-ramp and overlay settings. Defaults are used when <see langword="null"/>.</param>
+    /// <param name="avifOptions">Optional AVIF encoder settings used when saving as <c>.avif</c>.</param>
+    public static void RenderTectonicOrogenyAgeToFile(GeneratedMap map, string filePath, TectonicOrogenyAgeRenderOptions? options = null, AvifEncodeOptions? avifOptions = null)
+        => TectonicDiagnosticRenderer.RenderTectonicOrogenyAgeToFile(map, filePath, options, avifOptions);
+
+    /// <summary>
+    /// Renders the chronostratigraphic crust and last-orogeny age map into an in-memory <see cref="RenderedImage"/>.
+    /// </summary>
+    /// <param name="map">The generated map with <see cref="GeneratedMap.TectonicPlates"/> and crust fields populated.</param>
+    /// <param name="options">Optional age-ramp and overlay settings. Defaults are used when <see langword="null"/>.</param>
+    /// <returns>An RGBA8888 rendered image of crust and orogeny ages.</returns>
+    public static RenderedImage RenderTectonicOrogenyAge(GeneratedMap map, TectonicOrogenyAgeRenderOptions? options = null)
+    {
+        using var image = TectonicDiagnosticRenderer.RenderTectonicOrogenyAge(map, options);
+        return RenderedImage.FromImageSharp(image);
+    }
+
+    /// <summary>
+    /// Renders genetic sedimentary basins, sediment thickness intensity, and oil/gas thermal maturity contours to an image file.
+    /// </summary>
+    /// <param name="map">The generated map with <see cref="GeneratedMap.TectonicPlates"/> and sedimentary basins populated.</param>
+    /// <param name="filePath">Destination file path; the extension determines the image format.</param>
+    /// <param name="options">Optional basin palette, thickness scaling, and maturity contour settings. Defaults are used when <see langword="null"/>.</param>
+    /// <param name="avifOptions">Optional AVIF encoder settings used when saving as <c>.avif</c>.</param>
+    public static void RenderTectonicBasinsToFile(GeneratedMap map, string filePath, TectonicBasinsRenderOptions? options = null, AvifEncodeOptions? avifOptions = null)
+        => TectonicDiagnosticRenderer.RenderTectonicBasinsToFile(map, filePath, options, avifOptions);
+
+    /// <summary>
+    /// Renders genetic sedimentary basins, sediment thickness, and thermal maturity contours into an in-memory <see cref="RenderedImage"/>.
+    /// </summary>
+    /// <param name="map">The generated map with <see cref="GeneratedMap.TectonicPlates"/> and sedimentary basins populated.</param>
+    /// <param name="options">Optional basin palette, thickness scaling, and maturity contour settings. Defaults are used when <see langword="null"/>.</param>
+    /// <returns>An RGBA8888 rendered image of sedimentary basins.</returns>
+    public static RenderedImage RenderTectonicBasins(GeneratedMap map, TectonicBasinsRenderOptions? options = null)
+    {
+        using var image = TectonicDiagnosticRenderer.RenderTectonicBasins(map, options);
+        return RenderedImage.FromImageSharp(image);
+    }
+
+    /// <summary>
+    /// Renders lithospheric thickness, cratonic keels, magmatic associations, mantle plume tracks, and LIP markers to an image file.
+    /// </summary>
+    /// <param name="map">The generated map with <see cref="GeneratedMap.TectonicPlates"/> and crust fields populated.</param>
+    /// <param name="filePath">Destination file path; the extension determines the image format.</param>
+    /// <param name="options">Optional lithosphere ramp, magmatism palette, and overlay settings. Defaults are used when <see langword="null"/>.</param>
+    /// <param name="avifOptions">Optional AVIF encoder settings used when saving as <c>.avif</c>.</param>
+    public static void RenderTectonicMagmatismLithosphereToFile(GeneratedMap map, string filePath, TectonicMagmatismLithosphereRenderOptions? options = null, AvifEncodeOptions? avifOptions = null)
+        => TectonicDiagnosticRenderer.RenderTectonicMagmatismLithosphereToFile(map, filePath, options, avifOptions);
+
+    /// <summary>
+    /// Renders lithospheric thickness, magmatic associations, and plume tracks into an in-memory <see cref="RenderedImage"/>.
+    /// </summary>
+    /// <param name="map">The generated map with <see cref="GeneratedMap.TectonicPlates"/> and crust fields populated.</param>
+    /// <param name="options">Optional lithosphere ramp, magmatism palette, and overlay settings. Defaults are used when <see langword="null"/>.</param>
+    /// <returns>An RGBA8888 rendered image of magmatism and lithospheric thickness.</returns>
+    public static RenderedImage RenderTectonicMagmatismLithosphere(GeneratedMap map, TectonicMagmatismLithosphereRenderOptions? options = null)
+    {
+        using var image = TectonicDiagnosticRenderer.RenderTectonicMagmatismLithosphere(map, options);
+        return RenderedImage.FromImageSharp(image);
+    }
+
+    /// <summary>
     /// Renders elevation, bathymetry, and optional hillshading to an image file.
     /// </summary>
     /// <param name="map">The generated map with <see cref="GeneratedMap.Elevation"/> populated.</param>

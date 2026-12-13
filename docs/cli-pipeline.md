@@ -18,6 +18,10 @@ result.png
 tectonic-plates.png
 tectonic-crust.png
 tectonic-features.png
+tectonic-provinces.png (when detailed tectonic maps are enabled)
+tectonic-orogeny-age.png (when detailed tectonic maps are enabled)
+tectonic-basins.png (when detailed tectonic maps are enabled)
+tectonic-magmatism-lithosphere.png (when detailed tectonic maps are enabled)
 elevation.png
 elevation-final.png
 elevation-base.png
@@ -137,6 +141,14 @@ The default and `-Full` modes restore, verify formatting, build, test, generate 
 --maritime-max-analysis-dimension <int>
 --plate-count <int>
 --hotspot-count <int>
+--tectonic-profile EarthLike|YoungActive|AncientCratonic|Custom  # default EarthLike
+--tectonic-spherical-kinematics <bool>   # default true
+--tectonic-craton-coverage <0..1>        # default 0.55
+--tectonic-shield-ratio <0..1>           # default 0.35
+--tectonic-fold-belt-density <number>    # default 1
+--tectonic-basin-depth <number>          # default 1
+--tectonic-lip-count <int>               # default automatic
+--detailed-tectonic-maps [bool]          # alias --tectonic-detail; auto-on when --tectonic-json-mode != Summary or --debug
 --generate-small-lakes <bool>
 --small-lake-count-multiplier <number>
 --small-lake-scatter-multiplier <number>

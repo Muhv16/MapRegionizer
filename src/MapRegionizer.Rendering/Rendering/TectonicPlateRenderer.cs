@@ -35,6 +35,8 @@ internal static class TectonicPlateRenderer
             RenderingGeometry.FillPolygon(image, landmass.Shape, options.LandColor, options.Scale);
 
         DrawPlateBoundaries(image, map.TectonicPlates, map.Bounds.UnitsPerCell, options);
+        if (options.DrawVelocityArrows)
+            DrawVelocityArrows(image, map.TectonicPlates, map.Bounds.UnitsPerCell, options);
         DrawPlateIds(image, map.TectonicPlates, map.Bounds.UnitsPerCell, options);
 
         return image;
@@ -42,40 +44,163 @@ internal static class TectonicPlateRenderer
 
     internal static void DrawPlateBoundaries(Image<Rgba32> image, TectonicPlateMap tectonics, double pixelSize, TectonicPlateRenderOptions options)
     {
-        for (var y = 0; y < tectonics.Height; y++)
-        {
-            for (var x = 0; x < tectonics.Width; x++)
-            {
-                var point = new GridPoint(x, y);
-                var currentPlate = tectonics.Raster.GetPlate(x, y);
-                var right = new GridPoint(x + 1 == tectonics.Width ? 0 : x + 1, y);
+        var baseColor = options.ColorBoundariesByMode ? options.PassiveBoundaryColor : options.PlateBoundaryColor;
+        var baseWidth = options.ColorBoundariesByMode
+            ? Math.Max(0.75f, options.PlateBoundaryWidth * 0.75f)
+            : options.PlateBoundaryWidth;
 
-                if (tectonics.Raster.GetPlate(right) != currentPlate)
+        RenderingGeometry.Paint(image, canvas =>
+        {
+            for (var y = 0; y < tectonics.Height; y++)
+            {
+                for (var x = 0; x < tectonics.Width; x++)
                 {
-                    if (x == tectonics.Width - 1)
+                    var currentPlate = tectonics.Raster.GetPlate(x, y);
+                    var right = new GridPoint(x + 1 == tectonics.Width ? 0 : x + 1, y);
+
+                    if (tectonics.Raster.GetPlate(right) != currentPlate)
                     {
-                        RenderingGeometry.DrawLine(image, 0, y * pixelSize, 0, (y + 1) * pixelSize, options);
-                        RenderingGeometry.DrawLine(image, tectonics.Width * pixelSize, y * pixelSize, tectonics.Width * pixelSize, (y + 1) * pixelSize, options);
+                        if (x == tectonics.Width - 1)
+                        {
+                            DrawScaledLine(canvas, 0, y * pixelSize, 0, (y + 1) * pixelSize, baseColor, baseWidth, options.Scale);
+                            DrawScaledLine(canvas, tectonics.Width * pixelSize, y * pixelSize, tectonics.Width * pixelSize, (y + 1) * pixelSize, baseColor, baseWidth, options.Scale);
+                        }
+                        else
+                        {
+                            var xPos = (x + 1) * pixelSize;
+                            DrawScaledLine(canvas, xPos, y * pixelSize, xPos, (y + 1) * pixelSize, baseColor, baseWidth, options.Scale);
+                        }
                     }
-                    else
+
+                    if (y == tectonics.Height - 1)
+                        continue;
+
+                    var down = new GridPoint(x, y + 1);
+                    if (tectonics.Raster.GetPlate(down) == currentPlate)
+                        continue;
+
+                    var yPos = (y + 1) * pixelSize;
+                    DrawScaledLine(canvas, x * pixelSize, yPos, (x + 1) * pixelSize, yPos, baseColor, baseWidth, options.Scale);
+                }
+            }
+
+            if (options.ColorBoundariesByMode && tectonics.BoundaryMap is { } boundaryMap)
+            {
+                var modeWidth = Math.Max(1.5f, options.PlateBoundaryWidth * 1.6f);
+                foreach (var segment in boundaryMap.Segments)
+                {
+                    if (segment.Points.Count < 2)
+                        continue;
+
+                    var color = GetBoundaryModeColor(segment.BoundaryMode, options);
+                    for (var i = 1; i < segment.Points.Count; i++)
                     {
-                        var xPos = (x + 1) * pixelSize;
-                        RenderingGeometry.DrawLine(image, xPos, y * pixelSize, xPos, (y + 1) * pixelSize, options);
+                        var previous = segment.Points[i - 1];
+                        var current = segment.Points[i];
+                        if (!CanConnectBoundaryPoints(previous, current))
+                            continue;
+
+                        RenderingGeometry.DrawLine(
+                            canvas,
+                            color,
+                            modeWidth,
+                            RenderingGeometry.ToPixelCenter(previous, pixelSize, options.Scale),
+                            RenderingGeometry.ToPixelCenter(current, pixelSize, options.Scale));
                     }
                 }
-
-                if (y == tectonics.Height - 1)
-                    continue;
-
-                var down = new GridPoint(x, y + 1);
-                if (tectonics.Raster.GetPlate(down) == currentPlate)
-                    continue;
-
-                var yPos = (y + 1) * pixelSize;
-                RenderingGeometry.DrawLine(image, x * pixelSize, yPos, (x + 1) * pixelSize, yPos, options);
             }
-        }
+        });
     }
+
+    internal static void DrawVelocityArrows(Image<Rgba32> image, TectonicPlateMap tectonics, double pixelSize, TectonicPlateRenderOptions options)
+    {
+        var scale = Math.Max(0.25f, options.Scale);
+        var shaftWidth = Math.Max(1.4f, 1.5f * scale);
+        var haloWidth = shaftWidth + Math.Max(1.6f, 1.8f * scale);
+        var minVisibleLength = 10f * scale;
+        var maxVisibleLength = 26f * scale;
+        var headLength = Math.Max(4.5f, 5.2f * scale);
+        var digitScale = Math.Max(1, options.PlateIdDigitScale);
+
+        RenderingGeometry.Paint(image, canvas =>
+        {
+            foreach (var plate in tectonics.Plates)
+            {
+                if (plate.PointCount == 0)
+                    continue;
+
+                var speed = Math.Sqrt(plate.Motion.X * plate.Motion.X + plate.Motion.Y * plate.Motion.Y);
+                if (speed < 0.02)
+                    continue;
+
+                var dirX = (float)(plate.Motion.X / speed);
+                var dirY = (float)(plate.Motion.Y / speed);
+
+                var labelLength = plate.Id.Value.ToString(CultureInfo.InvariantCulture).Length;
+                var badgeHalfW = ((labelLength * 3 + Math.Max(0, labelLength - 1) + 2) * digitScale) * 0.5f;
+                var badgeHalfH = (7 * digitScale) * 0.5f;
+                var clearanceX = MathF.Abs(dirX) > 1e-4f ? badgeHalfW / MathF.Abs(dirX) : float.PositiveInfinity;
+                var clearanceY = MathF.Abs(dirY) > 1e-4f ? badgeHalfH / MathF.Abs(dirY) : float.PositiveInfinity;
+                var badgeClearance = MathF.Min(clearanceX, clearanceY);
+
+                var visibleLength = Math.Clamp((float)(speed * options.VelocityArrowScale * scale), minVisibleLength, maxVisibleLength);
+                var center = RenderingGeometry.ToPixelCenter(plate.Centroid, pixelSize, options.Scale);
+                var start = new PointF(center.X + dirX * (badgeClearance * 0.55f), center.Y + dirY * (badgeClearance * 0.55f));
+                var tip = new PointF(center.X + dirX * (badgeClearance + visibleLength), center.Y + dirY * (badgeClearance + visibleLength));
+
+                var backX = -dirX;
+                var backY = -dirY;
+                var perpX = -dirY;
+                var perpY = dirX;
+                var wingA = new PointF(
+                    tip.X + (backX * headLength) + (perpX * headLength * 0.55f),
+                    tip.Y + (backY * headLength) + (perpY * headLength * 0.55f));
+                var wingB = new PointF(
+                    tip.X + (backX * headLength) - (perpX * headLength * 0.55f),
+                    tip.Y + (backY * headLength) - (perpY * headLength * 0.55f));
+
+                RenderingGeometry.DrawLine(canvas, options.VelocityArrowHaloColor, haloWidth, start, tip);
+                RenderingGeometry.DrawLine(canvas, options.VelocityArrowHaloColor, haloWidth, wingA, tip, wingB);
+
+                RenderingGeometry.DrawLine(canvas, options.VelocityArrowColor, shaftWidth, start, tip);
+                RenderingGeometry.DrawLine(canvas, options.VelocityArrowColor, shaftWidth, wingA, tip, wingB);
+            }
+        });
+    }
+
+    private static void DrawScaledLine(DrawingCanvas canvas, double x1, double y1, double x2, double y2, RgbaColor color, float width, float scale)
+    {
+        RenderingGeometry.DrawLine(
+            canvas,
+            color,
+            width,
+            new PointF((float)(x1 * scale), (float)(y1 * scale)),
+            new PointF((float)(x2 * scale), (float)(y2 * scale)));
+    }
+
+    private static bool CanConnectBoundaryPoints(GridPoint previous, GridPoint current)
+    {
+        var dx = Math.Abs(previous.X - current.X);
+        var dy = Math.Abs(previous.Y - current.Y);
+        return Math.Max(dx, dy) <= 4;
+    }
+
+    private static RgbaColor GetBoundaryModeColor(BoundaryMode mode, TectonicPlateRenderOptions options) => mode switch
+    {
+        BoundaryMode.OceanContinentSubduction or
+        BoundaryMode.OceanOceanSubduction or
+        BoundaryMode.ObliqueSubduction => options.SubductionBoundaryColor,
+        BoundaryMode.ContinentContinentCollision or
+        BoundaryMode.Transpression or
+        BoundaryMode.AccretionaryBoundary => options.CollisionBoundaryColor,
+        BoundaryMode.MidOceanRidge => options.MidOceanRidgeBoundaryColor,
+        BoundaryMode.ContinentalRift or
+        BoundaryMode.Transtension => options.ContinentalRiftBoundaryColor,
+        BoundaryMode.PureTransform or
+        BoundaryMode.DiffuseIntraplateBoundary => options.TransformBoundaryColor,
+        BoundaryMode.BackArcSpreading => options.BackArcBoundaryColor,
+        _ => options.PassiveBoundaryColor
+    };
 
     internal static void DrawPlateIds(Image<Rgba32> image, TectonicPlateMap tectonics, double pixelSize, TectonicPlateRenderOptions options)
     {

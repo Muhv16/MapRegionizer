@@ -55,6 +55,10 @@ public sealed record MapGenerationRunResult(
 /// <param name="MapPackageJson">Unified map package JSON manifest (<c>map-package.json</c>).</param>
 /// <param name="MaritimeZonesImage">Maritime zones image when maritime zones are generated.</param>
 /// <param name="MaritimeZonesGeoJson">Maritime zones GeoJSON (<c>maritime-zones.geojson</c>) when maritime zones are generated.</param>
+/// <param name="TectonicProvincesImage">Detailed geological/tectonic provinces image when detailed tectonic maps are enabled.</param>
+/// <param name="TectonicOrogenyAgeImage">Detailed chronostratigraphic crust and last-orogeny age image when detailed tectonic maps are enabled.</param>
+/// <param name="TectonicBasinsImage">Detailed sedimentary basins and thermal maturity image when detailed tectonic maps are enabled.</param>
+/// <param name="TectonicMagmatismLithosphereImage">Detailed magmatism, plume tracks, and lithospheric thickness image when detailed tectonic maps are enabled.</param>
 public sealed record MapGenerationArtifactPaths(
     string ResultImage,
     string? TectonicPlatesImage,
@@ -93,7 +97,11 @@ public sealed record MapGenerationArtifactPaths(
     string? RegionDraftGeoJson = null,
     string? MapPackageJson = null,
     string? MaritimeZonesImage = null,
-    string? MaritimeZonesGeoJson = null);
+    string? MaritimeZonesGeoJson = null,
+    string? TectonicProvincesImage = null,
+    string? TectonicOrogenyAgeImage = null,
+    string? TectonicBasinsImage = null,
+    string? TectonicMagmatismLithosphereImage = null);
 
 /// <summary>
 /// Top-level summary serialized to <c>summary.json</c> for a completed generation run.
@@ -155,6 +163,14 @@ public sealed record MapGenerationRunSummary(
 /// <param name="TectonicJsonMode">Export mode name used for <c>tectonic-plates.json</c>.</param>
 /// <param name="ElevationJsonMode">Export mode name used for <c>elevation.json</c>.</param>
 /// <param name="ClimateJsonMode">Export mode name used for <c>climate.json</c>.</param>
+/// <param name="TectonicPlanetProfile">Macro-geological planetary profile name used by tectonics.</param>
+/// <param name="TectonicSphericalKinematics">Whether spherical Euler-pole kinematics were enabled.</param>
+/// <param name="TectonicCratonCoverage">Configured target craton area coverage factor.</param>
+/// <param name="TectonicShieldRatio">Configured exposed crystalline shield ratio within cratons.</param>
+/// <param name="TectonicFoldBeltDensity">Configured ancient fold-belt density multiplier.</param>
+/// <param name="TectonicBasinDepth">Configured sedimentary basin thickness multiplier.</param>
+/// <param name="TectonicLargeIgneousProvinceCount">Configured LIP target count, or <see langword="null"/> for automatic sizing.</param>
+/// <param name="DetailedTectonicMaps">Whether detailed tectonic diagnostic maps were exported.</param>
 public sealed record MapGenerationRunOptionSummary(
     double PixelSize,
     double SimplifyTolerance,
@@ -195,7 +211,15 @@ public sealed record MapGenerationRunOptionSummary(
     double ClimateLapseRateCelsiusPerMeter,
     string TectonicJsonMode,
     string ElevationJsonMode,
-    string ClimateJsonMode);
+    string ClimateJsonMode,
+    string? TectonicPlanetProfile = null,
+    bool? TectonicSphericalKinematics = null,
+    double? TectonicCratonCoverage = null,
+    double? TectonicShieldRatio = null,
+    double? TectonicFoldBeltDensity = null,
+    double? TectonicBasinDepth = null,
+    int? TectonicLargeIgneousProvinceCount = null,
+    bool? DetailedTectonicMaps = null);
 
 /// <summary>
 /// Aggregate dimensions, feature counts, and value ranges of a generated map recorded in <see cref="MapGenerationRunSummary"/>.
@@ -230,6 +254,12 @@ public sealed record MapGenerationRunOptionSummary(
 /// <param name="MaritimeSeaCount">Number of maritime zones classified as seas.</param>
 /// <param name="MaritimeGulfCount">Number of maritime zones classified as gulfs.</param>
 /// <param name="MaritimeStraitCount">Number of maritime zones classified as straits.</param>
+/// <param name="TectonicCratonCount">Number of ancient continental craton cores, if tectonics were generated.</param>
+/// <param name="TectonicOrogenProvinceCount">Total number of orogenic fold-belt provinces, if tectonics were generated.</param>
+/// <param name="TectonicOrogenCountsByEpoch">Fold-belt province counts grouped by <see cref="OrogenicEpoch"/> name.</param>
+/// <param name="TectonicSedimentaryBasinCount">Number of connected sedimentary basins, if generated.</param>
+/// <param name="TectonicLargeIgneousProvinceCount">Number of large igneous provinces and intraplate magmatic complexes, if generated.</param>
+/// <param name="TectonicPlumeTrackCount">Number of mantle plume hotspot tracks, if generated.</param>
 public sealed record MapGenerationMapSummary(
     double Width,
     double Height,
@@ -260,4 +290,10 @@ public sealed record MapGenerationMapSummary(
     int? MaritimeOceanCount = null,
     int? MaritimeSeaCount = null,
     int? MaritimeGulfCount = null,
-    int? MaritimeStraitCount = null);
+    int? MaritimeStraitCount = null,
+    int? TectonicCratonCount = null,
+    int? TectonicOrogenProvinceCount = null,
+    IReadOnlyDictionary<string, int>? TectonicOrogenCountsByEpoch = null,
+    int? TectonicSedimentaryBasinCount = null,
+    int? TectonicLargeIgneousProvinceCount = null,
+    int? TectonicPlumeTrackCount = null);

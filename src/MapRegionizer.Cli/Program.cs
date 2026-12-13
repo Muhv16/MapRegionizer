@@ -42,6 +42,8 @@ static int Run(string[] args)
             Console.WriteLine($"Maritime zones: {maritimeCount} (oceans: {result.Summary.Map.MaritimeOceanCount}, seas: {result.Summary.Map.MaritimeSeaCount}, gulfs: {result.Summary.Map.MaritimeGulfCount}, straits: {result.Summary.Map.MaritimeStraitCount})");
         if (result.Summary.Map.TectonicPlateCount is { } plates)
             Console.WriteLine($"Tectonic plates: {plates}");
+        if (result.Artifacts.TectonicProvincesImage is { } provincesImage)
+            Console.WriteLine($"Detailed tectonic maps: {Path.GetDirectoryName(provincesImage)}");
         if (result.Summary.Map.MinElevationMeters is { } minElevation &&
             result.Summary.Map.MaxElevationMeters is { } maxElevation)
             Console.WriteLine($"Elevation range: {minElevation:F0}..{maxElevation:F0} m");
@@ -91,6 +93,18 @@ static MapGenerationRunOptions ParseGenerateOptions(string[] args)
                 options.RasterizeRegions = ParseBool(args[index++], name);
             else
                 options.RasterizeRegions = true;
+            continue;
+        }
+
+        if (normalized is "detailed-tectonic-maps" or "tectonic-detail")
+        {
+            var separatorIndex = name.IndexOf('=');
+            if (separatorIndex >= 0)
+                options.DetailedTectonicMaps = ParseBool(name[(separatorIndex + 1)..], name);
+            else if (index < args.Length && !args[index].StartsWith('-'))
+                options.DetailedTectonicMaps = ParseBool(args[index++], name);
+            else
+                options.DetailedTectonicMaps = true;
             continue;
         }
 
@@ -285,6 +299,27 @@ static MapGenerationRunOptions ParseGenerateOptions(string[] args)
                 break;
             case "hotspot-count":
                 options.HotspotCount = ParseInt(value, name);
+                break;
+            case "tectonic-profile":
+                options.TectonicPlanetProfile = ParseEnum<TectonicPlanetProfile>(value, name);
+                break;
+            case "tectonic-spherical-kinematics":
+                options.UseSphericalKinematics = ParseBool(value, name);
+                break;
+            case "tectonic-craton-coverage":
+                options.CratonCoverageFactor = ParseDouble(value, name);
+                break;
+            case "tectonic-shield-ratio":
+                options.ShieldExposureRatio = ParseDouble(value, name);
+                break;
+            case "tectonic-fold-belt-density":
+                options.AncientFoldBeltDensity = ParseDouble(value, name);
+                break;
+            case "tectonic-basin-depth":
+                options.SedimentaryBasinDepthFactor = ParseDouble(value, name);
+                break;
+            case "tectonic-lip-count":
+                options.LargeIgneousProvinceCount = ParseInt(value, name);
                 break;
             case "generate-small-lakes":
                 options.GenerateSmallLakes = ParseBool(value, name);
@@ -562,6 +597,14 @@ static void PrintGenerateUsage()
     Console.WriteLine("  --maritime-max-analysis-dimension <int>     Max working grid dimension for maritime analysis (0 = full). Default: 1024.");
     Console.WriteLine("  --plate-count <int>              Override generated tectonic plate count.");
     Console.WriteLine("  --hotspot-count <int>            Override generated hotspot count.");
+    Console.WriteLine("  --tectonic-profile <profile>     EarthLike (default), YoungActive, AncientCratonic, Custom.");
+    Console.WriteLine("  --tectonic-spherical-kinematics <bool>  Use 3D Euler-pole kinematics on spherical worlds. Default: true.");
+    Console.WriteLine("  --tectonic-craton-coverage <0..1>  Target major-continent craton area share. Default: 0.55.");
+    Console.WriteLine("  --tectonic-shield-ratio <0..1>   Target exposed crystalline shield share inside cratons. Default: 0.35.");
+    Console.WriteLine("  --tectonic-fold-belt-density <n> Ancient pre-Alpine fold-belt density multiplier. Default: 1.");
+    Console.WriteLine("  --tectonic-basin-depth <number>  Sedimentary basin thickness multiplier. Default: 1.");
+    Console.WriteLine("  --tectonic-lip-count <int>       Override target large igneous province count.");
+    Console.WriteLine("  --detailed-tectonic-maps [bool]  Export detailed tectonic maps (alias: --tectonic-detail). Auto-on for non-Summary tectonic JSON or --debug.");
     Console.WriteLine("  --generate-small-lakes <bool>    Generate small terrain-derived lakes. Default: true.");
     Console.WriteLine("  --small-lake-count-multiplier <number>  Scales generated small-lake count. Default: 1.");
     Console.WriteLine("  --small-lake-scatter-multiplier <number>  Scales scattered standalone lakes. Default: 1.");

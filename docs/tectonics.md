@@ -112,12 +112,17 @@ Tectonics is configured through `TectonicPlateGenerationOptions`.
 - `SedimentaryBasinDepthFactor`: thickness multiplier applied to synthesized sedimentary basins (`>= 0`, default: `1.0`).
 - `LargeIgneousProvinceCount`: explicit target count of large igneous provinces and intraplate complexes (`>= 0`), or `null` for automatic sizing.
 
-Rendering options for diagnostic tectonic images live in `MapRegionizer.Rendering`:
+Rendering options for tectonic images live in `MapRegionizer.Rendering` (exposed through `MapImageRenderer` and `MapImageSharpRenderer`):
 
+- `TectonicPlateRenderOptions`: plate layout, plate boundaries (optionally color-coded by `BoundaryMode` via `ColorBoundariesByMode`), plate IDs, and optional centroid plate velocity arrows (`DrawVelocityArrows`, enabled automatically in detailed tectonic export mode).
 - `CrustRenderOptions`: color palette, plate-boundary visibility, crust majority smoothing, optional coastal-zone tint.
-- `TectonicFeatureRenderOptions`: summary/diagnostic mode, feature filtering, field thresholds, colors, and line/marker styling.
+- `TectonicFeatureRenderOptions`: summary/diagnostic mode, feature filtering, field thresholds, colors (including `LargeIgneousProvinceColor`), and line/marker styling.
 - `TectonicFeatureRenderMode.Summary`: default readable view. Hides noisy raw diagnostic layers.
 - `TectonicFeatureRenderMode.Diagnostic`: full view for debugging; can show raw lineaments and raw raster fields.
+- `TectonicProvincesRenderOptions`: authoritative geological/tectonic province map palette (`tectonic-provinces`), fold-belt epoch colors, ophiolite suture highlights, and coastline/plate-boundary overlays.
+- `TectonicOrogenyAgeRenderOptions`: chronostratigraphic land basement/orogeny age ramp (`0..3600 Ma`) paired with seafloor spreading age ramp (`0..220 Ma`) (`tectonic-orogeny-age`).
+- `TectonicBasinsRenderOptions`: genetic sedimentary basin palette, sediment column thickness brightness scaling, and oil/gas/overmature thermal maturity contours (`tectonic-basins`).
+- `TectonicMagmatismLithosphereRenderOptions`: lithospheric thickness background highlighting cold cratonic keels (`>= 160 km`), `MagmatismKind` overlays, mantle plume tracks, and kimberlite/carbonatite markers (`tectonic-magmatism-lithosphere`).
 
 ## Generation Algorithm
 
@@ -249,24 +254,26 @@ Exposed crystalline craton shields (`IsCratonShield`) are protected from basin b
 
 `TectonicPlateJsonWriter` supports multiple export modes:
 
-- `Summary`: default runtime-friendly JSON. Keeps plates, aggregate boundaries, compact raster rows, compact age encodings, feature metadata, and islands without large point-cloud duplication.
-- `CompactDiagnostic`: keeps diagnostic meaning with compact JSON and no duplicated aggregate point lists. Orogen and rift province rows are included in compact scalar encoding.
-- `Diagnostic`: full debug export with dense age rows, feature/segment points, orogen province axes, rift province axes, rift segments, and breakup masks.
+- `Summary`: default runtime-friendly JSON. Keeps plates (including optional `EulerPole`), aggregate boundaries, boundary segment metadata (`OverridingPlate`, `SlabDipDegrees`, `SpreadingRate`), compact raster rows, compact age encodings, enriched `OrogenProvinces` metadata (`Style`, `Epoch`, `ExhumationLevel`, `PeakCrustThicknessKm`, `HasOphioliteSuture`, `IsReactivated`), `SedimentaryBasins` summaries, `Cratons`, compact `PlumeTracks` summaries (`PointCount`, `MaxAgeMa`), `LargeIgneousProvinces`, feature metadata, and islands without dense diagnostic rasters or large point-cloud duplication.
+- `CompactDiagnostic`: keeps diagnostic meaning with compact JSON and no duplicated aggregate point lists. Adds quantized RLE rasters for `ProvinceKindRows`, `CrustThicknessKmRows`, `LithosphereThicknessKmRows`, `MagmatismKindRows`, `MagmatismIntensityRows`, `OphioliteIntensityRows`, orogen `EpochRows`/`StyleRows`/`ExhumationLevelRows`/`OphioliteSutureRows`/`AgeMaRows`, rift province rasters, sedimentary basin `BasinKindRows`/`SedimentThicknessKmRows`/`ThermalMaturityRows`/`BasinAgeMaRows`, boundary `VolcanicArcPoints`, and plume `TrackPoints`/`TrackAgesMa`.
+- `Diagnostic`: full debug export with finer-grained age, thickness, and scalar RLE rasters plus all feature/segment points, orogen `AxisPoints` and `SuturePoints`, rift province axes/segments, and breakup masks.
 
-Age rasters are quantized and encoded compactly in summary export. Dense raw age arrays are diagnostic data. Plate and boundary age summaries are exported as nullable numbers; unknown values are omitted instead of writing `NaN`.
+Age and thickness rasters are quantized and encoded compactly in RLE format. Plate and boundary age summaries are exported as nullable numbers; unknown values are omitted instead of writing `NaN`.
 
 ## Output Map Legends
 
-The Avalonia app writes three tectonic images next to the generated JSON.
+By default (`Summary` mode), the pipeline writes three base tectonic images next to `tectonic-plates.json`: `tectonic-plates`, `tectonic-crust`, and `tectonic-features`.
+
+When detailed tectonic map export is enabled (`MapArtifactRenderOptions.ExportDetailedTectonicMaps`, CLI `--detailed-tectonic-maps` / `--tectonic-detail`, or automatically when `--tectonic-json-mode` is not `Summary` or `--debug` is set unless explicitly disabled), `tectonic-plates` adds velocity arrows and boundary-mode colors, and four additional diagnostic geological maps are written (`tectonic-provinces`, `tectonic-orogeny-age`, `tectonic-basins`, and `tectonic-magmatism-lithosphere`).
 
 ### `tectonic-plates.png`
 
 - white: land
 - blue: water
-- red lines: plate boundaries
+- red lines (default mode): plate boundaries
+- color-coded boundaries (detailed mode): red = subduction, purple-magenta = collision/transpression/accretion, emerald-teal = mid-ocean spreading ridge, bright pink = continental rift/transtension, amber-gold = transform, sky-blue = back-arc spreading, slate-gray = passive
+- dark arrows with white halo (detailed mode): plate velocity direction and relative speed emerging from each plate centroid
 - black labels on pale background: plate ids
-
-This is the compatibility plate-domain view. It is intended for quickly reading plate layout, not local geology.
 
 ### `tectonic-crust.png`
 
@@ -311,6 +318,45 @@ Hidden from summary line rendering:
 - short or disconnected boundary-derived fragments.
 
 Those layers are still present in domain data and JSON. They are hidden or converted to background/diagnostic data because drawing them directly creates unreadable line noise.
+
+### `tectonic-provinces.png` (detailed mode)
+
+Authoritative geological/tectonic province overview covering all 22 `TectonicProvinceKind` classes:
+
+- dark rose/burgundy: exposed ancient crystalline craton shields (`CratonShield`);
+- pale beige-rose: sediment-covered craton platforms (`CratonPlatform`);
+- dark emerald green: Archean greenstone belts (`GreenstoneBelt`);
+- vivid red-orange / bright orange: active Alpine collisional and Andean subduction-arc orogens;
+- epoch-coded ancient fold belts: yellow-orange (`Mesozoic`), ochre-brown (`Hercynian`), violet-lilac (`Caledonian`), blue-grey (`Baikalian`), muted slate-plum (`Precambrian`);
+- thin dark green/black traces: ophiolite ocean-closure sutures (`OphioliteSuture` / high `OphioliteIntensity`);
+- pale yellow-green, sandy yellow, soft teal, and warm sand: `ForelandBasin`, `IntracratonicBasin`, `BackArcBasin`, and `IntermontaneBasin`;
+- bright magenta / muted plum: active `ContinentalRift` and buried `Aulacogen` arms;
+- dark maroon-brown: continental flood-basalt traps (`LargeIgneousProvince`);
+- oceanic provinces: deep slate-blue (`OceanicAbyssal`), bright cyan (`MidOceanRidge`), deep navy (`OceanicTrench`), coral-orange (`OceanicArc`), plum-blue (`OceanicPlateau`), cerulean (`BackArcOceanic`), turquoise (`PassiveMarginShelf`).
+
+### `tectonic-orogeny-age.png` (detailed mode)
+
+Chronostratigraphic crust and last-orogeny age map:
+
+- ocean floor (`0..220 Ma`): red at active mid-ocean ridges grading through orange, yellow, turquoise, and blue to deep indigo-violet at the oldest abyssal basins and trenches;
+- land (`0..3600 Ma`): scarlet-orange (Alpine `0..66 Ma`) -> golden yellow (`Mesozoic`) -> olive-ochre (`Hercynian`) -> teal (`Caledonian`) -> steel-blue (`Baikalian`) -> lavender (`Precambrian` fold belts) -> dusty rose and deep wine-burgundy (`1800..3600 Ma` Archean/Paleoproterozoic craton cores);
+- submerged continental shelves: same basement age scale subtly darkened toward slate-blue to preserve coastline legibility.
+
+### `tectonic-basins.png` (detailed mode)
+
+Genetic sedimentary basin map over a dark-neutral basement canvas (dark slate ocean, muted rose shields, dark brown fold belts):
+
+- hue encodes `SedimentaryBasinKind`: cyan (`PassiveMargin`), lime-green (`Foreland`), golden-sand (`IntracratonicSag`), coral-magenta (`RiftGraben`), orchid-violet (`Aulacogen`), cobalt-blue (`BackArc`), tangerine (`Intermontane`);
+- brightness and saturation scale with `SedimentThicknessKm` (deepest depocenters glow brightest);
+- thermal maturity contour rings mark hydrocarbon windows: warm gold (`0.30..0.65` oil window), orange-red (`0.65..0.88` gas window), and pale lavender-white (`>= 0.88` overmature/anthracite).
+
+### `tectonic-magmatism-lithosphere.png` (detailed mode)
+
+Lithospheric thickness, magmatic associations, mantle plume tracks, and intraplate complexes:
+
+- background graded by `LithosphereThicknessKm` from warm dark brown-slate at thin hot MORs (`10..45 km`) through dark steel-blue (`95..145 km`) to frosty pale ice-blue (`160..245+ km`) with a crisp light-cyan contour outlining thick cold cratonic keels (`>= 160 km`);
+- magmatic overlays: turquoise (`MidOceanRidge`), gold (`OceanHotspot`), orange-red (`CalcAlkalineArc`), rose-crimson (`FelsicCollision`), violet-magenta (`TholeiiticRift`), rust-brown (`FloodBasaltLip`), bright lime-green (`AlkalineCarbonatite`), and electric pink-magenta (`Kimberlite`);
+- overlays: golden polylines with bright square active heads trace `MantlePlumeTrack` drift; pink and lime diamonds mark `KimberliteField` and `AlkalineCarbonatiteComplex` centers.
 
 ## Known Constraints
 
