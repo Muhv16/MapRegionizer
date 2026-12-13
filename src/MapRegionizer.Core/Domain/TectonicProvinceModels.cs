@@ -47,6 +47,7 @@ public sealed class PlateDomainMap
 /// <param name="Thickness">Relative lithospheric thickness.</param>
 /// <param name="MeanOceanicAge">Mean oceanic crust age in Ma, if applicable.</param>
 /// <param name="IsMicroplate">Whether the domain is classified as a microplate.</param>
+/// <param name="EulerPole">Optional geocentric Euler pole describing rigid-body spherical rotation.</param>
 public sealed record PlateDomain(
     TectonicPlateId Id,
     TectonicPlateKind Kind,
@@ -57,7 +58,8 @@ public sealed record PlateDomain(
     double Density,
     double Thickness,
     double? MeanOceanicAge,
-    bool IsMicroplate);
+    bool IsMicroplate,
+    EulerPole? EulerPole = null);
 
 /// <summary>
 /// Row-major (<c>y * Width + x</c>) orogenic mountain-belt scalar fields paired with <see cref="OrogenProvince"/> entries.

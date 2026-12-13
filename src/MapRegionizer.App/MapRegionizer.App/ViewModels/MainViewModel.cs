@@ -532,7 +532,7 @@ public sealed class MainViewModel : ReactiveObject, IDisposable
         get => _seed;
         set
         {
-            SetOption(ref _seed, value, MapDataKeys.RegionDraft, MapDataKeys.TectonicHistory);
+            SetOption(ref _seed, value, MapDataKeys.RegionDraft, MapDataKeys.TectonicWorldContext, MapDataKeys.CrustalArchitecture, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory);
             this.RaiseAndSetIfChanged(ref _seedText, value?.ToString(CultureInfo.CurrentCulture) ?? string.Empty, nameof(SeedText));
             this.RaisePropertyChanged(nameof(SeedText));
         }
@@ -571,22 +571,22 @@ public sealed class MainViewModel : ReactiveObject, IDisposable
     public double BoundaryDetail { get => _boundaryDetail; set => SetOptionNamed(ref _boundaryDetail, value, nameof(BoundaryDetail), MapDataKeys.Regions); }
     public double MaxOffset { get => _maxOffset; set => SetOption(ref _maxOffset, value, MapDataKeys.Regions); }
     public double MinLineLengthToCurve { get => _minLineLengthToCurve; set => SetOption(ref _minLineLengthToCurve, value, MapDataKeys.Regions); }
-    public int? PlateCount { get => _plateCount; set => SetOption(ref _plateCount, value, MapDataKeys.TectonicHistory); }
-    public int? HotspotCount { get => _hotspotCount; set => SetOption(ref _hotspotCount, value, MapDataKeys.TectonicHistory); }
-    public double ContinentalSeedRatio { get => _continentalSeedRatio; set => SetOption(ref _continentalSeedRatio, value, MapDataKeys.TectonicHistory); }
-    public double BoundaryNoise { get => _boundaryNoise; set => SetOption(ref _boundaryNoise, value, MapDataKeys.TectonicHistory); }
-    public double BoundaryNoiseScale { get => _boundaryNoiseScale; set => SetOption(ref _boundaryNoiseScale, value, MapDataKeys.TectonicHistory); }
-    public double LandWaterTransitionPenalty { get => _landWaterTransitionPenalty; set => SetOption(ref _landWaterTransitionPenalty, value, MapDataKeys.TectonicHistory); }
-    public double Activity { get => _activity; set => SetOption(ref _activity, value, MapDataKeys.TectonicHistory); }
-    public double EarthLikeFactor { get => _earthLikeFactor; set => SetOption(ref _earthLikeFactor, value, MapDataKeys.TectonicHistory); }
+    public int? PlateCount { get => _plateCount; set => SetOption(ref _plateCount, value, MapDataKeys.TectonicWorldContext, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory); }
+    public int? HotspotCount { get => _hotspotCount; set => SetOption(ref _hotspotCount, value, MapDataKeys.TectonicWorldContext, MapDataKeys.TectonicHistory); }
+    public double ContinentalSeedRatio { get => _continentalSeedRatio; set => SetOption(ref _continentalSeedRatio, value, MapDataKeys.TectonicWorldContext, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory); }
+    public double BoundaryNoise { get => _boundaryNoise; set => SetOption(ref _boundaryNoise, value, MapDataKeys.TectonicWorldContext, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory); }
+    public double BoundaryNoiseScale { get => _boundaryNoiseScale; set => SetOption(ref _boundaryNoiseScale, value, MapDataKeys.TectonicWorldContext, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory); }
+    public double LandWaterTransitionPenalty { get => _landWaterTransitionPenalty; set => SetOption(ref _landWaterTransitionPenalty, value, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory); }
+    public double Activity { get => _activity; set => SetOption(ref _activity, value, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory); }
+    public double EarthLikeFactor { get => _earthLikeFactor; set => SetOption(ref _earthLikeFactor, value, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory); }
     public double HistoryDepth { get => _historyDepth; set => SetOption(ref _historyDepth, value, MapDataKeys.CrustalArchitecture, MapDataKeys.TectonicHistory); }
-    public double MicroplateRatio { get => _microplateRatio; set => SetOption(ref _microplateRatio, value, MapDataKeys.TectonicHistory); }
-    public double MinMicroplateAreaRatio { get => _minMicroplateAreaRatio; set => SetOption(ref _minMicroplateAreaRatio, value, MapDataKeys.TectonicHistory); }
-    public double MaxMicroplateAreaRatio { get => _maxMicroplateAreaRatio; set => SetOption(ref _maxMicroplateAreaRatio, value, MapDataKeys.TectonicHistory); }
+    public double MicroplateRatio { get => _microplateRatio; set => SetOption(ref _microplateRatio, value, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory); }
+    public double MinMicroplateAreaRatio { get => _minMicroplateAreaRatio; set => SetOption(ref _minMicroplateAreaRatio, value, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory); }
+    public double MaxMicroplateAreaRatio { get => _maxMicroplateAreaRatio; set => SetOption(ref _maxMicroplateAreaRatio, value, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory); }
     public int MinBoundarySegmentLength { get => _minBoundarySegmentLength; set => SetOption(ref _minBoundarySegmentLength, value, MapDataKeys.TectonicBoundaries); }
-    public double ActiveMarginRatio { get => _activeMarginRatio; set => SetOption(ref _activeMarginRatio, value, MapDataKeys.TectonicHistory); }
+    public double ActiveMarginRatio { get => _activeMarginRatio; set => SetOption(ref _activeMarginRatio, value, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory); }
     public double TectonicShelfWidthFactor { get => _tectonicShelfWidthFactor; set => SetOption(ref _tectonicShelfWidthFactor, value, MapDataKeys.CrustalArchitecture, MapDataKeys.TectonicHistory); }
-    public double RiftChance { get => _riftChance; set => SetOption(ref _riftChance, value, MapDataKeys.TectonicHistory); }
+    public double RiftChance { get => _riftChance; set => SetOption(ref _riftChance, value, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory); }
     public bool ValidateGeometry { get => _validateGeometry; set => SetOption(ref _validateGeometry, value, MapDataKeys.PlateDomains); }
     public int MaxValidationCycles { get => _maxValidationCycles; set => SetOption(ref _maxValidationCycles, value, MapDataKeys.PlateDomains); }
     public int MinPlateSize { get => _minPlateSize; set => SetOption(ref _minPlateSize, value, MapDataKeys.PlateDomains); }
@@ -1447,7 +1447,7 @@ public sealed class MainViewModel : ReactiveObject, IDisposable
             _suppressDirty = false;
         }
 
-        MarkOptionsDirty(MapDataKeys.RegionDraft, MapDataKeys.TectonicHistory, MapDataKeys.BaseTerrain, MapDataKeys.GeneratedLakes, MapDataKeys.Hydrology, MapDataKeys.Climate);
+        MarkOptionsDirty(MapDataKeys.RegionDraft, MapDataKeys.TectonicWorldContext, MapDataKeys.CrustalArchitecture, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory, MapDataKeys.BaseTerrain, MapDataKeys.GeneratedLakes, MapDataKeys.Hydrology, MapDataKeys.Climate);
         SaveSettings();
     }
 

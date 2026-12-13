@@ -9,13 +9,14 @@ namespace MapRegionizer.Core.Tectonics;
 /// <param name="Id">Positive 1-based tectonic plate identifier.</param>
 /// <param name="ObjectSeed">Deterministic per-plate seed derived from the world seed.</param>
 /// <param name="WorldSeedPoint">Seed coordinate of the plate on the latent <see cref="TectonicWorldContext.WorldWidth"/> × <see cref="TectonicWorldContext.WorldHeight"/> lattice.</param>
-/// <param name="Motion">Plate drift velocity vector in latent grid units.</param>
+/// <param name="Motion">Plate drift velocity vector in latent grid units at <paramref name="WorldSeedPoint"/>.</param>
 /// <param name="Kind">Crustal classification (continental, oceanic, or mixed).</param>
 /// <param name="Activity">Relative tectonic activity factor.</param>
 /// <param name="Density">Relative lithospheric density factor.</param>
 /// <param name="Thickness">Relative crustal thickness factor.</param>
 /// <param name="MeanOceanicAge">Mean oceanic crust age in millions of years, or <see langword="null"/> for continental plates.</param>
 /// <param name="IsMicroplate"><see langword="true"/> if this plate represents a microplate.</param>
+/// <param name="EulerPole">Optional geocentric Euler pole describing rigid-body spherical rotation.</param>
 public sealed record TectonicWorldPlate(
     TectonicPlateId Id,
     int ObjectSeed,
@@ -26,7 +27,8 @@ public sealed record TectonicWorldPlate(
     double Density,
     double Thickness,
     double? MeanOceanicAge,
-    bool IsMicroplate = false);
+    bool IsMicroplate = false,
+    EulerPole? EulerPole = null);
 
 /// <summary>A world-scale tectonic linear feature (such as a ridge or rift) defined in latent world coordinates.</summary>
 /// <param name="Id">Deterministic identifier of the lineament.</param>
@@ -42,9 +44,9 @@ public sealed record TectonicWorldLineament(
     double Intensity);
 
 /// <summary>
-/// A deterministic world-coordinate source for automatic tectonics.  The
-/// latent world uses a fixed coarse lattice, so sampling a crop or a full
-/// window cannot change plate identity or object seeds.
+/// A deterministic world-coordinate source for automatic tectonics using spherical domain-warped plate
+/// partitioning and balanced geocentric Euler poles. Sampling any crop or full window preserves plate
+/// identity and object seeds strictly.
 /// </summary>
 public sealed class TectonicWorldContext
 {
@@ -53,21 +55,27 @@ public sealed class TectonicWorldContext
     /// <summary>Height of the fixed cylindrical latent world lattice in cells.</summary>
     public const int WorldHeight = 2048;
 
-    // The latent tectonic world has one explicit cylindrical topology. All
-    // world-edge normalization stays behind that topology object; consumers
-    // sample it in world coordinates and never implement a second wrap rule.
     private static readonly IGridTopology WorldTopology = new CylindricalXTopology(WorldWidth, WorldHeight);
     private readonly IReadOnlyList<TectonicWorldPlate> _plates;
+    private readonly UnitVector3[] _plateSeedVectors;
+    private readonly double _warpAmplitude;
+    private readonly double _warpFrequency;
 
     private TectonicWorldContext(
         int worldSeed,
         IReadOnlyList<TectonicWorldPlate> plates,
+        UnitVector3[] plateSeedVectors,
+        double warpAmplitude,
+        double warpFrequency,
         IReadOnlyList<GridPoint> hotspots,
         IReadOnlyList<TectonicWorldLineament> lineaments,
         IReadOnlyList<TectonicWorldLineament> riftSystems)
     {
         WorldSeed = worldSeed;
         _plates = plates;
+        _plateSeedVectors = plateSeedVectors;
+        _warpAmplitude = warpAmplitude;
+        _warpFrequency = warpFrequency;
         Hotspots = hotspots;
         MacroLineaments = lineaments;
         RiftSystems = riftSystems;
@@ -80,7 +88,10 @@ public sealed class TectonicWorldContext
     {
         var generated = Create(worldSeed, options);
         WorldSeed = generated.WorldSeed;
-        _plates = generated.Plates;
+        _plates = generated._plates;
+        _plateSeedVectors = generated._plateSeedVectors;
+        _warpAmplitude = generated._warpAmplitude;
+        _warpFrequency = generated._warpFrequency;
         Hotspots = generated.Hotspots;
         MacroLineaments = generated.MacroLineaments;
         RiftSystems = generated.RiftSystems;
@@ -107,68 +118,165 @@ public sealed class TectonicWorldContext
     {
         ArgumentNullException.ThrowIfNull(options);
         var plateCount = Math.Clamp(options.PlateCount ?? 12, 1, 128);
+        var seedVectors = new UnitVector3[plateCount];
+        var seedPoints = new GridPoint[plateCount];
+        var seedGeo = new (double LonDeg, double LatDeg)[plateCount];
+        var rawOmegas = new UnitVector3[plateCount];
+        var kinds = new TectonicPlateKind[plateCount];
+
+        // 1. Place plate seeds using equal-area spherical sampling with golden-angle longitude stratification
+        //    plus deterministic jitter so plates cover the globe evenly without polar crowding.
+        const double goldenAngleDeg = 137.50776405003785;
+        var baseLonOffset = StableHash.Unit(worldSeed, 0, 0, 0x4F1) * 360.0;
+        var contThreshold = Math.Clamp(options.ContinentalSeedRatio * 0.85, 0.0, 0.90);
+        var mixedThreshold = Math.Clamp(contThreshold + 0.28, contThreshold, 0.96);
+
+        for (var i = 0; i < plateCount; i++)
+        {
+            var bandMin = -0.90 + (1.80 * i) / plateCount;
+            var bandMax = -0.90 + (1.80 * (i + 1)) / plateCount;
+            var sinLat = Math.Clamp(bandMin + StableHash.Unit(worldSeed, i, 0, 0x502) * (bandMax - bandMin), -0.92, 0.92);
+            var latDeg = Math.Asin(sinLat) * (180.0 / Math.PI);
+            var lonJitter = (StableHash.Unit(worldSeed, i, 0, 0x501) - 0.5) * (360.0 / Math.Max(3.0, Math.Sqrt(plateCount)));
+            var lonDeg = NormalizeLongitudeDeg(baseLonOffset + i * goldenAngleDeg + lonJitter);
+
+            var x = Math.Clamp((int)Math.Floor(((lonDeg + 180.0) / 360.0) * WorldWidth), 0, WorldWidth - 1);
+            var y = Math.Clamp((int)Math.Floor(((90.0 - latDeg) / 180.0) * WorldHeight), 0, WorldHeight - 1);
+            seedPoints[i] = new GridPoint(x, y);
+            seedGeo[i] = (lonDeg, latDeg);
+            seedVectors[i] = TectonicSpatialMath.GeoToUnitVector(lonDeg, latDeg);
+
+            var kindRoll = StableHash.Unit(worldSeed, i, 0, 0x505);
+            kinds[i] = kindRoll < contThreshold
+                ? TectonicPlateKind.Continental
+                : kindRoll > mixedThreshold
+                    ? TectonicPlateKind.Oceanic
+                    : TectonicPlateKind.Mixed;
+
+            // Sample Euler pole axis on the sphere avoiding near-collinearity with the plate seed vector.
+            var uZ = 2.0 * StableHash.Unit(worldSeed, i, 0, 0x503) - 1.0;
+            var r = Math.Sqrt(Math.Max(0.0, 1.0 - uZ * uZ));
+            var phi = StableHash.Unit(worldSeed, i, 0, 0x50B) * Math.PI * 2.0;
+            var axis = new UnitVector3(r * Math.Cos(phi), r * Math.Sin(phi), uZ).Normalized();
+            if (Math.Abs(axis.Dot(seedVectors[i])) > 0.84)
+            {
+                var fallback = Math.Abs(seedVectors[i].Z) < 0.8 ? new UnitVector3(0, 0, 1) : new UnitVector3(1, 0, 0);
+                axis = seedVectors[i].Cross(fallback).Normalized();
+            }
+
+            var speed = kinds[i] switch
+            {
+                TectonicPlateKind.Oceanic => 0.78 + StableHash.Unit(worldSeed, i, 0, 0x504) * 0.65,
+                TectonicPlateKind.Continental => 0.40 + StableHash.Unit(worldSeed, i, 0, 0x504) * 0.55,
+                _ => 0.55 + StableHash.Unit(worldSeed, i, 0, 0x504) * 0.65
+            };
+            rawOmegas[i] = axis * speed;
+        }
+
+        // Balance net lithosphere angular momentum when multiple plates exist.
+        if (plateCount >= 2)
+        {
+            var meanOmega = new UnitVector3(0, 0, 0);
+            for (var i = 0; i < plateCount; i++)
+                meanOmega += rawOmegas[i] * (1.0 / plateCount);
+            for (var i = 0; i < plateCount; i++)
+            {
+                var balanced = rawOmegas[i] - meanOmega * 0.80;
+                if (balanced.Cross(seedVectors[i]).Length < 0.25)
+                {
+                    var fallback = Math.Abs(seedVectors[i].Z) < 0.8 ? new UnitVector3(0, 0, 1) : new UnitVector3(1, 0, 0);
+                    balanced = seedVectors[i].Cross(fallback).Normalized() * 0.55;
+                }
+
+                rawOmegas[i] = balanced;
+            }
+        }
+
         var plates = new List<TectonicWorldPlate>(plateCount);
         for (var i = 0; i < plateCount; i++)
         {
-            var x = (int)(StableHash.Hash(worldSeed, i, 0, 0x501) % WorldWidth);
-            var y = (int)(StableHash.Hash(worldSeed, i, 0, 0x502) % WorldHeight);
-            var angle = StableHash.Unit(worldSeed, i, 0, 0x503) * Math.PI * 2.0;
-            var speed = 0.45 + StableHash.Unit(worldSeed, i, 0, 0x504) * 1.25;
-            var kindRoll = StableHash.Unit(worldSeed, i, 0, 0x505);
-            var kind = kindRoll < 0.37 ? TectonicPlateKind.Continental : kindRoll > 0.71 ? TectonicPlateKind.Oceanic : TectonicPlateKind.Mixed;
+            var kind = kinds[i];
+            var pole = TectonicSpatialMath.ToEulerPole(rawOmegas[i]);
+            var motion = TectonicSpatialMath.EvaluateEulerVelocity(pole, seedGeo[i].LonDeg, seedGeo[i].LatDeg);
+
             plates.Add(new TectonicWorldPlate(
                 new TectonicPlateId(i + 1),
                 StableHash.Int32(worldSeed, i, 0, 0x506),
-                new GridPoint(x, y),
-                new GridVector(Math.Cos(angle) * speed, Math.Sin(angle) * speed),
+                seedPoints[i],
+                motion,
                 kind,
                 0.65 + StableHash.Unit(worldSeed, i, 0, 0x507) * 0.7,
                 kind == TectonicPlateKind.Oceanic ? 1.0 + StableHash.Unit(worldSeed, i, 0, 0x508) * 0.2 : 0.7 + StableHash.Unit(worldSeed, i, 0, 0x508) * 0.3,
                 kind == TectonicPlateKind.Oceanic ? 0.45 + StableHash.Unit(worldSeed, i, 0, 0x509) * 0.25 : 0.75 + StableHash.Unit(worldSeed, i, 0, 0x509) * 0.4,
-                kind == TectonicPlateKind.Continental ? null : 20.0 + StableHash.Unit(worldSeed, i, 0, 0x50A) * 180.0));
+                kind == TectonicPlateKind.Continental ? null : 20.0 + StableHash.Unit(worldSeed, i, 0, 0x50A) * 180.0,
+                IsMicroplate: false,
+                EulerPole: pole));
         }
 
         var hotspotCount = Math.Clamp(options.HotspotCount ?? 6, 0, 64);
         var hotspots = Enumerable.Range(0, hotspotCount)
-            .Select(i => new GridPoint(
-                (int)(StableHash.Hash(worldSeed, i, 0, 0x601) % WorldWidth),
-                (int)(StableHash.Hash(worldSeed, i, 0, 0x602) % WorldHeight)))
+            .Select(i =>
+            {
+                var sinLat = (StableHash.Unit(worldSeed, i, 0, 0x602) * 2.0 - 1.0) * 0.86;
+                var latDeg = Math.Asin(sinLat) * (180.0 / Math.PI);
+                var lonDeg = StableHash.Unit(worldSeed, i, 0, 0x601) * 360.0 - 180.0;
+                var hx = Math.Clamp((int)Math.Floor(((lonDeg + 180.0) / 360.0) * WorldWidth), 0, WorldWidth - 1);
+                var hy = Math.Clamp((int)Math.Floor(((90.0 - latDeg) / 180.0) * WorldHeight), 0, WorldHeight - 1);
+                return new GridPoint(hx, hy);
+            })
             .ToArray();
+
+        var warpAmplitude = Math.Clamp(options.BoundaryNoise * 0.14, 0.0, 0.22);
+        var effectiveScale = options.BoundaryNoiseScale <= 1e-6 ? 2.0 : options.BoundaryNoiseScale;
+        var warpFrequency = Math.Clamp(36.0 / effectiveScale, 2.2, 18.0);
 
         var lineaments = BuildLineaments(worldSeed, 0x700, TectonicFeatureKind.Ridge, Math.Max(1, plateCount / 3));
         var rifts = BuildLineaments(worldSeed, 0x710, TectonicFeatureKind.Rift, Math.Max(1, plateCount / 5));
-        return new TectonicWorldContext(worldSeed, plates, hotspots, lineaments, rifts);
+        return new TectonicWorldContext(worldSeed, plates, seedVectors, warpAmplitude, warpFrequency, hotspots, lineaments, rifts);
     }
 
-    /// <summary>Samples the nearest latent plate at the given world lattice coordinate using cylindrical X wrapping.</summary>
+    /// <summary>
+    /// Samples the nearest spherical domain-warped latent plate at the given world lattice coordinate using
+    /// cylindrical X wrapping. Output depends exclusively on world coordinates, <see cref="WorldSeed"/>, and options.
+    /// </summary>
     /// <param name="worldX">Latent world X coordinate (wrapped modulo <see cref="WorldWidth"/>).</param>
     /// <param name="worldY">Latent world Y coordinate (clamped to <c>[0, WorldHeight - 1]</c>).</param>
-    /// <returns>The identifier of the nearest <see cref="TectonicWorldPlate"/> (ties broken by lowest ID).</returns>
+    /// <returns>The identifier of the owning <see cref="TectonicWorldPlate"/> (ties broken by lowest ID).</returns>
     public TectonicPlateId SamplePlateId(int worldX, int worldY)
     {
         var x = GridTopologyMath.NormalizeX(WorldTopology, worldX);
         var y = Math.Clamp(worldY, 0, WorldHeight - 1);
-        var best = _plates[0];
-        var bestDistance = double.MaxValue;
-        foreach (var plate in _plates)
+        var p = WorldCellToUnitVector(x, y);
+
+        if (_warpAmplitude > 1e-6)
         {
-            var dx = Math.Abs(x - plate.WorldSeedPoint.X);
-            dx = Math.Min(dx, WorldWidth - dx);
-            var dy = y - plate.WorldSeedPoint.Y;
-            var distance = dx * dx + dy * dy;
-            if (distance < bestDistance || (distance.Equals(bestDistance) && plate.Id.Value < best.Id.Value))
+            var fx = p.X * _warpFrequency;
+            var fy = p.Y * _warpFrequency;
+            var fz = p.Z * _warpFrequency;
+            var wx = TectonicNoise.Fbm3D(fx, fy, fz, seed: WorldSeed + 0x201, octaves: 3) * 2.0 - 1.0;
+            var wy = TectonicNoise.Fbm3D(fx + 19.3, fy - 7.1, fz + 11.7, seed: WorldSeed + 0x202, octaves: 3) * 2.0 - 1.0;
+            var wz = TectonicNoise.Fbm3D(fx - 13.7, fy + 23.9, fz - 5.3, seed: WorldSeed + 0x203, octaves: 3) * 2.0 - 1.0;
+            p = (p + new UnitVector3(wx, wy, wz) * _warpAmplitude).Normalized();
+        }
+
+        var bestIndex = 0;
+        var bestDot = double.NegativeInfinity;
+        for (var i = 0; i < _plateSeedVectors.Length; i++)
+        {
+            var dot = p.Dot(_plateSeedVectors[i]);
+            if (dot > bestDot || (dot.Equals(bestDot) && _plates[i].Id.Value < _plates[bestIndex].Id.Value))
             {
-                best = plate;
-                bestDistance = distance;
+                bestDot = dot;
+                bestIndex = i;
             }
         }
 
-        return best.Id;
+        return _plates[bestIndex].Id;
     }
 
-    /// <summary>Samples the nearest latent plate at the given world lattice point.</summary>
+    /// <summary>Samples the nearest spherical domain-warped latent plate at the given world lattice point.</summary>
     /// <param name="worldPoint">Latent world lattice point.</param>
-    /// <returns>The identifier of the nearest <see cref="TectonicWorldPlate"/>.</returns>
+    /// <returns>The identifier of the owning <see cref="TectonicWorldPlate"/>.</returns>
     public TectonicPlateId SamplePlateId(GridPoint worldPoint) => SamplePlateId(worldPoint.X, worldPoint.Y);
 
     /// <summary>Projects latent world lineaments, hotspots, cratons, and derived events into the local coordinates of <paramref name="window"/>.</summary>
@@ -192,6 +300,19 @@ public sealed class TectonicWorldContext
             .Select((lineament, index) => new TectonicEvent(index + 1, EventFor(lineament.Kind), lineament.Points[lineament.Points.Count / 2], lineament.Age, Math.Max(window.Width, window.Height) * 0.08, lineament.Intensity))
             .ToArray();
         return new TectonicHistory(window.Width, window.Height, lineaments, events, cratons, hotspots);
+    }
+
+    private static UnitVector3 WorldCellToUnitVector(int x, int y)
+    {
+        var lonDeg = -180.0 + ((x + 0.5) / WorldWidth) * 360.0;
+        var latDeg = 90.0 - ((y + 0.5) / WorldHeight) * 180.0;
+        return TectonicSpatialMath.GeoToUnitVector(lonDeg, latDeg);
+    }
+
+    private static double NormalizeLongitudeDeg(double lonDeg)
+    {
+        var normalized = ((lonDeg + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
+        return normalized;
     }
 
     private static IReadOnlyList<TectonicWorldLineament> BuildLineaments(int seed, int salt, TectonicFeatureKind kind, int count)

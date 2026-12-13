@@ -1,11 +1,11 @@
-using MapRegionizer.Core.Tectonics;
 using MapRegionizer.Core.Domain;
+using MapRegionizer.Core.Tectonics;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
 /// <summary>
-/// Partitions the grid into tectonic plate domains with velocities and physical properties, producing
-/// <see cref="MapDataKeys.PlateDomains"/>.
+/// Partitions the grid into tectonic plate domains with Euler-pole or planar kinematics and physical properties,
+/// producing <see cref="MapDataKeys.PlateDomains"/>.
 /// </summary>
 public sealed class GeneratePlateDomainsStage : IMapGenerationStage, ISpatialBoundaryAwareStage
 {
@@ -16,8 +16,7 @@ public sealed class GeneratePlateDomainsStage : IMapGenerationStage, ISpatialBou
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Mask,
-        MapDataKeys.CrustFields,
-        MapDataKeys.TectonicHistory,
+        MapDataKeys.CrustalArchitecture,
         MapDataKeys.SpatialContext,
         MapDataKeys.TectonicWorldContext
     };
@@ -31,16 +30,24 @@ public sealed class GeneratePlateDomainsStage : IMapGenerationStage, ISpatialBou
     /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
-        var history = context.TectonicHistory ?? throw new InvalidOperationException("Tectonic history is required.");
-        var crustFields = context.CrustFields ?? throw new InvalidOperationException("Crust fields are required.");
+        var architecture = context.CrustalArchitecture ?? throw new InvalidOperationException("Crustal architecture is required.");
         if ((context.WorldContextMode is WorldContextMode.Automatic or WorldContextMode.Custom) &&
             context.TectonicWorldContext is not null)
         {
-            context.PlateDomains = WorldPlateDomainSampler.Sample(context.Mask, crustFields, context.TectonicWorldContext, context.Options.TectonicPlates);
+            context.PlateDomains = WorldPlateDomainSampler.Sample(
+                context.Mask,
+                architecture,
+                context.TectonicWorldContext,
+                context.SpatialContext,
+                context.Options.TectonicPlates);
             return;
         }
 
-        var generator = new PlateDomainGenerator(context.Random, context.SpatialContext.GridTopology);
-        context.PlateDomains = generator.Generate(context.Mask, crustFields, history, context.Options.TectonicPlates);
+        var generator = new PlateDomainGenerator(context.CreateStageRandom(Id), context.SpatialContext.GridTopology);
+        context.PlateDomains = generator.Generate(
+            context.Mask,
+            architecture,
+            context.SpatialContext,
+            context.Options.TectonicPlates);
     }
 }

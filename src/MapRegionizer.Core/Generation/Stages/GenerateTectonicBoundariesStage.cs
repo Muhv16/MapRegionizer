@@ -3,8 +3,9 @@ using MapRegionizer.Core.Tectonics;
 namespace MapRegionizer.Core.Generation.Stages;
 
 /// <summary>
-/// Extracts and classifies convergent, divergent, and transform tectonic plate boundaries and segments, producing
-/// <see cref="MapDataKeys.TectonicBoundaries"/>.
+/// Extracts ordered plate boundary polylines, evaluates Euler-pole or planar relative velocities against
+/// physically smoothed normals, classifies boundary regimes, and projects volcanic arc axes onto overriding
+/// subduction plates, producing <see cref="MapDataKeys.TectonicBoundaries"/>.
 /// </summary>
 public sealed class GenerateTectonicBoundariesStage : IMapGenerationStage
 {
@@ -15,7 +16,7 @@ public sealed class GenerateTectonicBoundariesStage : IMapGenerationStage
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.PlateDomains,
-        MapDataKeys.CrustFields,
+        MapDataKeys.CrustalArchitecture,
         MapDataKeys.SpatialContext,
         MapDataKeys.TectonicWorldContext
     };
@@ -27,8 +28,12 @@ public sealed class GenerateTectonicBoundariesStage : IMapGenerationStage
     public void Execute(MapGenerationContext context)
     {
         var plateDomains = context.PlateDomains ?? throw new InvalidOperationException("Plate domains are required.");
-        var crustFields = context.CrustFields ?? throw new InvalidOperationException("Crust fields are required.");
+        var architecture = context.CrustalArchitecture ?? throw new InvalidOperationException("Crustal architecture is required.");
         var generator = new TectonicBoundaryGenerator();
-        context.TectonicBoundaries = generator.Generate(plateDomains, crustFields, context.Options.TectonicPlates, context.SpatialContext.GridTopology);
+        context.TectonicBoundaries = generator.Generate(
+            plateDomains,
+            architecture,
+            context.SpatialContext,
+            context.Options.TectonicPlates);
     }
 }

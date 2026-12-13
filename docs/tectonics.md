@@ -14,10 +14,10 @@ Mask
  -> WaterBodies
  -> WaterBodyTopology
  -> CrustalArchitecture
- -> TectonicHistory
- -> CrustFields
  -> PlateDomains
  -> TectonicBoundaries
+ -> TectonicHistory
+ -> CrustFields
  -> OrogenProvinces
  -> RiftProvinces
  -> TectonicFeatures
@@ -54,8 +54,8 @@ Main tectonic domain types:
 - `CrustalArchitectureMap`: physical-kilometer macro-crustal structure extracted directly from the input mask before plate partitioning. Stores spherical/planar distances to land and oceanic water (`DistanceToLandKm`, `DistanceToWaterKm`), oceanic medial-axis ridge scores (`OceanMedialAxisScore`), primary `BaseCrustalDomainKind` shelves/slopes/cratons/inland water, connected `ContinentalComponent` metadata with physical areas, interior `CratonCore` records placed only on major continents, continental crustal block IDs, and inter-cratonic / accretionary `PaleoSutureCandidate` polylines.
 - `TectonicHistory`: generated geological scenario. Contains `TectonicLineament`, `TectonicEvent`, craton centers, and hotspots.
 - `CrustFieldMap`: raster fields for local crust type, coastal zone, oceanic age, continental age, last rifting age, last orogeny age, and last volcanism age.
-- `PlateDomainMap`: raster plate id assignment plus `PlateDomain` metadata, including mean oceanic-crust age where available. It is the primary plate-domain layer before compatibility assembly.
-- `TectonicBoundaryMap`: local segmented boundary model. Contains `PlateBoundarySegment` records with local type, precise boundary mode, segment activity, motion metrics, and oceanic-age metadata.
+- `PlateDomainMap`: raster plate id assignment plus `PlateDomain` metadata, including centroid velocity `Motion`, optional geocentric `EulerPole` for rigid-body spherical rotation, and mean oceanic-crust age where available. It is the primary plate-domain layer before compatibility assembly.
+- `TectonicBoundaryMap`: local segmented boundary model. Contains `PlateBoundarySegment` records with continuously ordered polyline `Points`, local type, precise `BoundaryMode`, segment activity, motion metrics, oceanic-age metadata, `OverridingPlate`, `SlabDipDegrees`, `SpreadingRate`, and overriding-plate `VolcanicArcPoints`.
 - `OrogenProvinceMap`: rasterized orogenic province layer generated from locally valid pieces of candidate axes. Stores province metadata plus influence, strength, and diagnostic axis rasters.
 - `RiftProvinceMap`: rasterized extensional province layer generated from active extensional boundary modes plus weak historical hints. Stores province metadata plus `RiftInfluence`, diagnostic `RiftAxis`, `GrabenMask`, `ShoulderUpliftMask`, `HeatFlowMask`, and `BreakupMask` rasters.
 - `TectonicFeatureMap`: derived downstream feature layer. Contains explicit `TectonicFeature` records, classified `TectonicIsland` records, and raster fields for uplift, subsidence, volcanism, seismicity, heat flow, and sediment supply.
@@ -76,9 +76,9 @@ Important enums:
 Tectonics is configured through `TectonicPlateGenerationOptions`.
 
 - `PlateCount`: explicit total major plate count. If omitted, it is estimated from map size and `EarthLikeFactor`.
-- `ContinentalSeedRatio`: legacy/seed-balance control for how many major seeds prefer continental-like crust.
-- `BoundaryNoise`: noise added during plate-domain assignment. Higher values make borders less regular.
-- `BoundaryNoiseScale`: legacy scale factor for boundary irregularity.
+- `ContinentalSeedRatio`: target share of major plate seeds anchored on continental cratons/landmasses versus deep oceanic basins (`[0, 1]`).
+- `BoundaryNoise`: amplitude of smooth physical domain-warping noise applied to plate boundaries (`[0, 1]`).
+- `BoundaryNoiseScale`: spatial wavelength of smooth plate-boundary noise in grid cells (`>= 0`).
 - `LandWaterTransitionPenalty`: cost penalty when a plate seed expands into a mismatched crust context. Higher values keep continental/oceanic domains more coherent.
 - `Activity`: global motion/activity scale used by plate metadata and boundary classification.
 - `EarthLikeFactor`: realism/coherence knob. Higher values increase structured behavior such as stronger lineament barriers and extra smoothing.
@@ -156,53 +156,39 @@ Lineaments then override narrow local zones:
 
 The crust map is a local geological layer. It is not just a land/sea copy.
 
-### 3. Plate Domains
+### 3. Plate Domains and Kinematics
 
-`PlateDomainGenerator` creates major domains and then overlays validated microplates.
+`PlateDomainGenerator` partitions the globe directly from `Mask`, `CrustalArchitecture`, and `SpatialContext` (without depending on synthetic `TectonicHistory` or `CrustFields`):
 
 Major plate assignment:
 
-- major seeds are spaced over the map and prefer local crust types;
-- constrained priority flood fill assigns cells to seeds;
-- crust mismatch, land/water transition cost, and lineament barrier influence shape the domains;
-- ridge/trench/rift/suture lineaments act as soft boundary attractors;
-- smoothing cleans obvious pixel noise.
+- major plate seeds respect `ContinentalSeedRatio`: continental seeds anchor first on `CratonCore` nuclei and major continents, while oceanic seeds are placed in deep ocean basins away from `OceanMedialAxisScore` ridges with physical-kilometer separation;
+- 8-neighbor spherical/physical-km priority flood fill grows plate domains over smooth domain-warped fields scaled by `BoundaryNoiseScale` and `BoundaryNoise` (zero X-seam or polar distortion);
+- `OceanMedialAxisScore`, selected continental-slope sectors (`ActiveMarginRatio`), and activated inter-cratonic `PaleoSutures` act as soft boundary attractors, alongside `LandWaterTransitionPenalty`.
 
-Microplate assignment:
+Rigid-body kinematics:
 
-- candidates are grouped by tectonic system: arcs, trenches, rifts, sutures, and selected oceanic hotspots;
-- candidates are spaced by a map-relative minimum distance and deduplicated by system key;
-- microplates are generated locally as contextual or anisotropic masks, not as circular global Voronoi seeds;
-- contextual masks prefer matching land/shelf/arc/terrane settings and the source plate pocket;
-- oceanic masks use elongated noise-warped anisotropic scoring.
+- on spherical worlds (`UseSphericalKinematics && WorldModelKind.Spherical`), each plate receives a geocentric 3D `EulerPole` (`AxisX`, `AxisY`, `AxisZ`, `AngularVelocity`) plus centroid `Motion` evaluated from `omega × p`; on planar worlds, 2D `Motion` vectors are solved directly (`EulerPole = null`);
+- deterministic coordinate-descent optimization over plate adjacencies aligns `OceanMedialAxisScore` boundaries toward divergence (Mid-Ocean Ridges) and selected active continental slopes toward convergence (subduction), while penalizing net global lithosphere super-rotation.
 
-Validation then removes or merges bad domains:
+Post-kinematics microplates and validation:
 
-- clustered microplates are merged;
-- circular, single-neighbor, shredded, or too-small microplates are merged into the best neighbor;
-- non-micro fragments are merged unless they are the main connected component;
-- tiny non-micro pockets are merged if they look like accidental microplates.
+- microplates are carved after primary plate kinematics at triple junctions and strong convergent margins (excluding ancient craton cores), with clamped anisotropy (`aspect >= 1.1`) and host-derived perturbed Euler poles;
+- `ValidateAndFixPlateDomains` merges detached fragments and invalid microplates in deterministic plate-ID order.
+
+In `Automatic`/`Custom` world-context modes, `TectonicWorldContext` uses equal-area spherical plate seeds with 3D spherical domain warping (`BoundaryNoise`, `BoundaryNoiseScale`) and balanced geocentric `EulerPole` vectors so overlapping regional windows preserve plate identity bit-for-bit.
 
 ### 4. Tectonic Boundaries
 
-`TectonicBoundaryGenerator` samples adjacent plate ids in the plate-domain raster.
+`TectonicBoundaryGenerator` extracts directed dual boundary edges (cracks) per adjacent plate pair `(PlateA < PlateB)` and traces ordered connected polylines seamlessly across cylindrical X seams:
 
-For each local boundary sample it computes relative motion:
-
-- convergence;
-- divergence;
-- shear.
-
-It classifies each local sample into both a compatibility `BoundarySegmentKind` and a precise `BoundaryMode`, not only the whole pair of plates:
-
-- strong normal convergence or divergence takes precedence over shear, so oblique boundaries are not collapsed into pure transforms;
-- convergence with oceanic/arc crust becomes `OceanOceanSubduction`, `OceanContinentSubduction`, or `ObliqueSubduction`;
-- convergence between continental-like crust becomes `ContinentContinentCollision` or `Transpression`;
-- divergence becomes `MidOceanRidge`, `ContinentalRift`, `BackArcSpreading`, or `Transtension` depending on crust and oceanic age;
-- weak motion becomes `PassiveMargin` or `DiffuseIntraplateBoundary`;
-- `SubductingPlate` and `SubductingOceanicAge` are set only for subduction-like modes.
-
-Samples are grouped by plate pair and local mode into `PlateBoundarySegment` records. Short noisy segments are merged into longer dominant neighbors according to `MinBoundarySegmentLength`; if no mode dominates a merged segment, it becomes `MixedSegmentBoundary`. Segment `Activity` is derived from local normal/shear motion and is the preferred downstream intensity signal.
+- physical tangents and outward normals `nAB` are smoothed along each traced polyline using an odd triangular window in physical kilometers (accounting for `cos(lat)`), eliminating 45° staircase bias;
+- local relative velocity `vB - vA` is evaluated at each edge midpoint directly from plate `EulerPole`s (or planar `Motion`) and projected onto the smoothed tangent/normal to obtain `Convergence`, `Divergence`, and `Shear`;
+- every divergent oceanic-oceanic boundary is classified as `MidOceanRidge` (recording `SpreadingRate`);
+- oceanic-continental and oceanic-oceanic convergence becomes `OceanContinentSubduction`, `OceanOceanSubduction`, or `ObliqueSubduction`; continental convergence becomes `ContinentContinentCollision` or `Transpression`; continental divergence becomes `ContinentalRift` or `Transtension`; shear-dominated boundaries become `PureTransform`;
+- oceanic crust age is estimated via spherical weighted Dijkstra from actual `MidOceanRidge` segments (with ocean medial-axis fallback) to resolve ocean-ocean subduction polarity (`SubductingPlate`, `OverridingPlate`, `SubductingOceanicAge`);
+- subduction segments compute `SlabDipDegrees` (`15°..75°`) from subducting slab age and convergence rate and project an ordered `VolcanicArcPoints` axis strictly onto `OverridingPlate` at physical arc-trench distance `115 km / tan(SlabDip)`;
+- isolated mode blips are smoothed along each polyline and short runs (`< MinBoundarySegmentLength`) are merged wrap-aware into adjacent segments while preserving continuous `Points` ordering.
 
 ### 5. Orogen Provinces
 

@@ -1,5 +1,6 @@
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
+using MapRegionizer.Core.Spatial;
 
 namespace MapRegionizer.Core.Tectonics;
 
@@ -7,62 +8,81 @@ internal static class WorldPlateDomainSampler
 {
     public static PlateDomainMap Sample(
         MapMask mask,
-        CrustFieldMap crustFields,
+        CrustalArchitectureMap architecture,
         TectonicWorldContext world,
+        MapSpatialContext? spatialContext,
         TectonicPlateGenerationOptions options)
     {
-        var plates = new short[mask.Width * mask.Height];
+        var width = mask.Width;
+        var height = mask.Height;
+        var plates = new short[width * height];
         var counts = new Dictionary<int, int>();
         var sumX = new Dictionary<int, long>();
         var sumY = new Dictionary<int, long>();
         var oceanicAgeSums = new Dictionary<int, double>();
         var oceanicAgeCounts = new Dictionary<int, int>();
+        var baseDomains = architecture.BaseDomainSpan;
+        var medial = architecture.OceanMedialAxisScoreSpan;
+        var distLand = architecture.DistanceToLandKmSpan;
 
-        for (var y = 0; y < mask.Height; y++)
+        for (var y = 0; y < height; y++)
         {
-            for (var x = 0; x < mask.Width; x++)
+            var row = y * width;
+            for (var x = 0; x < width; x++)
             {
                 var id = world.SamplePlateId(mask.OriginX + x, mask.OriginY + y).Value;
-                var index = y * mask.Width + x;
+                var index = row + x;
                 plates[index] = checked((short)id);
                 counts[id] = counts.GetValueOrDefault(id) + 1;
                 sumX[id] = sumX.GetValueOrDefault(id) + x;
                 sumY[id] = sumY.GetValueOrDefault(id) + y;
-                var crust = crustFields.GetCrust(x, y);
-                if (crust is CrustKind.Oceanic or CrustKind.Arc)
+
+                var dom = (BaseCrustalDomainKind)baseDomains[index];
+                if (dom is BaseCrustalDomainKind.DeepOcean or BaseCrustalDomainKind.ContinentalSlope)
                 {
-                    var age = crustFields.GetOceanicAge(x, y);
-                    if (!double.IsNaN(age))
-                    {
-                        oceanicAgeSums[id] = oceanicAgeSums.GetValueOrDefault(id) + age;
-                        oceanicAgeCounts[id] = oceanicAgeCounts.GetValueOrDefault(id) + 1;
-                    }
+                    var estimatedAge = Math.Clamp((1.0 - medial[index]) * 110.0 + Math.Min(90.0, distLand[index] * 0.02), 5.0, 200.0);
+                    oceanicAgeSums[id] = oceanicAgeSums.GetValueOrDefault(id) + estimatedAge;
+                    oceanicAgeCounts[id] = oceanicAgeCounts.GetValueOrDefault(id) + 1;
                 }
             }
         }
 
+        var useSpherical = options.UseSphericalKinematics && TectonicSpatialMath.IsSpherical(spatialContext);
         var domains = new List<PlateDomain>();
         foreach (var worldPlate in world.Plates)
         {
             if (!counts.TryGetValue(worldPlate.Id.Value, out var count))
                 continue;
 
+            var centroid = new GridPoint(
+                Math.Clamp((int)Math.Round(sumX[worldPlate.Id.Value] / (double)count), 0, width - 1),
+                Math.Clamp((int)Math.Round(sumY[worldPlate.Id.Value] / (double)count), 0, height - 1));
             var meanAge = oceanicAgeCounts.GetValueOrDefault(worldPlate.Id.Value) == 0
                 ? worldPlate.MeanOceanicAge
-                : oceanicAgeSums[worldPlate.Id.Value] / oceanicAgeCounts[worldPlate.Id.Value];
+                : Math.Round(oceanicAgeSums[worldPlate.Id.Value] / oceanicAgeCounts[worldPlate.Id.Value], 2);
+
+            var pole = useSpherical ? worldPlate.EulerPole : null;
+            var motion = worldPlate.Motion;
+            if (pole is { } activePole)
+            {
+                var (lonDeg, latDeg) = TectonicSpatialMath.CellToGeographic(spatialContext, width, height, centroid.X, centroid.Y);
+                motion = TectonicSpatialMath.EvaluateEulerVelocity(activePole, lonDeg, latDeg);
+            }
+
             domains.Add(new PlateDomain(
                 worldPlate.Id,
                 worldPlate.Kind,
                 count,
-                new GridPoint((int)Math.Round(sumX[worldPlate.Id.Value] / (double)count), (int)Math.Round(sumY[worldPlate.Id.Value] / (double)count)),
-                worldPlate.Motion,
+                centroid,
+                motion,
                 worldPlate.Activity * options.Activity,
                 worldPlate.Density,
                 worldPlate.Thickness,
                 meanAge,
-                worldPlate.IsMicroplate));
+                worldPlate.IsMicroplate,
+                pole));
         }
 
-        return new PlateDomainMap(mask.Width, mask.Height, plates, domains);
+        return new PlateDomainMap(width, height, plates, domains);
     }
 }

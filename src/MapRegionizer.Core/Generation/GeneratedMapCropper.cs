@@ -537,7 +537,13 @@ internal static class GeneratedMapCropper
         var segments = source.Segments
             .Select(segment => segment with
             {
-                Points = segment.Points.Where(point => IsInside(point, arrays.OffsetX, arrays.OffsetY, requested)).Select(point => Translate(point, arrays.OffsetX, arrays.OffsetY)).ToArray()
+                Points = segment.Points.Where(point => IsInside(point, arrays.OffsetX, arrays.OffsetY, requested)).Select(point => Translate(point, arrays.OffsetX, arrays.OffsetY)).ToArray(),
+                VolcanicArcPoints = segment.VolcanicArcPoints is null
+                    ? null
+                    : segment.VolcanicArcPoints
+                        .Where(point => IsInside(point, arrays.OffsetX, arrays.OffsetY, requested))
+                        .Select(point => Translate(point, arrays.OffsetX, arrays.OffsetY))
+                        .ToArray()
             })
             .Where(segment => segment.Points.Count > 0)
             .ToArray();

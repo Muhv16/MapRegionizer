@@ -16,7 +16,7 @@ internal sealed class TectonicPlateAssembler
         CrustalArchitectureMap? crustalArchitecture = null)
     {
         var plates = plateDomains.Domains
-            .Select(d => new TectonicPlate(d.Id, d.Kind, d.PointCount, d.Centroid, d.Motion, d.Activity, d.Density, d.Thickness, d.MeanOceanicAge))
+            .Select(d => new TectonicPlate(d.Id, d.Kind, d.PointCount, d.Centroid, d.Motion, d.Activity, d.Density, d.Thickness, d.MeanOceanicAge, d.EulerPole))
             .ToArray();
         var plateBoundaries = BuildPlateBoundaries(boundaries);
         var raster = new TectonicPlateRaster(plateDomains.Width, plateDomains.Height, plateDomains.PlatesSpan.ToArray(), crustFields.CrustSpan.ToArray());

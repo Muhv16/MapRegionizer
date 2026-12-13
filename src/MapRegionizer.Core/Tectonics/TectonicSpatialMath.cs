@@ -22,6 +22,12 @@ internal readonly record struct UnitVector3(double X, double Y, double Z)
         Z * other.X - X * other.Z,
         X * other.Y - Y * other.X);
 
+    public static UnitVector3 operator +(UnitVector3 a, UnitVector3 b) => new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+    public static UnitVector3 operator -(UnitVector3 a, UnitVector3 b) => new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+    public static UnitVector3 operator -(UnitVector3 v) => new(-v.X, -v.Y, -v.Z);
+    public static UnitVector3 operator *(UnitVector3 v, double scale) => new(v.X * scale, v.Y * scale, v.Z * scale);
+    public static UnitVector3 operator *(double scale, UnitVector3 v) => new(v.X * scale, v.Y * scale, v.Z * scale);
+
     /// <summary>Computes the numerically stable great-circle angle in radians between two unit vectors.</summary>
     public double AngleTo(UnitVector3 other)
     {
@@ -157,24 +163,29 @@ internal static class TectonicSpatialMath
             Math.Sin(lat));
     }
 
-    internal static UnitVector3 CellToUnitVector(MapSpatialContext? spatialContext, int width, int height, double x, double y)
+    internal static (double LongitudeDegrees, double LatitudeDegrees) CellToGeographic(
+        MapSpatialContext? spatialContext,
+        int width,
+        int height,
+        double x,
+        double y)
     {
-        double lonDeg;
-        double latDeg;
         if (spatialContext is not null &&
             spatialContext.SpatialReference.GridWidth == width &&
             spatialContext.SpatialReference.GridHeight == height)
         {
             var geo = spatialContext.GridToGeographic(new GridCoordinate(x + 0.5, y + 0.5));
-            lonDeg = geo.LongitudeDegrees;
-            latDeg = geo.LatitudeDegrees;
-        }
-        else
-        {
-            lonDeg = -180.0 + ((x + 0.5) / Math.Max(1, width)) * 360.0;
-            latDeg = 90.0 - ((y + 0.5) / Math.Max(1, height)) * 180.0;
+            return (geo.LongitudeDegrees, geo.LatitudeDegrees);
         }
 
+        var lonDeg = -180.0 + ((x + 0.5) / Math.Max(1, width)) * 360.0;
+        var latDeg = 90.0 - ((y + 0.5) / Math.Max(1, height)) * 180.0;
+        return (lonDeg, latDeg);
+    }
+
+    internal static UnitVector3 CellToUnitVector(MapSpatialContext? spatialContext, int width, int height, double x, double y)
+    {
+        var (lonDeg, latDeg) = CellToGeographic(spatialContext, width, height, x, y);
         return GeoToUnitVector(lonDeg, latDeg);
     }
 
@@ -193,6 +204,68 @@ internal static class TectonicSpatialMath
         var east = new UnitVector3(-sinLon, cosLon, 0.0);
         var north = new UnitVector3(-sinLat * cosLon, -sinLat * sinLon, cosLat);
         return (east, north);
+    }
+
+    /// <summary>
+    /// Converts a grid-aligned tangent vector (<c>+X</c> = East, <c>+Y</c> = South) into 3D geocentric tangent space.
+    /// </summary>
+    internal static UnitVector3 LocalGridVectorTo3D(double longitudeDegrees, double latitudeDegrees, double vxEast, double vySouth)
+    {
+        var (east, north) = LocalTangentBasis(longitudeDegrees, latitudeDegrees);
+        return east * vxEast - north * vySouth;
+    }
+
+    /// <summary>
+    /// Evaluates rigid-body surface velocity <c>omega × p</c> projected onto grid-aligned tangent coordinates
+    /// (<c>+X</c> = East, <c>+Y</c> = South).
+    /// </summary>
+    internal static GridVector EvaluateAngularVelocity(UnitVector3 omega, double longitudeDegrees, double latitudeDegrees)
+    {
+        var position = GeoToUnitVector(longitudeDegrees, latitudeDegrees);
+        var velocity3D = omega.Cross(position);
+        var (east, north) = LocalTangentBasis(longitudeDegrees, latitudeDegrees);
+        var vEast = velocity3D.Dot(east);
+        var vNorth = velocity3D.Dot(north);
+        return new GridVector(vEast, -vNorth);
+    }
+
+    internal static GridVector EvaluateEulerVelocity(EulerPole pole, double longitudeDegrees, double latitudeDegrees)
+    {
+        var axis = new UnitVector3(pole.AxisX, pole.AxisY, pole.AxisZ).Normalized();
+        return EvaluateAngularVelocity(axis * pole.AngularVelocity, longitudeDegrees, latitudeDegrees);
+    }
+
+    internal static GridVector EvaluatePlateVelocity(
+        PlateDomain plate,
+        MapSpatialContext? spatialContext,
+        int width,
+        int height,
+        double x,
+        double y,
+        bool useSphericalKinematics)
+    {
+        if (useSphericalKinematics && IsSpherical(spatialContext) && plate.EulerPole is { } pole)
+        {
+            var (lonDeg, latDeg) = CellToGeographic(spatialContext, width, height, x, y);
+            return EvaluateEulerVelocity(pole, lonDeg, latDeg);
+        }
+
+        return plate.Motion;
+    }
+
+    internal static EulerPole ToEulerPole(UnitVector3 omega)
+    {
+        var speed = omega.Length;
+        if (speed <= 1e-12)
+            return new EulerPole(0.0, 0.0, 1.0, 0.0);
+
+        return new EulerPole(omega.X / speed, omega.Y / speed, omega.Z / speed, speed);
+    }
+
+    internal static UnitVector3 ToAngularVector(EulerPole pole)
+    {
+        var axis = new UnitVector3(pole.AxisX, pole.AxisY, pole.AxisZ).Normalized();
+        return axis * pole.AngularVelocity;
     }
 
     internal static double GreatCircleDistanceKm(UnitVector3 a, UnitVector3 b, double radiusKm) =>

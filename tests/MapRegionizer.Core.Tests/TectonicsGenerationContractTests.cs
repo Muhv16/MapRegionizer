@@ -1,6 +1,7 @@
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Generation;
 using MapRegionizer.Core.Options;
+using MapRegionizer.Core.Tectonics;
 using Xunit;
 
 namespace MapRegionizer.Core.Tests;
@@ -314,6 +315,430 @@ public sealed class TectonicsGenerationContractTests
             Assert.InRange(point.X, 0, requested.Width - 1);
             Assert.InRange(point.Y, 0, requested.Height - 1);
         }
+    }
+
+    [Fact]
+    public void Diagonal45DegreeBoundaryUnderPureShearClassifiesAsPureTransform()
+    {
+        const int width = 32;
+        const int height = 32;
+        var plates = new short[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+                plates[y * width + x] = (short)(x + y < width ? 1 : 2);
+        }
+
+        // Boundary runs along x + y = 32 (45° NE-SW, tangent = (+1, -1) / sqrt(2)).
+        // Plate 1 stationary, Plate 2 sliding purely parallel to the diagonal at (+1.0, -1.0).
+        var domain1 = new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Oceanic, plates.Count(p => p == 1), new GridPoint(8, 8), new GridVector(0.0, 0.0), 1.0, 1.0, 0.5, 50.0, false);
+        var domain2 = new PlateDomain(new TectonicPlateId(2), TectonicPlateKind.Oceanic, plates.Count(p => p == 2), new GridPoint(24, 24), new GridVector(1.0, -1.0), 1.0, 1.0, 0.5, 50.0, false);
+        var syntheticPlates = new PlateDomainMap(width, height, plates, [domain1, domain2]);
+
+        var mask = new MapMask(width, height, new HashSet<GridPoint>());
+        var options = new MapGenerationOptions
+        {
+            Seed = 404,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-10, 20), -10, 10),
+                Topology = GridTopologyKind.OpenRectangular,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                UseSphericalKinematics = false,
+                MinBoundarySegmentLength = 4
+            }
+        };
+
+        var pipeline = MapGenerationPipelineBuilder.CreateDefault()
+            .ReplaceStage(MapStageIds.GeneratePlateDomains, new SyntheticPlateDomainsStage(syntheticPlates))
+            .Build();
+        var session = MapGenerationSession.Create(mask, options, pipeline);
+        session.RunUntil(MapDataKeys.TectonicBoundaries);
+
+        var segments = session.TectonicBoundaries!.Segments;
+        Assert.Single(segments);
+        var segment = segments[0];
+        Assert.Equal(BoundaryMode.PureTransform, segment.BoundaryMode);
+        Assert.Equal(BoundarySegmentKind.Transform, segment.Kind);
+        Assert.True(segment.Shear > 1.2, $"Expected strong pure strike-slip shear, got {segment.Shear}.");
+        Assert.True(segment.Convergence < 0.05, $"Expected near-zero convergence on 45° pure transform, got {segment.Convergence}.");
+        Assert.True(segment.Divergence < 0.05, $"Expected near-zero divergence on 45° pure transform, got {segment.Divergence}.");
+        Assert.True(segment.Points.Count >= 24);
+    }
+
+    [Fact]
+    public void DivergentOceanicBoundaryAlwaysProducesMidOceanRidgeWithSpreadingRate()
+    {
+        const int width = 40;
+        const int height = 24;
+        var plates = new short[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+                plates[y * width + x] = (short)(x < width / 2 ? 1 : 2);
+        }
+
+        var domain1 = new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Oceanic, width * height / 2, new GridPoint(10, 12), new GridVector(-0.7, 0.0), 1.0, 1.05, 0.5, 90.0, false);
+        var domain2 = new PlateDomain(new TectonicPlateId(2), TectonicPlateKind.Oceanic, width * height / 2, new GridPoint(30, 12), new GridVector(0.7, 0.0), 1.0, 1.05, 0.5, 90.0, false);
+        var syntheticPlates = new PlateDomainMap(width, height, plates, [domain1, domain2]);
+
+        var mask = new MapMask(width, height, new HashSet<GridPoint>());
+        var options = new MapGenerationOptions
+        {
+            Seed = 405,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-20, 20), -12, 12),
+                Topology = GridTopologyKind.OpenRectangular,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                UseSphericalKinematics = false,
+                MinBoundarySegmentLength = 4
+            }
+        };
+
+        var pipeline = MapGenerationPipelineBuilder.CreateDefault()
+            .ReplaceStage(MapStageIds.GeneratePlateDomains, new SyntheticPlateDomainsStage(syntheticPlates))
+            .Build();
+        var session = MapGenerationSession.Create(mask, options, pipeline);
+        session.RunUntil(MapDataKeys.TectonicBoundaries);
+
+        var segments = session.TectonicBoundaries!.Segments;
+        Assert.Single(segments);
+        var mor = segments[0];
+        Assert.Equal(BoundaryMode.MidOceanRidge, mor.BoundaryMode);
+        Assert.Equal(BoundarySegmentKind.MidOceanRidge, mor.Kind);
+        Assert.True(mor.SpreadingRate.HasValue && mor.SpreadingRate.Value > 1.0);
+        Assert.Null(mor.SubductingPlate);
+        Assert.Null(mor.OverridingPlate);
+        Assert.Null(mor.VolcanicArcPoints);
+    }
+
+    [Fact]
+    public void SubductionSegmentsPlaceVolcanicArcStrictlyOnOverridingPlate()
+    {
+        // Synthetic ocean-continent convergence: western half (x < 24) is oceanic Plate 1 moving east,
+        // eastern half (x >= 24) is continental Plate 2 moving west.
+        const int width = 48;
+        const int height = 28;
+        var land = new HashSet<GridPoint>();
+        var plates = new short[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                plates[y * width + x] = (short)(x < 24 ? 1 : 2);
+                if (x >= 25 && y >= 2 && y < height - 2)
+                    land.Add(new GridPoint(x, y));
+            }
+        }
+
+        var domain1 = new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Oceanic, 24 * height, new GridPoint(12, 14), new GridVector(0.85, 0.0), 1.0, 1.12, 0.5, 110.0, false);
+        var domain2 = new PlateDomain(new TectonicPlateId(2), TectonicPlateKind.Continental, 24 * height, new GridPoint(36, 14), new GridVector(-0.45, 0.0), 1.0, 0.72, 1.0, null, false);
+        var syntheticPlates = new PlateDomainMap(width, height, plates, [domain1, domain2]);
+
+        var mask = new MapMask(width, height, land);
+        var options = new MapGenerationOptions
+        {
+            Seed = 406,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-30, 30), -18, 18),
+                Topology = GridTopologyKind.OpenRectangular,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                UseSphericalKinematics = false,
+                MinBoundarySegmentLength = 4
+            }
+        };
+
+        var pipeline = MapGenerationPipelineBuilder.CreateDefault()
+            .ReplaceStage(MapStageIds.GeneratePlateDomains, new SyntheticPlateDomainsStage(syntheticPlates))
+            .Build();
+        var session = MapGenerationSession.Create(mask, options, pipeline);
+        session.RunUntil(MapDataKeys.TectonicBoundaries);
+
+        var subduction = Assert.Single(session.TectonicBoundaries!.Segments, s => s.Kind == BoundarySegmentKind.Subduction);
+        Assert.Equal(BoundaryMode.OceanContinentSubduction, subduction.BoundaryMode);
+        Assert.Equal(new TectonicPlateId(1), subduction.SubductingPlate);
+        Assert.Equal(new TectonicPlateId(2), subduction.OverridingPlate);
+        Assert.True(subduction.SlabDipDegrees.HasValue);
+        Assert.InRange(subduction.SlabDipDegrees!.Value, 15.0, 75.0);
+        Assert.NotNull(subduction.VolcanicArcPoints);
+        Assert.NotEmpty(subduction.VolcanicArcPoints!);
+
+        foreach (var arcPoint in subduction.VolcanicArcPoints!)
+        {
+            Assert.Equal(subduction.OverridingPlate!.Value, syntheticPlates.GetPlate(arcPoint));
+            Assert.True(arcPoint.X >= 24, $"Expected volcanic arc point {arcPoint} strictly on overriding eastern plate.");
+        }
+
+        // Also validate full generated spherical multi-plate worlds: every subduction arc stays strictly on OverridingPlate.
+        var globeSession = MapGenerationSession.Create(CreateCShapedContinentWithLakeAndIslands(), new MapGenerationOptions
+        {
+            Seed = 512,
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 10,
+                MinPlateSize = 20,
+                MinBoundarySegmentLength = 5
+            }
+        });
+        globeSession.RunUntil(MapDataKeys.TectonicPlates);
+
+        var globePlates = globeSession.PlateDomains!;
+        var globeBoundaries = globeSession.TectonicBoundaries!;
+        Assert.NotEmpty(globeBoundaries.Segments);
+        foreach (var seg in globeBoundaries.Segments)
+        {
+            if (seg.Kind == BoundarySegmentKind.Subduction)
+            {
+                Assert.NotNull(seg.SubductingPlate);
+                Assert.NotNull(seg.OverridingPlate);
+                Assert.NotEqual(seg.SubductingPlate, seg.OverridingPlate);
+                Assert.True(seg.SlabDipDegrees.HasValue);
+                Assert.InRange(seg.SlabDipDegrees!.Value, 15.0, 75.0);
+                Assert.NotNull(seg.VolcanicArcPoints);
+                Assert.NotEmpty(seg.VolcanicArcPoints!);
+                foreach (var pt in seg.VolcanicArcPoints!)
+                    Assert.Equal(seg.OverridingPlate!.Value, globePlates.GetPlate(pt));
+            }
+
+            if (seg.BoundaryMode == BoundaryMode.MidOceanRidge)
+                Assert.True(seg.SpreadingRate.HasValue && seg.SpreadingRate.Value > 0.0);
+        }
+    }
+
+    [Fact]
+    public void ContinentalSeedRatioAndBoundaryNoiseScaleAffectPlateDomains()
+    {
+        var mask = CreateTwoContinentGlobeMask(96, 48);
+
+        var lowContSession = MapGenerationSession.Create(mask, new MapGenerationOptions
+        {
+            Seed = 707,
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 12,
+                ContinentalSeedRatio = 0.05,
+                MicroplateRatio = 0.0,
+                MinPlateSize = 20
+            }
+        });
+        lowContSession.RunUntil(MapDataKeys.PlateDomains);
+
+        var highContSession = MapGenerationSession.Create(mask, new MapGenerationOptions
+        {
+            Seed = 707,
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 12,
+                ContinentalSeedRatio = 0.90,
+                MicroplateRatio = 0.0,
+                MinPlateSize = 20
+            }
+        });
+        highContSession.RunUntil(MapDataKeys.PlateDomains);
+
+        var lowContArray = lowContSession.PlateDomains!.PlatesSpan.ToArray();
+        var highContArray = highContSession.PlateDomains!.PlatesSpan.ToArray();
+        Assert.NotEqual(lowContArray, highContArray);
+
+        var lowContinentalPlates = lowContSession.PlateDomains.Domains.Count(d => d.Kind == TectonicPlateKind.Continental);
+        var highContinentalPlates = highContSession.PlateDomains.Domains.Count(d => d.Kind == TectonicPlateKind.Continental);
+        Assert.True(
+            highContinentalPlates > lowContinentalPlates,
+            $"Expected higher ContinentalSeedRatio to yield more continental plates ({highContinentalPlates} vs {lowContinentalPlates}).");
+
+        var lowLandCentroids = lowContSession.PlateDomains.Domains.Count(d => mask.IsLand(d.Centroid));
+        var highLandCentroids = highContSession.PlateDomains.Domains.Count(d => mask.IsLand(d.Centroid));
+        Assert.True(
+            highLandCentroids > lowLandCentroids,
+            $"Expected higher ContinentalSeedRatio to place more plate centroids on land ({highLandCentroids} vs {lowLandCentroids}).");
+
+        // Compare BoundaryNoiseScale = 2.0 (fine undulation) vs 24.0 (broad smooth arcs).
+        var fineNoiseSession = MapGenerationSession.Create(mask, new MapGenerationOptions
+        {
+            Seed = 709,
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 10,
+                BoundaryNoise = 0.65,
+                BoundaryNoiseScale = 2.0,
+                MicroplateRatio = 0.0,
+                MinPlateSize = 20
+            }
+        });
+        fineNoiseSession.RunUntil(MapDataKeys.PlateDomains);
+
+        var broadNoiseSession = MapGenerationSession.Create(mask, new MapGenerationOptions
+        {
+            Seed = 709,
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 10,
+                BoundaryNoise = 0.65,
+                BoundaryNoiseScale = 24.0,
+                MicroplateRatio = 0.0,
+                MinPlateSize = 20
+            }
+        });
+        broadNoiseSession.RunUntil(MapDataKeys.PlateDomains);
+
+        var fineRaster = fineNoiseSession.PlateDomains!.PlatesSpan.ToArray();
+        var broadRaster = broadNoiseSession.PlateDomains!.PlatesSpan.ToArray();
+        var differingCells = 0;
+        for (var i = 0; i < fineRaster.Length; i++)
+        {
+            if (fineRaster[i] != broadRaster[i])
+                differingCells++;
+        }
+
+        Assert.True(differingCells > 40, $"Expected BoundaryNoiseScale to meaningfully shift plate boundaries, got only {differingCells} differing cells.");
+    }
+
+    [Fact]
+    public void SphericalKinematicsPopulatesEulerPolesWhilePlanarUsesNullEulerPoles()
+    {
+        var mask = CreateTwoContinentGlobeMask(80, 40);
+
+        var spherical = MapGenerationSession.Create(mask, new MapGenerationOptions
+        {
+            Seed = 808,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.SphericalKilometers(6371.0),
+                Coverage = MapCoverage.Global(),
+                Topology = GridTopologyKind.CylindricalX
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 10,
+                UseSphericalKinematics = true,
+                MinPlateSize = 20
+            }
+        });
+        spherical.RunUntil(MapDataKeys.TectonicPlates);
+
+        Assert.NotEmpty(spherical.PlateDomains!.Domains);
+        Assert.All(spherical.PlateDomains.Domains, domain =>
+        {
+            Assert.True(domain.EulerPole.HasValue);
+            var pole = domain.EulerPole!.Value;
+            var axisLen = Math.Sqrt(pole.AxisX * pole.AxisX + pole.AxisY * pole.AxisY + pole.AxisZ * pole.AxisZ);
+            Assert.InRange(axisLen, 0.999, 1.001);
+            Assert.True(double.IsFinite(pole.AngularVelocity) && pole.AngularVelocity >= 0.0);
+        });
+        Assert.All(spherical.TectonicPlates!.Plates, plate => Assert.True(plate.EulerPole.HasValue));
+
+        // Verify spherical Euler kinematics produces at least one Mid-Ocean Ridge along the oceans.
+        Assert.Contains(spherical.TectonicBoundaries!.Segments, s => s.BoundaryMode == BoundaryMode.MidOceanRidge);
+
+        var planar = MapGenerationSession.Create(mask, new MapGenerationOptions
+        {
+            Seed = 808,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Global(),
+                Topology = GridTopologyKind.CylindricalX
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 10,
+                UseSphericalKinematics = true,
+                MinPlateSize = 20
+            }
+        });
+        planar.RunUntil(MapDataKeys.TectonicPlates);
+
+        Assert.All(planar.PlateDomains!.Domains, domain => Assert.Null(domain.EulerPole));
+        Assert.All(planar.TectonicPlates!.Plates, plate => Assert.Null(plate.EulerPole));
+    }
+
+    [Fact]
+    public void SphericalTectonicWorldContextProvidesEulerPolesAndPreservesSeamAndWindowInvariance()
+    {
+        var options = new TectonicPlateGenerationOptions
+        {
+            PlateCount = 14,
+            BoundaryNoise = 0.45,
+            BoundaryNoiseScale = 8.0,
+            ContinentalSeedRatio = 0.4
+        };
+        var world = TectonicWorldContext.Create(909, options);
+
+        Assert.Equal(14, world.PlateCount);
+        Assert.All(world.Plates, plate =>
+        {
+            Assert.True(plate.EulerPole.HasValue);
+            var pole = plate.EulerPole!.Value;
+            var axisLen = Math.Sqrt(pole.AxisX * pole.AxisX + pole.AxisY * pole.AxisY + pole.AxisZ * pole.AxisZ);
+            Assert.InRange(axisLen, 0.999, 1.001);
+        });
+
+        // Verify cylindrical X wrap equivalence at seam.
+        for (var y = 64; y < TectonicWorldContext.WorldHeight; y += 256)
+        {
+            Assert.Equal(world.SamplePlateId(0, y), world.SamplePlateId(TectonicWorldContext.WorldWidth, y));
+            Assert.Equal(world.SamplePlateId(TectonicWorldContext.WorldWidth - 1, y), world.SamplePlateId(-1, y));
+        }
+
+        // Verify BoundaryNoiseScale alters spherical domain-warped boundaries in world context.
+        var smoothWorld = TectonicWorldContext.Create(909, new TectonicPlateGenerationOptions
+        {
+            PlateCount = 14,
+            BoundaryNoise = 0.0,
+            BoundaryNoiseScale = 8.0
+        });
+        var diffCount = 0;
+        for (var y = 64; y < TectonicWorldContext.WorldHeight; y += 64)
+        {
+            for (var x = 0; x < TectonicWorldContext.WorldWidth; x += 64)
+            {
+                if (world.SamplePlateId(x, y) != smoothWorld.SamplePlateId(x, y))
+                    diffCount++;
+            }
+        }
+
+        Assert.True(diffCount > 10, $"Expected spherical domain warping to curve latent world plate boundaries, got {diffCount} differing samples.");
+    }
+
+    private static MapMask CreateTwoContinentGlobeMask(int width, int height)
+    {
+        var land = new HashSet<GridPoint>();
+        for (var y = height / 6; y < height - height / 6; y++)
+        {
+            for (var x = width / 10; x < width * 38 / 100; x++)
+                land.Add(new GridPoint(x, y));
+            for (var x = width * 58 / 100; x < width * 88 / 100; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        return new MapMask(width, height, land);
+    }
+
+    private sealed class SyntheticPlateDomainsStage(PlateDomainMap plateDomains) : IMapGenerationStage
+    {
+        public string Id => MapStageIds.GeneratePlateDomains;
+        public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
+        {
+            MapDataKeys.Mask,
+            MapDataKeys.CrustalArchitecture,
+            MapDataKeys.SpatialContext
+        };
+        public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey> { MapDataKeys.PlateDomains };
+        public void Execute(MapGenerationContext context) => context.PlateDomains = plateDomains;
     }
 
     private static MapMask CreateCShapedContinentWithLakeAndIslands()

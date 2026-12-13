@@ -92,6 +92,7 @@ public sealed record TectonicPlateMap(
 /// <param name="Density">Relative lithospheric density.</param>
 /// <param name="Thickness">Relative lithospheric thickness.</param>
 /// <param name="MeanOceanicAge">Mean oceanic crust age in Ma, if the plate contains oceanic crust.</param>
+/// <param name="EulerPole">Optional geocentric Euler pole describing rigid-body spherical rotation.</param>
 public sealed record TectonicPlate(
     TectonicPlateId Id,
     TectonicPlateKind Kind,
@@ -101,7 +102,8 @@ public sealed record TectonicPlate(
     double Activity,
     double Density,
     double Thickness,
-    double? MeanOceanicAge);
+    double? MeanOceanicAge,
+    EulerPole? EulerPole = null);
 
 /// <summary>Aggregated boundary between two adjacent tectonic plates.</summary>
 /// <param name="PlateA">First plate identifier.</param>
@@ -200,6 +202,10 @@ public sealed record TectonicBoundaryMap(
 /// <param name="MeanOceanicAge">Mean oceanic crust age along the segment in Ma.</param>
 /// <param name="SubductingOceanicAge">Age in Ma of the subducting slab, if any.</param>
 /// <param name="SubductingPlate">Identifier of the subducting plate, if any.</param>
+/// <param name="OverridingPlate">Identifier of the overriding plate in a subduction segment, if any.</param>
+/// <param name="SlabDipDegrees">Estimated subduction slab dip angle in degrees (<c>15..75</c>), if subducting.</param>
+/// <param name="SpreadingRate">Normalized divergence spreading rate for spreading or rifting segments, if applicable.</param>
+/// <param name="VolcanicArcPoints">Ordered grid cells along the offset volcanic/magmatic arc on the overriding plate, if subducting.</param>
 public sealed record PlateBoundarySegment(
     int Id,
     TectonicPlateId PlateA,
@@ -213,7 +219,27 @@ public sealed record PlateBoundarySegment(
     double Activity,
     double? MeanOceanicAge,
     double? SubductingOceanicAge,
-    TectonicPlateId? SubductingPlate);
+    TectonicPlateId? SubductingPlate,
+    TectonicPlateId? OverridingPlate = null,
+    double? SlabDipDegrees = null,
+    double? SpreadingRate = null,
+    IReadOnlyList<GridPoint>? VolcanicArcPoints = null);
+
+/// <summary>
+/// Geocentric Euler pole describing rigid-body plate rotation on a spherical planet.
+/// </summary>
+/// <param name="AxisX">X component of the unit rotation axis in geocentric Cartesian space (0°E, 0°N).</param>
+/// <param name="AxisY">Y component of the unit rotation axis in geocentric Cartesian space (90°E, 0°N).</param>
+/// <param name="AxisZ">Z component of the unit rotation axis in geocentric Cartesian space (North Pole).</param>
+/// <param name="AngularVelocity">
+/// Signed angular rotation rate in normalized surface-velocity units (right-hand rule around the axis;
+/// at 90° from the pole, tangential speed equals <c>|AngularVelocity|</c>, where <c>1.0</c> ≈ 5 cm/yr).
+/// </param>
+public readonly record struct EulerPole(
+    double AxisX,
+    double AxisY,
+    double AxisZ,
+    double AngularVelocity);
 
 /// <summary>Strongly typed identifier for a tectonic plate.</summary>
 /// <param name="Value">Numeric plate ID.</param>

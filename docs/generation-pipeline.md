@@ -493,10 +493,10 @@ GenerateMaritimeZonesStage
 
 GenerateTectonicWorldContextStage
 GenerateCrustalArchitectureStage
-GenerateTectonicHistoryStage
-GenerateCrustFieldsStage
 GeneratePlateDomainsStage
 GenerateTectonicBoundariesStage
+GenerateTectonicHistoryStage
+GenerateCrustFieldsStage
 GenerateOrogenProvincesStage
 GenerateRiftProvincesStage
 GenerateTectonicFeaturesStage
@@ -528,10 +528,10 @@ DistortRegionBoundariesStage
 | `GenerateMaritimeZonesStage`         | `Mask`, `WaterBodyTopology`, `SpatialContext`                                                                                                                                      | `MaritimeZones`              |
 | `GenerateTectonicWorldContextStage`  | `SpatialContext`, `WorldSeed`                                                                                                                                                      | `TectonicWorldContext`       |
 | `GenerateCrustalArchitectureStage`   | `Mask`, `WaterBodyTopology`, `SpatialContext`, `WorldSeed`                                                                                                                         | `CrustalArchitecture`        |
+| `GeneratePlateDomainsStage`          | `Mask`, `CrustalArchitecture`, `SpatialContext`, `TectonicWorldContext`                                                                                                            | `PlateDomains`               |
+| `GenerateTectonicBoundariesStage`    | `PlateDomains`, `CrustalArchitecture`, `SpatialContext`, `TectonicWorldContext`                                                                                                    | `TectonicBoundaries`         |
 | `GenerateTectonicHistoryStage`       | `Mask`, `Landmasses`, `WaterBodies`, `SpatialContext`, `TectonicWorldContext`                                                                                                      | `TectonicHistory`            |
 | `GenerateCrustFieldsStage`           | `Mask`, `TectonicHistory`, `SpatialContext`, `TectonicWorldContext`                                                                                                                | `CrustFields`                |
-| `GeneratePlateDomainsStage`          | `Mask`, `CrustFields`, `TectonicHistory`, `SpatialContext`, `TectonicWorldContext`                                                                                                 | `PlateDomains`               |
-| `GenerateTectonicBoundariesStage`    | `PlateDomains`, `CrustFields`, `SpatialContext`                                                                                                                                    | `TectonicBoundaries`         |
 | `GenerateOrogenProvincesStage`       | `Mask`, `TectonicHistory`, `CrustFields`, `TectonicBoundaries`, `SpatialContext`                                                                                                   | `OrogenProvinces`            |
 | `GenerateRiftProvincesStage`         | `Mask`, `TectonicHistory`, `CrustFields`, `TectonicBoundaries`, `SpatialContext`                                                                                                   | `RiftProvinces`              |
 | `GenerateTectonicFeaturesStage`      | `Mask`, `Landmasses`, `TectonicHistory`, `CrustFields`, `PlateDomains`, `TectonicBoundaries`, `OrogenProvinces`, `RiftProvinces`, `SpatialContext`, `TectonicWorldContext`         | `TectonicFeatures`           |
