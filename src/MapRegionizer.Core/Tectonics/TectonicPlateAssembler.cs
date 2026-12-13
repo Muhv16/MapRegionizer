@@ -13,7 +13,8 @@ internal sealed class TectonicPlateAssembler
         TectonicFeatureMap features,
         OrogenProvinceMap orogenProvinces,
         RiftProvinceMap riftProvinces,
-        CrustalArchitectureMap? crustalArchitecture = null)
+        CrustalArchitectureMap? crustalArchitecture = null,
+        SedimentaryBasinMap? sedimentaryBasins = null)
     {
         var plates = plateDomains.Domains
             .Select(d => new TectonicPlate(d.Id, d.Kind, d.PointCount, d.Centroid, d.Motion, d.Activity, d.Density, d.Thickness, d.MeanOceanicAge, d.EulerPole))
@@ -21,7 +22,7 @@ internal sealed class TectonicPlateAssembler
         var plateBoundaries = BuildPlateBoundaries(boundaries);
         var raster = new TectonicPlateRaster(plateDomains.Width, plateDomains.Height, plateDomains.PlatesSpan.ToArray(), crustFields.CrustSpan.ToArray());
 
-        return new TectonicPlateMap(plateDomains.Width, plateDomains.Height, plates, plateBoundaries, raster, history, crustFields, plateDomains, boundaries, features, orogenProvinces, riftProvinces, crustalArchitecture);
+        return new TectonicPlateMap(plateDomains.Width, plateDomains.Height, plates, plateBoundaries, raster, history, crustFields, plateDomains, boundaries, features, orogenProvinces, riftProvinces, crustalArchitecture, sedimentaryBasins);
     }
 
     private static IReadOnlyList<PlateBoundary> BuildPlateBoundaries(TectonicBoundaryMap boundaries)

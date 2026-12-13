@@ -68,6 +68,8 @@ public sealed class TectonicPlateGenerationOptions
     public double ShieldExposureRatio { get; init; } = 0.35;
     /// <summary>Multiplier controlling the density and preservation of ancient pre-Alpine fold belts (&gt;= 0, default: <c>1.0</c>).</summary>
     public double AncientFoldBeltDensity { get; init; } = 1.0;
+    /// <summary>Multiplier scaling the sediment thickness of synthesized sedimentary basins (&gt;= 0, default: <c>1.0</c>).</summary>
+    public double SedimentaryBasinDepthFactor { get; init; } = 1.0;
     /// <summary>Target count of large igneous provinces and intraplate complexes (&gt;= 0), or <see langword="null"/> for automatic sizing.</summary>
     public int? LargeIgneousProvinceCount { get; init; }
 
@@ -99,6 +101,7 @@ public sealed class TectonicPlateGenerationOptions
         if (CratonCoverageFactor < 0 || CratonCoverageFactor > 1) throw new ArgumentOutOfRangeException(nameof(CratonCoverageFactor), "Craton coverage factor must be in [0, 1].");
         if (ShieldExposureRatio < 0 || ShieldExposureRatio > 1) throw new ArgumentOutOfRangeException(nameof(ShieldExposureRatio), "Shield exposure ratio must be in [0, 1].");
         if (AncientFoldBeltDensity < 0) throw new ArgumentOutOfRangeException(nameof(AncientFoldBeltDensity), "Ancient fold belt density cannot be negative.");
+        if (SedimentaryBasinDepthFactor < 0) throw new ArgumentOutOfRangeException(nameof(SedimentaryBasinDepthFactor), "Sedimentary basin depth factor cannot be negative.");
         if (LargeIgneousProvinceCount < 0) throw new ArgumentOutOfRangeException(nameof(LargeIgneousProvinceCount), "Large igneous province count cannot be negative.");
     }
 }

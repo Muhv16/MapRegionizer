@@ -21,6 +21,7 @@ public sealed class AssembleTectonicPlateMapStage : IMapGenerationStage
         MapDataKeys.TectonicBoundaries,
         MapDataKeys.OrogenProvinces,
         MapDataKeys.RiftProvinces,
+        MapDataKeys.SedimentaryBasins,
         MapDataKeys.TectonicFeatures
     };
 
@@ -36,8 +37,9 @@ public sealed class AssembleTectonicPlateMapStage : IMapGenerationStage
         var boundaries = context.TectonicBoundaries ?? throw new InvalidOperationException("Tectonic boundaries are required.");
         var orogenProvinces = context.OrogenProvinces ?? throw new InvalidOperationException("Orogen provinces are required.");
         var riftProvinces = context.RiftProvinces ?? throw new InvalidOperationException("Rift provinces are required.");
+        var sedimentaryBasins = context.SedimentaryBasins ?? throw new InvalidOperationException("Sedimentary basins are required.");
         var features = context.TectonicFeatures ?? throw new InvalidOperationException("Tectonic features are required.");
         var assembler = new TectonicPlateAssembler();
-        context.TectonicPlates = assembler.Assemble(history, crustFields, plateDomains, boundaries, features, orogenProvinces, riftProvinces, context.CrustalArchitecture);
+        context.TectonicPlates = assembler.Assemble(history, crustFields, plateDomains, boundaries, features, orogenProvinces, riftProvinces, context.CrustalArchitecture, sedimentaryBasins);
     }
 }

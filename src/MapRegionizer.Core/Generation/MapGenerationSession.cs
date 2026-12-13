@@ -164,6 +164,8 @@ public sealed class MapGenerationSession
     public OrogenProvinceMap? OrogenProvinces => _context.OrogenProvinces;
     /// <summary>Current rift province map, if generated.</summary>
     public RiftProvinceMap? RiftProvinces => _context.RiftProvinces;
+    /// <summary>Current sedimentary basin map, if generated.</summary>
+    public SedimentaryBasinMap? SedimentaryBasins => _context.SedimentaryBasins;
     /// <summary>Current tectonic feature map, if generated.</summary>
     public TectonicFeatureMap? TectonicFeatures => _context.TectonicFeatures;
     /// <summary>Current pre-hydrology base terrain map, if generated.</summary>

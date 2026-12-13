@@ -38,6 +38,7 @@ public sealed class MapGenerationPipelineBuilder
             .AddStage(new GenerateCrustFieldsStage())
             .AddStage(new GenerateOrogenProvincesStage())
             .AddStage(new GenerateRiftProvincesStage())
+            .AddStage(new GenerateSedimentaryBasinsStage())
             .AddStage(new GenerateTectonicFeaturesStage())
             .AddStage(new GenerateElevationStage())
             .AddStage(new GenerateSmallLakesStage())

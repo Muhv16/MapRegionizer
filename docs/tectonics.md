@@ -20,6 +20,7 @@ Mask
  -> CrustFields
  -> OrogenProvinces
  -> RiftProvinces
+ -> SedimentaryBasins
  -> TectonicFeatures
  -> TectonicPlates
 ```
@@ -33,6 +34,7 @@ Mask
 - `BoundaryMap`
 - `OrogenProvinces`
 - `RiftProvinces`
+- `SedimentaryBasins`
 - `Features`
 
 `RawRegions` and `Regions` do not depend on tectonics, so region regeneration can remain fast and independent.
@@ -57,7 +59,8 @@ Main tectonic domain types:
 - `PlateDomainMap`: raster plate id assignment plus `PlateDomain` metadata, including centroid velocity `Motion`, optional geocentric `EulerPole` for rigid-body spherical rotation, and mean oceanic-crust age where available. It is the primary plate-domain layer before compatibility assembly.
 - `TectonicBoundaryMap`: local segmented boundary model. Contains `PlateBoundarySegment` records with continuously ordered polyline `Points`, local type, precise `BoundaryMode`, segment activity, motion metrics, oceanic-age metadata, `OverridingPlate`, `SlabDipDegrees`, `SpreadingRate`, and overriding-plate `VolcanicArcPoints`.
 - `OrogenProvinceMap`: rasterized multi-age fold-belt layer synthesizing active collisional/transpressional/accretionary belts, Andean `SubductionArc` belts anchored on `VolcanicArcPoints`, and ancient Wilson-cycle fold belts (with optional `IntraplateReactivated` rejuvenation). Stores enriched `OrogenProvince` metadata (`Style`, `Epoch`, `Age`, `ExhumationLevel`, `PeakCrustThicknessKm`, `HasOphioliteSuture`, `SuturePoints`, `OverridingPlate`, `ForelandDirection`, `IsReactivated`) plus `Influence`, `Strength`, `Axis`, `ProvinceId`, `AgeMa`, `Epoch`, `Style`, `ExhumationLevel`, and `OphioliteSuture` rasters.
-- `RiftProvinceMap`: rasterized extensional province layer generated from active extensional boundary modes plus weak historical hints. Stores province metadata plus `RiftInfluence`, diagnostic `RiftAxis`, `GrabenMask`, `ShoulderUpliftMask`, `HeatFlowMask`, and `BreakupMask` rasters.
+- `RiftProvinceMap`: rasterized extensional province layer generated in physical kilometers from active `ContinentalRift` / `Transtension` plate boundaries, explicit `BackArcSpreading` and steep-slab subduction back-arc zones, and ancient failed-rift `Aulacogen` arms from `TectonicHistory`. Stores province metadata (`RiftProvinceKind`: `ContinentalRift`, `BackArcExtension`, `DiffuseExtension`, `Aulacogen`) plus `RiftInfluence`, diagnostic `RiftAxis`, `GrabenMask`, `ShoulderUpliftMask`, `HeatFlowMask`, and `BreakupMask` rasters.
+- `SedimentaryBasinMap`: genetic sedimentary basin layer storing connected `SedimentaryBasin` descriptors (`Id`, `Kind`, `AgeMa`, `MaxSedimentThicknessKm`, `MeanThermalMaturity`, `CellCount`, `Centroid`, `RelatedOrogenId`, `RelatedRiftId`) and row-major `BasinId`, `BasinKind`, `SedimentThicknessKm`, `BasinAgeMa`, and Lopatin-style `ThermalMaturity` (`[0, 1]`) rasters across all seven basin classes (`PassiveMargin`, `Foreland`, `IntracratonicSag`, `RiftGraben`, `Aulacogen`, `BackArc`, `Intermontane`).
 - `TectonicFeatureMap`: derived downstream feature layer. Contains explicit `TectonicFeature` records, classified `TectonicIsland` records, and raster fields for uplift, subsidence, volcanism, seismicity, heat flow, and sediment supply.
 - `TectonicPlateMap`: compatibility aggregate. Contains plate metadata, legacy aggregate boundaries, plate/crust raster, and references to all rich tectonic layers.
 
@@ -66,6 +69,8 @@ Important enums:
 - `BaseCrustalDomainKind`: `DeepOcean`, `ContinentalSlope`, `ContinentalShelf`, `InlandWater`, `ContinentalMargin`, `Craton`.
 - `OrogenicEpoch`: `None`, `Precambrian` (`> 1000 Ma`), `Baikalian` (`540..1000 Ma`), `Caledonian` (`400..540 Ma`), `Hercynian` (`250..400 Ma`), `Mesozoic` (`66..250 Ma`), `Alpine` (`0..66 Ma`).
 - `OrogenStyle`: `None`, `Collisional`, `SubductionArc`, `Accretionary`, `Transpressional`, `IntraplateReactivated`.
+- `RiftProvinceKind`: `ContinentalRift`, `BackArcExtension`, `DiffuseExtension`, `Aulacogen`.
+- `SedimentaryBasinKind`: `None`, `PassiveMargin`, `Foreland`, `IntracratonicSag`, `RiftGraben`, `Aulacogen`, `BackArc`, `Intermontane`.
 - `MagmatismKind`: `None`, `MidOceanRidge`, `OceanHotspot`, `CalcAlkalineArc`, `FelsicCollision`, `TholeiiticRift`, `FloodBasaltLip`, `AlkalineCarbonatite`, `Kimberlite`.
 - `LargeIgneousProvinceKind`: `ContinentalFloodBasalt`, `OceanicPlateau`, `AlkalineCarbonatiteComplex`, `KimberliteField`.
 - `TectonicPlanetProfile`: `EarthLike`, `YoungActive`, `AncientCratonic`, `Custom`.
@@ -103,6 +108,7 @@ Tectonics is configured through `TectonicPlateGenerationOptions`.
 - `CratonCoverageFactor`: target area share of major continents occupied by ancient craton cores in `[0, 1]` (default: `0.55`).
 - `ShieldExposureRatio`: target area share of craton domains exposed as crystalline shields versus sediment-covered platforms in `[0, 1]` (default: `0.35`).
 - `AncientFoldBeltDensity`: density and preservation multiplier for pre-Alpine ancient fold belts (`>= 0`, default: `1.0`).
+- `SedimentaryBasinDepthFactor`: thickness multiplier applied to synthesized sedimentary basins (`>= 0`, default: `1.0`).
 - `LargeIgneousProvinceCount`: explicit target count of large igneous provinces and intraplate complexes (`>= 0`), or `null` for automatic sizing.
 
 Rendering options for diagnostic tectonic images live in `MapRegionizer.Rendering`:
@@ -209,35 +215,30 @@ Erosional `ExhumationLevel` increases strictly monotonically with belt `Age` (`A
 
 ### 6. Rift Provinces
 
-`RiftProvinceGenerator` builds extensional provinces before generic tectonic features are stamped. It uses candidate axes from:
+`RiftProvinceGenerator` builds extensional provinces in physical kilometers directly from `CrustalArchitecture`, `PlateDomains`, `TectonicHistory`, and `TectonicBoundaries` (without depending on `CrustFields` or linearity-degradation hacks):
 
-- local `PlateBoundarySegment` records whose mode is `ContinentalRift`, `Transtension`, or `BackArcSpreading`;
-- historical `Rift` lineaments, treated only as weak hints near active support or young rift memory.
+- **Active continental rifts and transtensional belts:** derived directly from `ContinentalRift` (`RiftProvinceKind.ContinentalRift`) and `Transtension` (`RiftProvinceKind.DiffuseExtension`) plate boundary segments crossing continental or shelf crust. En-echelon graben segment length and half-width scale physically with local pre-rift crustal thickness (`CrustalArchitecture`), with thick craton cores mildly dampening weak extension.
+- **Back-arc extension (`RiftProvinceKind.BackArcExtension`):** derived from explicit `BackArcSpreading` boundary segments and from steep-slab subduction zones (`SlabDipDegrees >= 42°`) projected behind `VolcanicArcPoints` strictly onto `OverridingPlate` (avoiding deep interior cratons). Produces wider, softer thermal/subsidence lenses with weak shoulder uplift.
+- **Ancient failed rift arms (`RiftProvinceKind.Aulacogen`):** derived from `TectonicHistory.Aulacogens` (`150..1200 Ma`). Preserves buried graben troughs and moderate residual heat flow while strongly decaying rift shoulder uplift with age.
 
-Each candidate point is scored from extensional motion, crust suitability, boundary support, land/shelf/back-arc context, non-craton preference, basin affinity, and low-frequency noise gates. Stable craton interiors weaken or break runs unless an active extensional boundary is close.
-
-Valid runs are not stamped as a continuous line. They are converted into en-echelon `RiftProvinceSegment` records:
-
-- main graben lenses have local offset, width, length, strength, and angle jitter;
-- gaps are inserted between segments;
-- some segments create short failed arms;
-- neighboring offset segments can be connected by weak transfer zones that add heat/breakup context without drawing a strong depression.
-- a line-likeness filter measures straightness, thinness, turn density, and path length; marker-stroke-like runs are degraded by shortening segment advance, widening lenses, increasing lateral offset, adding gaps/branches, and lowering strength.
-
-The raster stamp is an elongated lens/capsule, not a stroke. It separates:
-
-- `RiftInfluence`: broad province extent;
-- `RiftAxis`: diagnostic center traces only;
-- `GrabenMask`: local subsiding grabens and half-graben basins;
-- `ShoulderUpliftMask`: raised rift shoulders;
-- `HeatFlowMask`: broad thermal/volcanic influence;
-- `BreakupMask`: weak, broken, or transfer-dominated patches.
-
-`BackArcSpreading` produces wider, softer `BackArcExtension` provinces. These are lens-like heat/subsidence patches behind arc systems rather than narrow rift valleys, with weaker graben and shoulder expression.
+Each province is decomposed into naturally offset en-echelon `RiftProvinceSegment` lenses plus optional short failed-arm splays and inter-segment transfer zones, stamped in physical kilometers (`cos(lat)`-aware) with 3D spherical / periodic-X fBm modulation into `RiftInfluence`, `RiftAxis`, `GrabenMask`, `ShoulderUpliftMask`, `HeatFlowMask`, and `BreakupMask`.
 
 The elevation/lake pass also uses the boundary and rift-province layers for lake classification. Boundary segments are rasterized into a local fault influence and axis field; rift influence and graben masks reinforce that signal. Lakes above the configured tectonic threshold are classified as tectonic and receive deeper, elongated trough profiles aligned to the local fault/boundary direction where possible. Volcanism and heat-flow fields similarly contribute to volcanic/karst lake classification.
 
-### 7. Tectonic Features
+### 7. Sedimentary Basins
+
+`SedimentaryBasinGenerator` synthesizes all seven genetic sedimentary basin classes (`SedimentaryBasinKind`) in physical kilometers with thickness scaled by `SedimentaryBasinDepthFactor`:
+
+- **`PassiveMargin` (`2..12 km`):** thick shelf-break, upper-slope, and coastal-plain sediment prisms along margins distant from active subduction, collision, or transform boundaries, modulated by 3D spherical depocenter noise.
+- **`Foreland` (`2..8 km`):** asymmetric flexural foredeeps flanking both active (`Alpine`) and ancient (`Mesozoic`, `Hercynian`, `Caledonian`, `Baikalian`, `Precambrian`) fold belts along `OrogenProvince.ForelandDirection`, peaking near the thrust front and tapering smoothly onto the craton (`RelatedOrogenId`).
+- **`IntracratonicSag` (`1..5 km`):** broad, cool Paleozoic/Proterozoic syneclises (`250..1200 Ma`) restricted strictly to sediment-covered craton platforms (`IsCratonPlatform`) outside exposed crystalline shields and outside active Alpine/reactivated mountain ridges.
+- **`RiftGraben` and `Aulacogen` (`3..10 km`):** narrow, deep extensional troughs linked to active `ContinentalRift`/`DiffuseExtension` and ancient `Aulacogen` rift provinces (`RelatedRiftId`).
+- **`BackArc` (`2..7 km`):** high-heat-flow sedimentary basins behind subduction volcanic arcs (`BackArcExtension` provinces and submerged marginal back-arc shelves on `OverridingPlate`).
+- **`Intermontane` (`1..4 km`):** localized sedimentary pockets trapped inside interior saddles of broad fold belts away from sharp ridge axes (`RelatedOrogenId`).
+
+Exposed crystalline craton shields (`IsCratonShield`) are protected from basin burial and preserve only a minimal cover veneer (`< 0.5 km`), while sharp active Alpine ridge crests remain free of sedimentary basins. Each basin cell receives a depositional age (`BasinAgeMa`) and a Lopatin-style time-temperature `ThermalMaturity` index in `[0, 1]` (`0..0.3` immature/lignite, `0.3..0.65` oil window, `0.65..0.88` gas window, `> 0.88` overmature/anthracite) derived from burial depth, tectonic geothermal gradient (plus rift/LIP heat anomalies), and basin age.
+
+### 8. Tectonic Features
 
 `TectonicFeatureGenerator` converts history and boundary segments into downstream layers:
 
@@ -254,7 +255,7 @@ The elevation/lake pass also uses the boundary and rift-province layers for lake
 
 Historical sutures, old orogens, and old rifts now stamp only weak memory into feature rasters; strong orogenic uplift comes from `OrogenProvinceMap`, while rift subsidence/heat comes from `RiftProvinceMap`. The raw feature rasters are intentionally diagnostic and can contain line-shaped traces. The default feature PNG renderer filters these fields so the summary image stays readable.
 
-### 8. Compatibility Assembly
+### 9. Compatibility Assembly
 
 `TectonicPlateAssembler` builds the existing `TectonicPlateMap` view:
 
@@ -262,7 +263,7 @@ Historical sutures, old orogens, and old rifts now stamp only weak memory into f
 - groups boundary segments into legacy `PlateBoundary` records;
 - maps local boundary modes to legacy `PlateBoundaryKind` while preserving aggregate `BoundaryMode`;
 - stores segment ids in aggregate boundaries to avoid duplicating point clouds in compact exports;
-- attaches history, crust, domain, boundary, orogen-province, rift-province, and feature layers to the final map.
+- attaches history, crust, domain, boundary, orogen-province, rift-province, sedimentary-basin, and feature layers to the final map.
 
 ## Exports
 

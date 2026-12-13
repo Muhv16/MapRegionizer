@@ -410,5 +410,7 @@ public enum RiftProvinceKind
     /// <summary>Extensional back-arc basin behind a subduction arc.</summary>
     BackArcExtension,
     /// <summary>Broad diffuse crustal extension (basin-and-range style).</summary>
-    DiffuseExtension
+    DiffuseExtension,
+    /// <summary>Ancient failed continental rift arm (aulacogen) preserved beneath sedimentary cover.</summary>
+    Aulacogen
 }

@@ -63,6 +63,8 @@ public static class MapDataKeys
     public static readonly MapDataKey OrogenProvinces = new("orogenProvinces");
     /// <summary>Continental and oceanic rift provinces and graben/uplift masks.</summary>
     public static readonly MapDataKey RiftProvinces = new("riftProvinces");
+    /// <summary>Genetic sedimentary basins, sediment column thickness, and thermal maturity fields.</summary>
+    public static readonly MapDataKey SedimentaryBasins = new("sedimentaryBasins");
     /// <summary>Synthesized tectonic features, islands, and stress/uplift/volcanism fields.</summary>
     public static readonly MapDataKey TectonicFeatures = new("tectonicFeatures");
     /// <summary>Intermediate base terrain prior to lake and hydrology refinements.</summary>
@@ -118,6 +120,8 @@ public static class MapStageIds
     public const string GenerateOrogenProvinces = "generateOrogenProvinces";
     /// <summary>Stage ID for <see cref="Stages.GenerateRiftProvincesStage"/>.</summary>
     public const string GenerateRiftProvinces = "generateRiftProvinces";
+    /// <summary>Stage ID for <see cref="Stages.GenerateSedimentaryBasinsStage"/>.</summary>
+    public const string GenerateSedimentaryBasins = "generateSedimentaryBasins";
     /// <summary>Stage ID for <see cref="Stages.GenerateTectonicFeaturesStage"/>.</summary>
     public const string GenerateTectonicFeatures = "generateTectonicFeatures";
     /// <summary>Stage ID for <see cref="Stages.GenerateElevationStage"/>.</summary>

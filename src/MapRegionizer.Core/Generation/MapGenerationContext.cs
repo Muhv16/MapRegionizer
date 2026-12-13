@@ -285,6 +285,8 @@ public sealed class MapGenerationContext
     public OrogenProvinceMap? OrogenProvinces { get; set; }
     /// <summary>Continental and oceanic rift provinces derived from divergent boundaries, if generated.</summary>
     public RiftProvinceMap? RiftProvinces { get; set; }
+    /// <summary>Genetic sedimentary basins, sediment thickness, and thermal maturity fields, if generated.</summary>
+    public SedimentaryBasinMap? SedimentaryBasins { get; set; }
     /// <summary>Aggregated tectonic landforms and structural features, if generated.</summary>
     public TectonicFeatureMap? TectonicFeatures { get; set; }
     /// <summary>Pre-hydrology base terrain elevation field, if generated.</summary>
@@ -457,6 +459,8 @@ public sealed class MapGenerationContext
             OrogenProvinces = null;
         else if (key == MapDataKeys.RiftProvinces)
             RiftProvinces = null;
+        else if (key == MapDataKeys.SedimentaryBasins)
+            SedimentaryBasins = null;
         else if (key == MapDataKeys.TectonicFeatures)
             TectonicFeatures = null;
         else if (key == MapDataKeys.BaseTerrain)

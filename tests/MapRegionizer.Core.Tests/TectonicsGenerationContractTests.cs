@@ -1,5 +1,6 @@
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Generation;
+using MapRegionizer.Core.Generation.Stages;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
 using MapRegionizer.Core.Tectonics;
@@ -1155,6 +1156,639 @@ public sealed class TectonicsGenerationContractTests
         });
         noLipSession.RunUntil(MapDataKeys.TectonicHistory);
         Assert.Empty(noLipSession.TectonicHistory!.LargeIgneousProvinces!);
+    }
+
+    [Fact]
+    public void RiftProvincesGenerateActiveRiftsSteepBackArcAndAulacogensWithoutCrustFields()
+    {
+        // Verify GenerateRiftProvincesStage no longer depends on CrustFields.
+        var riftStage = new GenerateRiftProvincesStage();
+        Assert.DoesNotContain(MapDataKeys.CrustFields, riftStage.Requires);
+
+        const int width = 72;
+        const int height = 36;
+        // Large continent on the right half [26..65] with an eastern bay for passive-margin aulacogens,
+        // and ocean on the left half [0..25] driving steep-slab ocean-continent subduction on the west coast.
+        var land = new HashSet<GridPoint>();
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 26; x <= 64; x++)
+            {
+                if (x >= 56 && y >= 13 && y <= 22)
+                    continue; // Passive-margin embayment on east coast for aulacogen seeding.
+                land.Add(new GridPoint(x, y));
+            }
+        }
+
+        var mask = new MapMask(width, height, land);
+        var plates = new short[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                // Plate 1: oceanic [0..25] moving east (+1.0, 0) -> subducts beneath Plate 2.
+                // Plate 2: western continent [26..45] moving west (-0.4, 0) -> collides/subducts with Plate 1 and rifts from Plate 3.
+                // Plate 3: eastern continent [46..71] moving east (+0.9, 0) -> ContinentalRift along x=45/46!
+                plates[y * width + x] = x < 26 ? (short)1 : x < 46 ? (short)2 : (short)3;
+            }
+        }
+
+        var domains = new[]
+        {
+            new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Oceanic, 26 * height, new GridPoint(13, height / 2), new GridVector(1.0, 0.0), 0.9, 1.0, 0.4, 140.0, false),
+            new PlateDomain(new TectonicPlateId(2), TectonicPlateKind.Continental, 20 * height, new GridPoint(36, height / 2), new GridVector(-0.4, 0.0), 0.8, 0.3, 1.0, null, false),
+            new PlateDomain(new TectonicPlateId(3), TectonicPlateKind.Continental, 26 * height, new GridPoint(58, height / 2), new GridVector(0.9, 0.0), 0.85, 0.3, 1.0, null, false)
+        };
+        var syntheticPlates = new PlateDomainMap(width, height, plates, domains);
+
+        // Synthetic boundaries with a ContinentalRift, a steep-slab subduction (58°), and a shallow-slab control (22°).
+        var trenchPts = Enumerable.Range(2, height - 4).Select(y => new GridPoint(25, y)).ToArray();
+        var arcPts = Enumerable.Range(2, height - 4).Select(y => new GridPoint(29, y)).ToArray();
+        var riftPts = Enumerable.Range(3, height - 6).Select(y => new GridPoint(45, y)).ToArray();
+
+        RiftProvinceMap RunWithSlabDip(double slabDipDegrees)
+        {
+            var boundaries = new TectonicBoundaryMap(width, height,
+            [
+                new PlateBoundarySegment(
+                    Id: 1,
+                    PlateA: new TectonicPlateId(1),
+                    PlateB: new TectonicPlateId(2),
+                    Points: trenchPts,
+                    Kind: BoundarySegmentKind.Subduction,
+                    BoundaryMode: BoundaryMode.OceanContinentSubduction,
+                    Convergence: 1.4,
+                    Divergence: 0.0,
+                    Shear: 0.0,
+                    Activity: 0.95,
+                    MeanOceanicAge: 130.0,
+                    SubductingOceanicAge: 130.0,
+                    SubductingPlate: new TectonicPlateId(1),
+                    OverridingPlate: new TectonicPlateId(2),
+                    SlabDipDegrees: slabDipDegrees,
+                    SpreadingRate: null,
+                    VolcanicArcPoints: arcPts),
+                new PlateBoundarySegment(
+                    Id: 2,
+                    PlateA: new TectonicPlateId(2),
+                    PlateB: new TectonicPlateId(3),
+                    Points: riftPts,
+                    Kind: BoundarySegmentKind.ContinentalRift,
+                    BoundaryMode: BoundaryMode.ContinentalRift,
+                    Convergence: 0.0,
+                    Divergence: 1.3,
+                    Shear: 0.0,
+                    Activity: 0.92,
+                    MeanOceanicAge: null,
+                    SubductingOceanicAge: null,
+                    SubductingPlate: null,
+                    OverridingPlate: null,
+                    SlabDipDegrees: null,
+                    SpreadingRate: 1.3,
+                    VolcanicArcPoints: null)
+            ]);
+
+            var pipeline = MapGenerationPipelineBuilder.CreateDefault()
+                .RemoveStage(MapStageIds.GenerateCrustFields)
+                .ReplaceStage(MapStageIds.GeneratePlateDomains, new SyntheticPlateDomainsStage(syntheticPlates))
+                .ReplaceStage(MapStageIds.GenerateTectonicBoundaries, new SyntheticBoundariesStage(boundaries))
+                .Build();
+
+            var options = new MapGenerationOptions
+            {
+                Seed = 404,
+                Spatial = new MapSpatialOptions
+                {
+                    WorldModel = WorldModelDescriptor.Planar(),
+                    Coverage = MapCoverage.Regional(new LongitudeInterval(-60, 60), -30, 30),
+                    Topology = GridTopologyKind.OpenRectangular,
+                    LegacyCompatibility = LegacyCompatibilityProfile.None
+                },
+                TectonicPlates = new TectonicPlateGenerationOptions
+                {
+                    UseSphericalKinematics = false,
+                    RiftChance = 0.90,
+                    CratonCoverageFactor = 0.50
+                }
+            };
+
+            var session = MapGenerationSession.Create(mask, options, pipeline);
+            session.RunUntil(MapDataKeys.RiftProvinces);
+            Assert.Null(session.CrustFields);
+            return session.RiftProvinces!;
+        }
+
+        var steepRifts = RunWithSlabDip(58.0);
+        var shallowRifts = RunWithSlabDip(22.0);
+
+        AssertAllFiniteNonNegative(steepRifts.RiftInfluenceSpan);
+        AssertAllFiniteNonNegative(steepRifts.RiftAxisSpan);
+        AssertAllFiniteNonNegative(steepRifts.GrabenMaskSpan);
+        AssertAllFiniteNonNegative(steepRifts.ShoulderUpliftMaskSpan);
+        AssertAllFiniteNonNegative(steepRifts.HeatFlowMaskSpan);
+        AssertAllFiniteNonNegative(steepRifts.BreakupMaskSpan);
+
+        var continentalRifts = steepRifts.Provinces.Where(p => p.Kind == RiftProvinceKind.ContinentalRift).ToArray();
+        var backArcs = steepRifts.Provinces.Where(p => p.Kind == RiftProvinceKind.BackArcExtension).ToArray();
+        var aulacogens = steepRifts.Provinces.Where(p => p.Kind == RiftProvinceKind.Aulacogen).ToArray();
+
+        Assert.NotEmpty(continentalRifts);
+        Assert.All(continentalRifts, p => Assert.NotEmpty(p.Segments));
+        Assert.NotEmpty(backArcs);
+        Assert.All(backArcs, p => Assert.All(p.AxisPoints, pt => Assert.Equal(new TectonicPlateId(2), syntheticPlates.GetPlate(pt))));
+        Assert.DoesNotContain(shallowRifts.Provinces, p => p.Kind == RiftProvinceKind.BackArcExtension);
+
+        Assert.NotEmpty(aulacogens);
+        Assert.All(aulacogens, p => Assert.True(p.Age >= 150.0, $"Expected aulacogen age >= 150 Ma, got {p.Age}."));
+
+        // Active continental rift shoulders must be clearly stronger than decayed ancient aulacogen shoulders.
+        var activeRiftMaxShoulder = continentalRifts
+            .SelectMany(p => p.AxisPoints)
+            .SelectMany(pt => Enumerable.Range(-3, 7).Select(dx => Math.Clamp(pt.X + dx, 0, width - 1)).Select(x => steepRifts.GetShoulderUpliftMask(x, pt.Y)))
+            .Max();
+        var aulacogenMaxShoulder = aulacogens
+            .SelectMany(p => p.AxisPoints)
+            .Where(pt => Math.Abs(pt.X - 45) > 6)
+            .Select(pt => steepRifts.GetShoulderUpliftMask(pt.X, pt.Y))
+            .DefaultIfEmpty(0.0)
+            .Max();
+
+        Assert.True(activeRiftMaxShoulder > 0.25, $"Expected active rift shoulder uplift > 0.25, got {activeRiftMaxShoulder:F3}.");
+        Assert.True(aulacogenMaxShoulder < activeRiftMaxShoulder * 0.65,
+            $"Expected decayed aulacogen shoulder ({aulacogenMaxShoulder:F3}) << active rift shoulder ({activeRiftMaxShoulder:F3}).");
+    }
+
+    [Fact]
+    public void SedimentaryBasinsKeepExposedShieldCoverThinAndExcludeActiveAlpineRidgesFromSags()
+    {
+        const int width = 96;
+        const int height = 48;
+        var mask = CreateSupercontinentMask(width, height);
+
+        // Two colliding continental plates meeting vertically at x = 48 to produce an Alpine collisional belt
+        // alongside interior craton shields and craton platforms.
+        var plates = new short[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+                plates[y * width + x] = x < width / 2 ? (short)1 : (short)2;
+        }
+
+        var syntheticPlates = new PlateDomainMap(width, height, plates,
+        [
+            new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Continental, (width / 2) * height, new GridPoint(width / 4, height / 2), new GridVector(1.0, 0.0), 1.0, 0.3, 1.0, null, false),
+            new PlateDomain(new TectonicPlateId(2), TectonicPlateKind.Continental, (width / 2) * height, new GridPoint(3 * width / 4, height / 2), new GridVector(-1.0, 0.0), 1.0, 0.3, 1.0, null, false)
+        ]);
+
+        var pipeline = MapGenerationPipelineBuilder.CreateDefault()
+            .ReplaceStage(MapStageIds.GeneratePlateDomains, new SyntheticPlateDomainsStage(syntheticPlates))
+            .Build();
+
+        var session = MapGenerationSession.Create(mask, new MapGenerationOptions
+        {
+            Seed = 411,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-80, 80), -40, 40),
+                Topology = GridTopologyKind.OpenRectangular,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                UseSphericalKinematics = false,
+                CratonCoverageFactor = 0.62,
+                ShieldExposureRatio = 0.35,
+                AncientFoldBeltDensity = 1.0
+            }
+        }, pipeline);
+
+        session.RunUntil(MapDataKeys.SedimentaryBasins);
+
+        var arch = session.CrustalArchitecture!;
+        var orogens = session.OrogenProvinces!;
+        var basins = session.SedimentaryBasins!;
+
+        AssertSedimentaryBasinInvariants(basins);
+
+        var shieldCellCount = 0;
+        var sagCellCount = 0;
+        var forelandCellCount = 0;
+        var alpineCrestCount = 0;
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var kind = basins.GetBasinKind(x, y);
+                var thickness = basins.GetSedimentThicknessKm(x, y);
+                var maturity = basins.GetThermalMaturity(x, y);
+
+                if (arch.IsCratonShield(x, y))
+                {
+                    shieldCellCount++;
+                    Assert.True(thickness < 0.5, $"Exposed shield cell ({x},{y}) must have cover < 0.5 km, got {thickness:F3} km.");
+                    Assert.Equal(SedimentaryBasinKind.None, kind);
+                    Assert.Equal(0, basins.GetBasinId(x, y));
+                    Assert.Equal(0.0, maturity);
+                }
+
+                if (orogens.GetEpoch(x, y) == OrogenicEpoch.Alpine && (orogens.GetStrength(x, y) >= 0.42 || orogens.GetAxis(x, y) >= 0.42))
+                {
+                    alpineCrestCount++;
+                    Assert.NotEqual(SedimentaryBasinKind.IntracratonicSag, kind);
+                    Assert.Equal(SedimentaryBasinKind.None, kind);
+                }
+
+                if (kind == SedimentaryBasinKind.IntracratonicSag)
+                {
+                    sagCellCount++;
+                    Assert.True(arch.IsCratonPlatform(x, y), $"IntracratonicSag at ({x},{y}) must lie on a craton platform.");
+                }
+                else if (kind == SedimentaryBasinKind.Foreland)
+                {
+                    forelandCellCount++;
+                }
+            }
+        }
+
+        Assert.True(shieldCellCount > 0, "Expected exposed craton shield cells.");
+        Assert.True(alpineCrestCount > 0, "Expected active Alpine collisional crest cells.");
+        Assert.True(sagCellCount > 0, "Expected IntracratonicSag basin cells on craton platforms.");
+        Assert.True(forelandCellCount > 0, "Expected Foreland basin cells flanking the collisional orogen.");
+
+        var orogenIds = orogens.Provinces.Select(p => p.Id).ToHashSet();
+        var forelandBasins = basins.Basins.Where(b => b.Kind == SedimentaryBasinKind.Foreland).ToArray();
+        Assert.NotEmpty(forelandBasins);
+        Assert.All(forelandBasins, b =>
+        {
+            Assert.True(b.RelatedOrogenId.HasValue && orogenIds.Contains(b.RelatedOrogenId.Value),
+                "Foreland basin must reference an existing OrogenProvince.");
+            Assert.True(b.MaxSedimentThicknessKm >= 1.0, $"Expected foreland thickness >= 1.0 km, got {b.MaxSedimentThicknessKm:F2}.");
+        });
+        Assert.Contains(forelandBasins, b => b.MaxSedimentThicknessKm >= 3.5);
+
+        // Intermontane pockets can form inside broad fold-belt saddles without sitting on sharp Alpine ridge crests.
+        var intermontaneBasins = basins.Basins.Where(b => b.Kind == SedimentaryBasinKind.Intermontane).ToArray();
+        Assert.NotEmpty(intermontaneBasins);
+        Assert.All(intermontaneBasins, b =>
+        {
+            Assert.True(b.RelatedOrogenId.HasValue && orogenIds.Contains(b.RelatedOrogenId.Value));
+            Assert.InRange(b.MaxSedimentThicknessKm, 0.9, 4.5);
+        });
+    }
+
+    [Fact]
+    public void SedimentaryBasinsGeneratePassiveMarginAncientForelandRiftAulacogenBackArcAndIntermontane()
+    {
+        const int width = 96;
+        const int height = 48;
+        // Two-continent mask with a deep eastern passive-margin bay on Continent 2 for aulacogens.
+        var land = new HashSet<GridPoint>();
+        for (var y = 6; y < 42; y++)
+        {
+            for (var x = 22; x < 42; x++)
+                land.Add(new GridPoint(x, y));
+            for (var x = 44; x < 82; x++)
+            {
+                if (x >= 72 && y >= 18 && y <= 29)
+                    continue; // Concave passive-margin bay for aulacogen.
+                land.Add(new GridPoint(x, y));
+            }
+        }
+
+        var mask = new MapMask(width, height, land);
+        var plates = new short[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+                plates[y * width + x] = x < 20 ? (short)1 : x < 56 ? (short)2 : (short)3;
+        }
+
+        var syntheticPlates = new PlateDomainMap(width, height, plates,
+        [
+            new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Oceanic, 20 * height, new GridPoint(10, 24), new GridVector(1.0, 0.0), 0.9, 1.0, 0.4, 140.0, false),
+            new PlateDomain(new TectonicPlateId(2), TectonicPlateKind.Continental, 36 * height, new GridPoint(38, 24), new GridVector(-0.3, 0.0), 0.85, 0.3, 1.0, null, false),
+            new PlateDomain(new TectonicPlateId(3), TectonicPlateKind.Continental, 40 * height, new GridPoint(76, 24), new GridVector(0.85, 0.0), 0.85, 0.3, 1.0, null, false)
+        ]);
+
+        var trenchPts = Enumerable.Range(6, 36).Select(y => new GridPoint(19, y)).ToArray();
+        var arcPts = Enumerable.Range(6, 36).Select(y => new GridPoint(24, y)).ToArray();
+        var riftPts = Enumerable.Range(8, 32).Select(y => new GridPoint(55, y)).ToArray();
+
+        var boundaries = new TectonicBoundaryMap(width, height,
+        [
+            new PlateBoundarySegment(
+                Id: 1,
+                PlateA: new TectonicPlateId(1),
+                PlateB: new TectonicPlateId(2),
+                Points: trenchPts,
+                Kind: BoundarySegmentKind.Subduction,
+                BoundaryMode: BoundaryMode.OceanContinentSubduction,
+                Convergence: 1.3,
+                Divergence: 0.0,
+                Shear: 0.0,
+                Activity: 0.95,
+                MeanOceanicAge: 135.0,
+                SubductingOceanicAge: 135.0,
+                SubductingPlate: new TectonicPlateId(1),
+                OverridingPlate: new TectonicPlateId(2),
+                SlabDipDegrees: 58.0,
+                SpreadingRate: null,
+                VolcanicArcPoints: arcPts),
+            new PlateBoundarySegment(
+                Id: 2,
+                PlateA: new TectonicPlateId(2),
+                PlateB: new TectonicPlateId(3),
+                Points: riftPts,
+                Kind: BoundarySegmentKind.ContinentalRift,
+                BoundaryMode: BoundaryMode.ContinentalRift,
+                Convergence: 0.0,
+                Divergence: 1.15,
+                Shear: 0.0,
+                Activity: 0.90,
+                MeanOceanicAge: null,
+                SubductingOceanicAge: null,
+                SubductingPlate: null,
+                OverridingPlate: null,
+                SlabDipDegrees: null,
+                SpreadingRate: 1.15,
+                VolcanicArcPoints: null)
+        ]);
+
+        var pipeline = MapGenerationPipelineBuilder.CreateDefault()
+            .ReplaceStage(MapStageIds.GeneratePlateDomains, new SyntheticPlateDomainsStage(syntheticPlates))
+            .ReplaceStage(MapStageIds.GenerateTectonicBoundaries, new SyntheticBoundariesStage(boundaries))
+            .Build();
+
+        var session = MapGenerationSession.Create(mask, new MapGenerationOptions
+        {
+            Seed = 421,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-80, 80), -40, 40),
+                Topology = GridTopologyKind.OpenRectangular,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                UseSphericalKinematics = false,
+                CratonCoverageFactor = 0.55,
+                ShieldExposureRatio = 0.25,
+                AncientFoldBeltDensity = 1.2,
+                RiftChance = 0.90
+            }
+        }, pipeline);
+
+        session.RunUntil(MapDataKeys.SedimentaryBasins);
+        var basins = session.SedimentaryBasins!;
+        var rifts = session.RiftProvinces!;
+        var orogens = session.OrogenProvinces!;
+
+        AssertSedimentaryBasinInvariants(basins);
+
+        var riftIds = rifts.Provinces.Select(p => p.Id).ToHashSet();
+        var orogenIds = orogens.Provinces.Select(p => p.Id).ToHashSet();
+
+        var passiveMargins = basins.Basins.Where(b => b.Kind == SedimentaryBasinKind.PassiveMargin).ToArray();
+        var riftGrabens = basins.Basins.Where(b => b.Kind == SedimentaryBasinKind.RiftGraben).ToArray();
+        var aulacogens = basins.Basins.Where(b => b.Kind == SedimentaryBasinKind.Aulacogen).ToArray();
+        var backArcs = basins.Basins.Where(b => b.Kind == SedimentaryBasinKind.BackArc).ToArray();
+        var forelands = basins.Basins.Where(b => b.Kind == SedimentaryBasinKind.Foreland).ToArray();
+
+        Assert.NotEmpty(passiveMargins);
+        Assert.Contains(passiveMargins, b => b.MaxSedimentThicknessKm >= 2.5 && b.MaxSedimentThicknessKm <= 12.5);
+
+        Assert.NotEmpty(riftGrabens);
+        Assert.All(riftGrabens, b => Assert.True(b.RelatedRiftId.HasValue && riftIds.Contains(b.RelatedRiftId.Value)));
+        Assert.Contains(riftGrabens, b => b.MaxSedimentThicknessKm >= 3.0);
+
+        Assert.NotEmpty(aulacogens);
+        Assert.All(aulacogens, b => Assert.True(b.RelatedRiftId.HasValue && riftIds.Contains(b.RelatedRiftId.Value)));
+        Assert.Contains(aulacogens, b => b.MaxSedimentThicknessKm >= 3.0 && b.AgeMa >= 150.0);
+
+        Assert.NotEmpty(backArcs);
+        Assert.Contains(backArcs, b => b.MaxSedimentThicknessKm >= 2.0);
+
+        Assert.NotEmpty(forelands);
+        Assert.All(forelands, b => Assert.True(b.RelatedOrogenId.HasValue && orogenIds.Contains(b.RelatedOrogenId.Value)));
+        // Verify ancient (pre-Alpine) fold belts also generate foreland basins!
+        var ancientOrogenIds = orogens.Provinces.Where(p => p.Epoch != OrogenicEpoch.Alpine).Select(p => p.Id).ToHashSet();
+        Assert.NotEmpty(ancientOrogenIds);
+        Assert.Contains(forelands, b => b.RelatedOrogenId.HasValue && ancientOrogenIds.Contains(b.RelatedOrogenId.Value));
+    }
+
+    [Fact]
+    public void SedimentaryBasinsThermalMaturityRespondsToBurialDepthAndDepthFactor()
+    {
+        // Validation rejects negative SedimentaryBasinDepthFactor.
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TectonicPlateGenerationOptions { SedimentaryBasinDepthFactor = -0.1 }.Validate());
+
+        // Pipeline scaling test on a real multi-continent mask.
+        var mask = CreateTwoContinentGlobeMask(80, 40);
+        SedimentaryBasinMap RunFactor(double factor)
+        {
+            var session = MapGenerationSession.Create(mask, new MapGenerationOptions
+            {
+                Seed = 433,
+                TectonicPlates = new TectonicPlateGenerationOptions
+                {
+                    PlateCount = 8,
+                    MinPlateSize = 20,
+                    SedimentaryBasinDepthFactor = factor
+                }
+            });
+            session.RunUntil(MapDataKeys.SedimentaryBasins);
+            return session.SedimentaryBasins!;
+        }
+
+        var zeroBasins = RunFactor(0.0);
+        var shallowBasins = RunFactor(0.5);
+        var normalBasins = RunFactor(1.0);
+        var deepBasins = RunFactor(1.5);
+
+        Assert.Empty(zeroBasins.Basins);
+        Assert.All(zeroBasins.SedimentThicknessKmSpan.ToArray(), v => Assert.Equal(0.0, v));
+
+        Assert.NotEmpty(shallowBasins.Basins);
+        Assert.NotEmpty(normalBasins.Basins);
+        Assert.NotEmpty(deepBasins.Basins);
+
+        AssertSedimentaryBasinInvariants(normalBasins);
+
+        var shallowMax = shallowBasins.SedimentThicknessKmSpan.ToArray().Max();
+        var normalMax = normalBasins.SedimentThicknessKmSpan.ToArray().Max();
+        var deepMax = deepBasins.SedimentThicknessKmSpan.ToArray().Max();
+        Assert.True(normalMax > shallowMax * 1.4, $"Expected normalMax ({normalMax:F2}) > shallowMax ({shallowMax:F2}).");
+        Assert.True(deepMax > normalMax * 1.2, $"Expected deepMax ({deepMax:F2}) > normalMax ({normalMax:F2}).");
+
+        // Deeper burial must strictly increase mean thermal maturity across basin cells.
+        double MeanBasinMaturity(SedimentaryBasinMap map)
+        {
+            var sum = 0.0;
+            var count = 0;
+            var ids = map.BasinIdSpan;
+            var mat = map.ThermalMaturitySpan;
+            for (var i = 0; i < ids.Length; i++)
+            {
+                if (ids[i] > 0)
+                {
+                    sum += mat[i];
+                    count++;
+                }
+            }
+
+            return count == 0 ? 0.0 : sum / count;
+        }
+
+        var shallowMat = MeanBasinMaturity(shallowBasins);
+        var normalMat = MeanBasinMaturity(normalBasins);
+        var deepMat = MeanBasinMaturity(deepBasins);
+        Assert.True(shallowMat < normalMat && normalMat < deepMat,
+            $"Expected maturity to increase monotonically with depth factor: shallow={shallowMat:F3}, normal={normalMat:F3}, deep={deepMat:F3}.");
+
+        // Normal Earth-like basins should span both immature/oil and mature hydrocarbon windows.
+        var normalMaturities = normalBasins.ThermalMaturitySpan.ToArray();
+        Assert.Contains(normalMaturities, m => m > 0.05 && m <= 0.35);
+        Assert.Contains(normalMaturities, m => m >= 0.35 && m <= 0.85);
+    }
+
+    [Fact]
+    public void SedimentaryBasinsAndRiftProvincesAreDeterministicIdempotentAndCropCleanly()
+    {
+        var mask = CreateTwoContinentGlobeMask(80, 40);
+        var options = new MapGenerationOptions
+        {
+            Seed = 447,
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 8,
+                MinPlateSize = 20,
+                RiftChance = 0.75
+            }
+        };
+
+        var first = MapGenerationSession.Create(mask, options);
+        first.RunUntil(MapDataKeys.TectonicPlates);
+        var second = MapGenerationSession.Create(mask, options);
+        second.RunUntil(MapDataKeys.TectonicPlates);
+
+        Assert.NotNull(first.TectonicPlates!.SedimentaryBasins);
+        AssertSedimentaryBasinsEqual(first.SedimentaryBasins!, second.SedimentaryBasins!);
+        Assert.True(first.RiftProvinces!.RiftInfluenceSpan.SequenceEqual(second.RiftProvinces!.RiftInfluenceSpan));
+        Assert.True(first.RiftProvinces.GrabenMaskSpan.SequenceEqual(second.RiftProvinces.GrabenMaskSpan));
+        Assert.True(first.RiftProvinces.ShoulderUpliftMaskSpan.SequenceEqual(second.RiftProvinces.ShoulderUpliftMaskSpan));
+        Assert.True(first.RiftProvinces.HeatFlowMaskSpan.SequenceEqual(second.RiftProvinces.HeatFlowMaskSpan));
+
+        // Idempotent stage regeneration.
+        var snapshotBasinIds = first.SedimentaryBasins!.BasinIdSpan.ToArray();
+        var snapshotThickness = first.SedimentaryBasins.SedimentThicknessKmSpan.ToArray();
+        var snapshotMaturity = first.SedimentaryBasins.ThermalMaturitySpan.ToArray();
+        first.Regenerate(MapDataKeys.RiftProvinces);
+        first.RunUntil(MapDataKeys.SedimentaryBasins);
+        Assert.Equal(snapshotBasinIds, first.SedimentaryBasins!.BasinIdSpan.ToArray());
+        Assert.Equal(snapshotThickness, first.SedimentaryBasins.SedimentThicknessKmSpan.ToArray());
+        Assert.Equal(snapshotMaturity, first.SedimentaryBasins.ThermalMaturitySpan.ToArray());
+
+        // Halo cropping preserves exact requested bounds and valid cropped basin metadata.
+        var requested = new RequestedDomain(6, 4, 48, 24);
+        var working = WorkingDomain.ForRequested(requested, 6);
+        var source = new DelegateMapMaskSource(window => new MapMask(
+            window,
+            Enumerable.Range(0, window.Height)
+                .SelectMany(y => Enumerable.Range(0, window.Width).Select(x => new GridPoint(x, y)))
+                .Where(p => p.X >= 8 && p.X < window.Width - 8 && p.Y >= 5 && p.Y < window.Height - 5)
+                .ToHashSet()));
+        var croppedMap = new MapGenerator().Generate(MapGenerationRequest.Automatic(
+            requested,
+            working,
+            source,
+            new MapGenerationOptions
+            {
+                Seed = 447,
+                WorldSeed = 447,
+                Spatial = new MapSpatialOptions
+                {
+                    Coverage = MapCoverage.Regional(new LongitudeInterval(-40, 40), -20, 20),
+                    Topology = GridTopologyKind.OpenRectangular
+                },
+                TectonicPlates = new TectonicPlateGenerationOptions
+                {
+                    PlateCount = 6,
+                    MinPlateSize = 20
+                }
+            }));
+        var croppedBasins = croppedMap.TectonicPlates!.SedimentaryBasins!;
+
+        Assert.Equal(requested.Width, croppedBasins.Width);
+        Assert.Equal(requested.Height, croppedBasins.Height);
+        AssertSedimentaryBasinInvariants(croppedBasins);
+
+        // Edge case: all-ocean mask produces zero continental basins (only oceanic BackArc behind ocean-ocean arcs, if any).
+        var oceanSession = MapGenerationSession.Create(new MapMask(32, 16, new HashSet<GridPoint>()), options);
+        oceanSession.RunUntil(MapDataKeys.SedimentaryBasins);
+        Assert.All(oceanSession.SedimentaryBasins!.Basins, b => Assert.Equal(SedimentaryBasinKind.BackArc, b.Kind));
+        AssertSedimentaryBasinInvariants(oceanSession.SedimentaryBasins);
+    }
+
+    private static void AssertSedimentaryBasinInvariants(SedimentaryBasinMap map)
+    {
+        var basinById = map.Basins.ToDictionary(b => b.Id);
+        var observedCounts = new Dictionary<int, int>();
+
+        for (var y = 0; y < map.Height; y++)
+        {
+            for (var x = 0; x < map.Width; x++)
+            {
+                var id = map.GetBasinId(x, y);
+                var kind = map.GetBasinKind(x, y);
+                var thickness = map.GetSedimentThicknessKm(x, y);
+                var age = map.GetBasinAgeMa(x, y);
+                var maturity = map.GetThermalMaturity(x, y);
+
+                Assert.True(double.IsFinite(thickness) && thickness >= 0.0, $"Invalid thickness {thickness} at ({x},{y}).");
+                Assert.True(double.IsFinite(maturity) && maturity >= 0.0 && maturity <= 1.0, $"Invalid maturity {maturity} at ({x},{y}).");
+
+                if (id > 0)
+                {
+                    Assert.True(basinById.TryGetValue(id, out var basin), $"Raster references unknown basin ID {id}.");
+                    Assert.NotEqual(SedimentaryBasinKind.None, kind);
+                    Assert.Equal(basin!.Kind, kind);
+                    Assert.True(thickness > 0.0, $"Basin cell ({x},{y}) must have positive thickness.");
+                    Assert.True(double.IsFinite(age) && age > 0.0, $"Basin cell ({x},{y}) must have finite positive age.");
+                    observedCounts[id] = observedCounts.GetValueOrDefault(id) + 1;
+                }
+                else
+                {
+                    Assert.Equal(SedimentaryBasinKind.None, kind);
+                    Assert.True(double.IsNaN(age), $"Non-basin cell ({x},{y}) must have NaN age.");
+                }
+            }
+        }
+
+        foreach (var basin in map.Basins)
+        {
+            Assert.True(basin.Id > 0);
+            Assert.NotEqual(SedimentaryBasinKind.None, basin.Kind);
+            Assert.True(basin.CellCount > 0);
+            Assert.Equal(basin.CellCount, observedCounts.GetValueOrDefault(basin.Id));
+            Assert.InRange(basin.MeanThermalMaturity, 0.0, 1.0);
+            Assert.True(basin.MaxSedimentThicknessKm > 0.0);
+            Assert.Equal(basin.Id, map.GetBasinId(basin.Centroid));
+        }
+    }
+
+    private static void AssertSedimentaryBasinsEqual(SedimentaryBasinMap expected, SedimentaryBasinMap actual)
+    {
+        Assert.Equal(expected.Width, actual.Width);
+        Assert.Equal(expected.Height, actual.Height);
+        Assert.Equal(expected.Basins, actual.Basins);
+        Assert.True(expected.BasinIdSpan.SequenceEqual(actual.BasinIdSpan));
+        Assert.True(expected.BasinKindSpan.SequenceEqual(actual.BasinKindSpan));
+        Assert.True(expected.SedimentThicknessKmSpan.SequenceEqual(actual.SedimentThicknessKmSpan));
+        Assert.True(expected.BasinAgeMaSpan.SequenceEqual(actual.BasinAgeMaSpan));
+        Assert.True(expected.ThermalMaturitySpan.SequenceEqual(actual.ThermalMaturitySpan));
     }
 
     private static void AssertOrogenRasterInvariants(OrogenProvinceMap orogens)

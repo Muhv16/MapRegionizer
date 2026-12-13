@@ -435,6 +435,7 @@ internal static class GeneratedMapCropper
             OrogenProvinces = CropOrogenProvinces(source.OrogenProvinces, context, requested),
             RiftProvinces = CropRiftProvinces(source.RiftProvinces, context, requested),
             CrustalArchitecture = CropCrustalArchitecture(source.CrustalArchitecture, context, requested),
+            SedimentaryBasins = CropSedimentaryBasins(source.SedimentaryBasins, context, requested),
             Boundaries = source.Boundaries
                 .Select(boundary => boundary with
                 {
@@ -735,6 +736,84 @@ internal static class GeneratedMapCropper
             Crop(source.ShoulderUpliftMaskSpan, source.Width, arrays),
             Crop(source.HeatFlowMaskSpan, source.Width, arrays),
             Crop(source.BreakupMaskSpan, source.Width, arrays));
+    }
+
+    private static SedimentaryBasinMap? CropSedimentaryBasins(SedimentaryBasinMap? source, MapGenerationContext context, RequestedDomain requested)
+    {
+        if (source is null)
+            return null;
+
+        var arrays = CropOffsets(source.Width, source.Height, context, requested);
+        var basinId = Crop(source.BasinIdSpan, source.Width, arrays);
+        var basinKind = Crop(source.BasinKindSpan, source.Width, arrays);
+        var thicknessKm = Crop(source.SedimentThicknessKmSpan, source.Width, arrays);
+        var ageMa = Crop(source.BasinAgeMaSpan, source.Width, arrays);
+        var maturity = Crop(source.ThermalMaturitySpan, source.Width, arrays);
+
+        var cellCounts = new Dictionary<int, int>();
+        var maxThickness = new Dictionary<int, double>();
+        var maturitySums = new Dictionary<int, double>();
+        var firstCell = new Dictionary<int, GridPoint>();
+
+        for (var y = 0; y < requested.Height; y++)
+        {
+            var rowOffset = y * requested.Width;
+            for (var x = 0; x < requested.Width; x++)
+            {
+                var idx = rowOffset + x;
+                var id = basinId[idx];
+                if (id <= 0)
+                    continue;
+
+                cellCounts[id] = cellCounts.GetValueOrDefault(id) + 1;
+                var t = thicknessKm[idx];
+                if (!maxThickness.TryGetValue(id, out var existingMax) || t > existingMax)
+                    maxThickness[id] = t;
+                maturitySums[id] = maturitySums.GetValueOrDefault(id) + maturity[idx];
+                firstCell.TryAdd(id, new GridPoint(x, y));
+            }
+        }
+
+        var basins = source.Basins
+            .Where(basin => cellCounts.ContainsKey(basin.Id))
+            .Select(basin =>
+            {
+                var count = cellCounts[basin.Id];
+                var centroid = IsInside(basin.Centroid, arrays.OffsetX, arrays.OffsetY, requested)
+                    ? Translate(basin.Centroid, arrays.OffsetX, arrays.OffsetY)
+                    : firstCell[basin.Id];
+                return basin with
+                {
+                    CellCount = count,
+                    MaxSedimentThicknessKm = maxThickness[basin.Id],
+                    MeanThermalMaturity = Math.Clamp(maturitySums[basin.Id] / count, 0.0, 1.0),
+                    Centroid = centroid
+                };
+            })
+            .ToArray();
+
+        var survivingIds = basins.Select(b => b.Id).ToHashSet();
+        for (var i = 0; i < basinId.Length; i++)
+        {
+            if (basinId[i] > 0 && !survivingIds.Contains(basinId[i]))
+            {
+                basinId[i] = 0;
+                basinKind[i] = (byte)SedimentaryBasinKind.None;
+                thicknessKm[i] = 0.0;
+                ageMa[i] = double.NaN;
+                maturity[i] = 0.0;
+            }
+        }
+
+        return new SedimentaryBasinMap(
+            requested.Width,
+            requested.Height,
+            basins,
+            basinId,
+            basinKind,
+            thicknessKm,
+            ageMa,
+            maturity);
     }
 
     private static CrustalArchitectureMap? CropCrustalArchitecture(CrustalArchitectureMap? source, MapGenerationContext context, RequestedDomain requested)
