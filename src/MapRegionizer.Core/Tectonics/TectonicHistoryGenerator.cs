@@ -506,13 +506,31 @@ internal sealed class TectonicHistoryGenerator
                 lineamentId));
         }
 
-        for (var i = 0; i < marginSutures.Length; i++)
+        // Measure the width and size of each outer margin block so narrow rifted craton edges never turn into
+        // fake 360° concentric coastal fold belts; only genuinely wide accretionary margins host ancient arc belts.
+        var marginBlockStats = ComputeMarginBlockStats(mask, architecture, topology, rows);
+        var minMarginSpanKm = Math.Max(meanCellKm * 2.5, 220.0);
+        var qualifyingMarginSutures = marginSutures
+            .Where(s => marginBlockStats.TryGetValue(s.BlockB, out var st) && st.CellCount >= 10 && st.MaxSpanKm >= minMarginSpanKm)
+            .OrderByDescending(s => marginBlockStats[s.BlockB].MaxSpanKm * Math.Sqrt(Math.Max(1, s.Points.Count)))
+            .ThenBy(s => s.Id)
+            .ToArray();
+        var marginKeepFraction = Math.Clamp(0.58 * effectiveDensity, 0.0, 0.92);
+        var keptMarginCount = 0;
+
+        for (var i = 0; i < qualifyingMarginSutures.Length; i++)
         {
-            var suture = marginSutures[i];
-            if (effectiveDensity < 1.0 && i > 0 && _random.NextDouble() > effectiveDensity)
+            var suture = qualifyingMarginSutures[i];
+            var keepRoll = TectonicNoise.Hash01(suture.BlockA, suture.BlockB, unchecked(spatialNoiseSeed ^ 0x4E11));
+            var mustKeepFirst = keptMarginCount == 0 && i == 0 && effectiveDensity >= 0.45;
+            if (!mustKeepFirst && keepRoll > marginKeepFraction)
                 continue;
 
-            var epoch = marginEpochPool[i % marginEpochPool.Length];
+            var beltPoints = TrimClosedPerimeterRing(suture.Points, topology, unchecked(spatialNoiseSeed ^ (suture.Id * 313)));
+            if (beltPoints.Count < 3)
+                continue;
+
+            var epoch = marginEpochPool[keptMarginCount % marginEpochPool.Length];
             var ageMa = SampleAgeInEpoch(epoch, options.HistoryDepth);
             var actualEpoch = TectonicChronology.EpochFromAge(ageMa);
             var style = actualEpoch == OrogenicEpoch.Mesozoic && _random.NextDouble() < 0.35
@@ -522,19 +540,19 @@ internal sealed class TectonicHistoryGenerator
             var lineamentIntensity = Math.Clamp(intensity * TectonicChronology.ReliefDecayForAge(ageMa), 0.08, 0.65);
             var lineamentId = nextLineamentId++;
 
-            lineaments.Add(new TectonicLineament(lineamentId, TectonicFeatureKind.Orogen, suture.Points, ageMa, lineamentIntensity));
+            lineaments.Add(new TectonicLineament(lineamentId, TectonicFeatureKind.Orogen, beltPoints, ageMa, lineamentIntensity));
             events.Add(new TectonicEvent(
                 nextEventId++,
                 TectonicEventKind.TerraneAccretion,
-                suture.Points[suture.Points.Count / 2],
+                beltPoints[beltPoints.Count / 2],
                 ageMa,
-                Math.Max(2.0, suture.Points.Count * 0.30),
+                Math.Max(2.0, beltPoints.Count * 0.30),
                 intensity));
 
             result.Add(new DatedPaleoSuture(
                 nextDatedId++,
                 suture.Id,
-                suture.Points,
+                beltPoints,
                 actualEpoch,
                 style,
                 ageMa,
@@ -545,6 +563,8 @@ internal sealed class TectonicHistoryGenerator
             var marginBlockId = suture.BlockB;
             if (!marginBlockInnerAge.TryGetValue(marginBlockId, out var existingAge) || ageMa < existingAge)
                 marginBlockInnerAge[marginBlockId] = ageMa;
+
+            keptMarginCount++;
         }
 
         // Generate outer younger accretionary belts inside wide continental margin blocks to reproduce
@@ -617,14 +637,18 @@ internal sealed class TectonicHistoryGenerator
             list.Add(idx);
         }
 
-        var minWidthKm = meanCellKm * 3.0;
+        var minWidthKm = Math.Max(meanCellKm * 4.8, 460.0);
+        var outerSelectThreshold = Math.Clamp(0.45 * effectiveDensity, 0.0, 0.85);
         foreach (var (blockId, cells) in blockCells.OrderBy(kv => kv.Key))
         {
-            if (cells.Count < 24)
+            if (cells.Count < 42)
                 continue;
 
             var innerAgeMa = marginBlockInnerAge[blockId];
-            if (innerAgeMa <= 130.0)
+            if (innerAgeMa <= 150.0)
+                continue;
+
+            if (TectonicNoise.Hash01(blockId, cells.Count, unchecked(spatialNoiseSeed ^ 0x5B29)) > outerSelectThreshold)
                 continue;
 
             // Find the mid-margin contour where dCraton / (dCraton + dOcean) crosses ~0.52.
@@ -941,7 +965,15 @@ internal sealed class TectonicHistoryGenerator
             if (seg.Kind == BoundarySegmentKind.Subduction)
             {
                 foreach (var p in seg.Points)
+                {
                     trenchCells[p.Y * width + p.X] = true;
+                    // Mark immediate 4-neighbors so a diagonal plume integration step cannot tunnel over a 1-cell trench.
+                    foreach (var (dx, dy) in TectonicSpatialMath.CardinalOffsets)
+                    {
+                        if (topology.TryResolve(p, dx, dy, out var neighbor))
+                            trenchCells[neighbor.Y * width + neighbor.X] = true;
+                    }
+                }
             }
         }
 
@@ -1167,20 +1199,14 @@ internal sealed class TectonicHistoryGenerator
         if (cell == points[^1])
             return true;
 
-        // Subducted oceanic lithosphere terminates older parts of a hotspot chain at trenches.
+        // Subducted oceanic lithosphere and plate boundaries terminate older parts of a hotspot chain cleanly.
         if (trenchCells[cell.Y * width + cell.X])
             return false;
 
         if (plateDomains.GetPlate(cell) != homePlateId)
-        {
-            offPlateCells++;
-            if (offPlateCells > 2)
-                return false;
-        }
-        else
-        {
-            offPlateCells = 0;
-        }
+            return false;
+
+        offPlateCells = 0;
 
         if (!visited.Add(cell))
             return true;
@@ -1249,7 +1275,7 @@ internal sealed class TectonicHistoryGenerator
                 ? Math.Clamp((int)Math.Round((0.8 + majorContinents.Length * 0.75) * profile.LipDensityScale), 1, 4)
                 : 0;
             targetOceanicPlateaus = hasDeepOcean
-                ? Math.Clamp((int)Math.Round(1.4 * profile.LipDensityScale), 1, 3)
+                ? Math.Clamp((int)Math.Round(1.8 * profile.LipDensityScale), 1, 4)
                 : 0;
             targetKimberlites = thickCratons.Length > 0
                 ? Math.Clamp((int)Math.Round(thickCratons.Length * 0.65 * (profile.EpochAgeBias >= 0 ? 1.25 : 0.90)), 1, 4)
@@ -1294,8 +1320,8 @@ internal sealed class TectonicHistoryGenerator
             isContinental: true,
             minAgeMa: 55.0,
             maxAgeMa: 360.0 * (0.55 + 0.45 * options.HistoryDepth),
-            minRadiusKm: 240.0,
-            maxRadiusKm: 620.0,
+            minRadiusKm: 320.0,
+            maxRadiusKm: 680.0,
             spatialContext,
             topology,
             rows,
@@ -1339,8 +1365,8 @@ internal sealed class TectonicHistoryGenerator
             isContinental: false,
             minAgeMa: 35.0,
             maxAgeMa: 165.0,
-            minRadiusKm: 220.0,
-            maxRadiusKm: 560.0,
+            minRadiusKm: 280.0,
+            maxRadiusKm: 620.0,
             spatialContext,
             topology,
             rows,
@@ -1860,6 +1886,77 @@ internal sealed class TectonicHistoryGenerator
         }
 
         return count;
+    }
+
+    private static Dictionary<int, (int CellCount, double MaxSpanKm)> ComputeMarginBlockStats(
+        MapMask mask,
+        CrustalArchitectureMap architecture,
+        IGridTopology topology,
+        CellMetricRow[] rows)
+    {
+        var width = mask.Width;
+        var height = mask.Height;
+        var distFromCratonKm = TectonicSpatialMath.ComputeWeightedDistanceKm(
+            width,
+            height,
+            topology,
+            rows,
+            idx => architecture.GetCratonId(idx % width, idx / width) > 0);
+
+        var stats = new Dictionary<int, (int CellCount, double MaxSpanKm)>();
+        for (var y = 0; y < height; y++)
+        {
+            var rowOffset = y * width;
+            for (var x = 0; x < width; x++)
+            {
+                var pt = new GridPoint(x, y);
+                if (!mask.IsLand(pt) || architecture.GetCratonId(x, y) > 0)
+                    continue;
+
+                var blockId = architecture.GetContinentalBlockId(x, y);
+                if (blockId <= 0)
+                    continue;
+
+                var dCraton = distFromCratonKm[rowOffset + x];
+                var dOcean = architecture.GetDistanceToWaterKm(x, y);
+                var spanKm = double.IsFinite(dCraton) ? dCraton + dOcean : dOcean;
+
+                if (stats.TryGetValue(blockId, out var existing))
+                    stats[blockId] = (existing.CellCount + 1, Math.Max(existing.MaxSpanKm, spanKm));
+                else
+                    stats[blockId] = (1, spanKm);
+            }
+        }
+
+        return stats;
+    }
+
+    private static IReadOnlyList<GridPoint> TrimClosedPerimeterRing(
+        IReadOnlyList<GridPoint> points,
+        IGridTopology topology,
+        int seed)
+    {
+        if (points.Count < 14)
+            return points;
+
+        var first = points[0];
+        var last = points[^1];
+        var dx = GridTopologyMath.WrappedDeltaX(topology, last.X - first.X);
+        var dy = last.Y - first.Y;
+        var endGapSq = dx * dx + dy * dy;
+
+        // If a craton-to-margin suture closes nearly 360° around a craton, keep an authentic finite arcuate sector
+        // (~45%..65% of the loop) instead of a closed concentric ring.
+        if (endGapSq > 16.0)
+            return points;
+
+        var keepRatio = 0.45 + TectonicNoise.Hash01(first.X, last.Y, seed) * 0.20;
+        var keepCount = Math.Clamp((int)Math.Round(points.Count * keepRatio), 4, points.Count - 4);
+        var startOffset = (int)Math.Floor(TectonicNoise.Hash01(last.X, first.Y, seed ^ 0x135) * points.Count);
+        var arc = new GridPoint[keepCount];
+        for (var i = 0; i < keepCount; i++)
+            arc[i] = points[(startOffset + i) % points.Count];
+        return arc;
     }
 
     private static ProfileParameters ResolveProfileParameters(TectonicPlateGenerationOptions options) => options.PlanetProfile switch

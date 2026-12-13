@@ -146,6 +146,7 @@ internal sealed class TectonicFeatureGenerator
             height,
             topology,
             rows,
+            plateDomains,
             boundaries,
             meanCellKm,
             characteristicExtentKm,
@@ -245,6 +246,7 @@ internal sealed class TectonicFeatureGenerator
         int height,
         IGridTopology topology,
         CellMetricRow[] rows,
+        PlateDomainMap plateDomains,
         TectonicBoundaryMap boundaries,
         double meanCellKm,
         double characteristicExtentKm,
@@ -283,14 +285,14 @@ internal sealed class TectonicFeatureGenerator
                 case BoundaryMode.OceanContinentSubduction:
                     StampPolylineMax(segment.Points, trenchRadiusKm, strength, width, height, topology, rows, trenchField);
                     if (segment.VolcanicArcPoints is { Count: > 0 } arcPoints)
-                        StampPolylineMax(arcPoints, arcRadiusKm, strength, width, height, topology, rows, arcField);
+                        StampPolylineMax(arcPoints, arcRadiusKm, strength, width, height, topology, rows, arcField, plateDomains, segment.OverridingPlate);
                     break;
                 case BoundaryMode.ObliqueSubduction:
                 case BoundaryMode.AccretionaryBoundary:
                     StampPolylineMax(segment.Points, trenchRadiusKm, strength, width, height, topology, rows, trenchField);
                     StampPolylineMax(segment.Points, trenchRadiusKm, strength, width, height, topology, rows, obliqueTrenchField);
                     if (segment.VolcanicArcPoints is { Count: > 0 } obliqueArcPoints)
-                        StampPolylineMax(obliqueArcPoints, arcRadiusKm, strength * 0.90, width, height, topology, rows, arcField);
+                        StampPolylineMax(obliqueArcPoints, arcRadiusKm, strength * 0.90, width, height, topology, rows, arcField, plateDomains, segment.OverridingPlate);
                     break;
                 case BoundaryMode.ContinentContinentCollision:
                 case BoundaryMode.Transpression:
@@ -884,13 +886,15 @@ internal sealed class TectonicFeatureGenerator
         int height,
         IGridTopology topology,
         CellMetricRow[] rows,
-        double[] target)
+        double[] target,
+        PlateDomainMap? plateDomains = null,
+        TectonicPlateId? restrictToPlate = null)
     {
         if (points.Count == 0 || value <= 0.0 || radiusKm <= 0.0)
             return;
 
         foreach (var pt in points)
-            StampDiscMax(pt, radiusKm, value, width, height, topology, rows, target);
+            StampDiscMax(pt, radiusKm, value, width, height, topology, rows, target, plateDomains, restrictToPlate);
     }
 
     private static void StampDiscMax(
@@ -901,7 +905,9 @@ internal sealed class TectonicFeatureGenerator
         int height,
         IGridTopology topology,
         CellMetricRow[] rows,
-        double[] target)
+        double[] target,
+        PlateDomainMap? plateDomains = null,
+        TectonicPlateId? restrictToPlate = null)
     {
         if (value <= 0.0 || radiusKm <= 0.0)
             return;
@@ -916,6 +922,8 @@ internal sealed class TectonicFeatureGenerator
             for (var dx = -radiusX; dx <= radiusX; dx++)
             {
                 if (!topology.TryResolve(center, dx, dy, out var pt))
+                    continue;
+                if (restrictToPlate.HasValue && plateDomains is not null && plateDomains.GetPlate(pt) != restrictToPlate.Value)
                     continue;
 
                 var dKm = Math.Sqrt(dx * dx * stepX * stepX + dy * dy * stepY * stepY);

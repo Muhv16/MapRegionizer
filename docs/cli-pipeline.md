@@ -215,7 +215,7 @@ Output (stderr):
 - **managed** — bytes allocated on the .NET managed heap (`GC.GetTotalMemory`). Persistent growth here indicates objects held across stages.
 - **WS** — process working set (`Environment.WorkingSet`). OS-managed; negative values mean pages were trimmed/reclaimed.
 - **total** — cumulative managed / WS after the stage. Use this to identify the peak memory footprint.
-- **Phases**: `load mask` (image I/O), `generation` (the 18-stage pipeline), `artifacts` (image rendering + JSON/GeoJSON writes).
+- **Phases**: `load mask` (image I/O), `generation` (the default generation pipeline), `artifacts` (image rendering + JSON/GeoJSON writes).
 
 The most allocation-heavy stages are a good place to start optimising. On the `s1.png` smoke case at default resolution, `generateClimate`, `generateElevation`, `generateLakeLevels`, and `generateHydrology` typically account for the bulk of managed allocations.
 

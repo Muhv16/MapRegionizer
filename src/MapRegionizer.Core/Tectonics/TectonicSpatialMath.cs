@@ -55,6 +55,8 @@ internal readonly record struct CellMetricRow(
 internal static class TectonicSpatialMath
 {
     internal const double DefaultPlanetRadiusKm = 6371.0;
+    /// <summary>Shared reference oceanic half-spreading rate (km/Ma) for normalized divergence = 1.0.</summary>
+    internal const double CharacteristicHalfSpreadingKmPerMa = 32.0;
     private const double MinCosLatitude = 0.035; // ~2 degrees from pole keeps grid steps finite and well-conditioned.
     private const double DegreesToRadians = Math.PI / 180.0;
 

@@ -369,7 +369,15 @@ internal static class TectonicDiagnosticRenderer
                 return options.ActiveSubductionOrogenColor.ToRgba32();
             case TectonicProvinceKind.AncientFoldBelt:
                 {
-                    var epoch = orogens?.GetEpoch(x, y) ?? InferEpochFromAge(crustFields.GetLastOrogenyAge(x, y));
+                    var epoch = orogens?.GetEpoch(x, y) ?? OrogenicEpoch.None;
+                    if (epoch == OrogenicEpoch.None)
+                    {
+                        var fallbackAge = crustFields.GetLastOrogenyAge(x, y);
+                        if (double.IsNaN(fallbackAge))
+                            fallbackAge = crustFields.GetContinentalAge(x, y);
+                        epoch = InferEpochFromAge(fallbackAge);
+                    }
+
                     var color = epoch switch
                     {
                         OrogenicEpoch.Alpine => options.ActiveCollisionalOrogenColor.ToRgba32(),

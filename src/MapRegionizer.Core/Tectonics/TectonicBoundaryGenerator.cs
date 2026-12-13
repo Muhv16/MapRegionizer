@@ -18,7 +18,6 @@ internal sealed class TectonicBoundaryGenerator
     private const double PureShearDominanceRatio = 2.50;
     private const double ObliqueShearRatio = 0.65;
     private const double ObliqueMinShear = 0.15;
-    private const double CharacteristicHalfSpreadingKmPerMa = 38.0;
     private const double MaxOceanicAgeMa = 220.0;
     private const double MagmaGenerationDepthKm = 115.0;
 
@@ -88,6 +87,7 @@ internal sealed class TectonicBoundaryGenerator
             topology,
             rows,
             architecture,
+            plateDomains,
             provisionalSegments);
 
         // 4. Finalize segments: compute oceanic ages, subduction polarity, slab dip, spreading rate,
@@ -409,8 +409,8 @@ internal sealed class TectonicBoundaryGenerator
             var shear = Math.Abs(tangentMotion);
             var activity = Math.Max(Math.Max(convergence, divergence), shear * 0.85);
 
-            var sideAOceanic = IsSideOceanic(edge.CellA, domainA.Id, -nx, -ny, plateDomains, architecture, topology);
-            var sideBOceanic = IsSideOceanic(edge.CellB, domainB.Id, nx, ny, plateDomains, architecture, topology);
+            var sideAOceanic = IsSideOceanic(edge.CellA, domainA.Id, -nx, -ny, plateDomains, architecture, topology, rows);
+            var sideBOceanic = IsSideOceanic(edge.CellB, domainB.Id, nx, ny, plateDomains, architecture, topology, rows);
             var shelfAdjacent = architecture.GetBaseDomain(edge.CellA) is BaseCrustalDomainKind.ContinentalShelf or BaseCrustalDomainKind.ContinentalSlope
                 || architecture.GetBaseDomain(edge.CellB) is BaseCrustalDomainKind.ContinentalShelf or BaseCrustalDomainKind.ContinentalSlope;
 
@@ -441,32 +441,50 @@ internal sealed class TectonicBoundaryGenerator
         double inwardNy,
         PlateDomainMap plateDomains,
         CrustalArchitectureMap architecture,
-        IGridTopology topology)
+        IGridTopology topology,
+        CellMetricRow[] rows)
     {
         var domain = architecture.GetBaseDomain(cell);
-        if (domain == BaseCrustalDomainKind.DeepOcean)
-            return true;
         if (domain is BaseCrustalDomainKind.Craton or BaseCrustalDomainKind.ContinentalMargin or BaseCrustalDomainKind.InlandWater or BaseCrustalDomainKind.ContinentalShelf)
             return false;
 
-        // Cell is on the narrow ContinentalSlope transition: probe 1..2 cells inward into the same plate
-        // so margins running down the slope cleanly distinguish the oceanic side from the continental side.
-        for (var step = 1; step <= 2; step++)
+        // Trenches sit along the outer edge of ContinentalSlope or nearby DeepOcean. Probe physically inward
+        // along the overriding/margin plate up to ~820 km: if this plate hosts the adjacent continental shelf
+        // or landmass without crossing a plate boundary, this side is continental rather than oceanic.
+        var startDistToLandKm = architecture.GetDistanceToLandKm(cell);
+        if (domain == BaseCrustalDomainKind.DeepOcean && (!double.IsFinite(startDistToLandKm) || startDistToLandKm > 820.0))
+            return true;
+
+        var localStepKm = Math.Max(1.0, Math.Min(rows[cell.Y].StepXKm, rows[cell.Y].StepYKm));
+        var maxSteps = Math.Clamp((int)Math.Ceiling(820.0 / localStepKm), 4, 16);
+        var prevDistToLandKm = startDistToLandKm;
+
+        for (var step = 1; step <= maxSteps; step++)
         {
             var dx = (int)Math.Round(inwardNx * step);
             var dy = (int)Math.Round(inwardNy * step);
             if (dx == 0 && dy == 0)
                 continue;
             if (!topology.TryResolve(cell, dx, dy, out var probe))
-                continue;
+                break;
             if (plateDomains.GetPlate(probe) != plateId)
-                continue;
+                break;
 
             var probeDomain = architecture.GetBaseDomain(probe);
-            if (probeDomain == BaseCrustalDomainKind.DeepOcean)
-                return true;
             if (probeDomain is BaseCrustalDomainKind.Craton or BaseCrustalDomainKind.ContinentalMargin or BaseCrustalDomainKind.InlandWater or BaseCrustalDomainKind.ContinentalShelf)
                 return false;
+
+            var probeDistToLandKm = architecture.GetDistanceToLandKm(probe);
+            if (probeDomain == BaseCrustalDomainKind.DeepOcean &&
+                double.IsFinite(probeDistToLandKm) &&
+                probeDistToLandKm > 820.0 &&
+                probeDistToLandKm > prevDistToLandKm + localStepKm * 0.25)
+            {
+                return true;
+            }
+
+            if (double.IsFinite(probeDistToLandKm))
+                prevDistToLandKm = probeDistToLandKm;
         }
 
         return true;
@@ -736,17 +754,33 @@ internal sealed class TectonicBoundaryGenerator
         IGridTopology topology,
         CellMetricRow[] rows,
         CrustalArchitectureMap architecture,
+        PlateDomainMap plateDomains,
         List<ProvisionalSegment> segments)
     {
         var length = width * height;
         var baseDomains = architecture.BaseDomainSpan;
         var ridgeMask = new bool[length];
+        var trenchEdgeMask = new bool[length];
         var ridgeCount = 0;
         var spreadingRateSum = 0.0;
+        var hasLongMor = segments.Any(s => s.Mode is BoundaryMode.MidOceanRidge or BoundaryMode.BackArcSpreading && s.Edges.Count >= 4);
 
         foreach (var seg in segments)
         {
+            if (IsSubductionMode(seg.Mode))
+            {
+                foreach (var e in seg.Edges)
+                {
+                    trenchEdgeMask[e.Edge.CellA.Y * width + e.Edge.CellA.X] = true;
+                    trenchEdgeMask[e.Edge.CellB.Y * width + e.Edge.CellB.X] = true;
+                }
+
+                continue;
+            }
+
             if (seg.Mode is not (BoundaryMode.MidOceanRidge or BoundaryMode.BackArcSpreading))
+                continue;
+            if (hasLongMor && seg.Edges.Count < 4)
                 continue;
 
             foreach (var e in seg.Edges)
@@ -791,8 +825,8 @@ internal sealed class TectonicBoundaryGenerator
             return ages;
 
         var meanSpreading = Math.Clamp(spreadingRateSum / ridgeCount, 0.35, 2.2);
-        var halfRateKmPerMa = CharacteristicHalfSpreadingKmPerMa * meanSpreading;
-        var distFromRidgeKm = TectonicSpatialMath.ComputeWeightedDistanceKm(width, height, topology, rows, i => ridgeMask[i]);
+        var halfRateKmPerMa = TectonicSpatialMath.CharacteristicHalfSpreadingKmPerMa * meanSpreading;
+        var distFromRidgeKm = ComputeTrenchAwareOceanDistanceKm(width, height, topology, rows, plateDomains, ridgeMask, trenchEdgeMask);
 
         for (var i = 0; i < length; i++)
         {
@@ -801,12 +835,73 @@ internal sealed class TectonicBoundaryGenerator
                 continue;
 
             if (!double.IsFinite(distFromRidgeKm[i]))
+            {
+                // Subduction-isolated oceanic plate without a local MOR: mature oceanic lithosphere.
+                ages[i] = 95.0;
                 continue;
+            }
 
             ages[i] = Math.Clamp(distFromRidgeKm[i] / halfRateKmPerMa, 0.0, MaxOceanicAgeMa);
         }
 
         return ages;
+    }
+
+    private static double[] ComputeTrenchAwareOceanDistanceKm(
+        int width,
+        int height,
+        IGridTopology topology,
+        CellMetricRow[] rows,
+        PlateDomainMap plateDomains,
+        bool[] ridgeMask,
+        bool[] trenchEdgeMask)
+    {
+        var length = width * height;
+        var dist = new double[length];
+        Array.Fill(dist, double.PositiveInfinity);
+        var queue = new PriorityQueue<int, (double Dist, int Index)>();
+
+        for (var i = 0; i < length; i++)
+        {
+            if (!ridgeMask[i])
+                continue;
+
+            dist[i] = 0.0;
+            queue.Enqueue(i, (0.0, i));
+        }
+
+        while (queue.Count > 0)
+        {
+            queue.TryDequeue(out var currentIdx, out var prio);
+            if (prio.Dist > dist[currentIdx] + 1e-9)
+                continue;
+
+            var cx = currentIdx % width;
+            var cy = currentIdx / width;
+            var current = new GridPoint(cx, cy);
+            var currentPlate = plateDomains.GetPlate(cx, cy);
+
+            foreach (var (dx, dy) in TectonicSpatialMath.EightOffsets)
+            {
+                if (!topology.TryResolve(current, dx, dy, out var neighbor))
+                    continue;
+
+                var nIdx = neighbor.Y * width + neighbor.X;
+                var nPlate = plateDomains.GetPlate(neighbor);
+                // Do not propagate MOR spreading age backwards across convergent subduction trenches.
+                if (nPlate != currentPlate && (trenchEdgeMask[currentIdx] || trenchEdgeMask[nIdx]))
+                    continue;
+
+                var nextDist = prio.Dist + TectonicSpatialMath.StepCostKm(rows, cy, neighbor.Y, dx, dy);
+                if (nextDist >= dist[nIdx] - 1e-9)
+                    continue;
+
+                dist[nIdx] = nextDist;
+                queue.Enqueue(nIdx, (nextDist, nIdx));
+            }
+        }
+
+        return dist;
     }
 
     private static PlateBoundarySegment FinalizeSegment(
@@ -951,6 +1046,13 @@ internal sealed class TectonicBoundaryGenerator
         if (prov.OceanicFractionB > prov.OceanicFractionA + 0.15)
             return prov.Pair.B;
 
+        // Even when an active trench sits slightly offshore over transitional slope water, a pure Oceanic plate
+        // always subducts beneath a Continental or Mixed continental-margin plate rather than vice versa.
+        var kindRankA = domainA.Kind switch { TectonicPlateKind.Oceanic => 2, TectonicPlateKind.Mixed => 1, _ => 0 };
+        var kindRankB = domainB.Kind switch { TectonicPlateKind.Oceanic => 2, TectonicPlateKind.Mixed => 1, _ => 0 };
+        if (kindRankA != kindRankB)
+            return kindRankA > kindRankB ? prov.Pair.A : prov.Pair.B;
+
         // Ocean-ocean subduction: older (colder, denser) slab subducts beneath younger slab.
         if (meanAgeA.HasValue && meanAgeB.HasValue && Math.Abs(meanAgeA.Value - meanAgeB.Value) > 3.0)
             return meanAgeA.Value >= meanAgeB.Value ? prov.Pair.A : prov.Pair.B;
@@ -978,40 +1080,73 @@ internal sealed class TectonicBoundaryGenerator
         var overridingIsB = overridingPlate == pair.B;
         var sign = overridingIsB ? 1.0 : -1.0;
 
-        var arcPoints = new List<GridPoint>(edges.Count);
-        ReadOnlySpan<double> backtrackFractions = [1.0, 0.80, 0.60, 0.40, 0.20, 0.0];
+        var count = edges.Count;
+        var rawDx = new double[count];
+        var rawDy = new double[count];
+        var trenchCells = new GridPoint[count];
 
-        foreach (var e in edges)
+        for (var i = 0; i < count; i++)
         {
+            var e = edges[i];
             var trenchCell = overridingIsB ? e.Edge.CellB : e.Edge.CellA;
+            trenchCells[i] = trenchCell;
             var nOverrideX = e.NormalX * sign;
             var nOverrideY = e.NormalY * sign;
 
             var rowMetric = rows[trenchCell.Y];
-            var rawDx = (nOverrideX * arcOffsetKm) / rowMetric.StepXKm;
-            var rawDy = (nOverrideY * arcOffsetKm) / rowMetric.StepYKm;
-            var rawDist = Math.Sqrt(rawDx * rawDx + rawDy * rawDy);
+            var dx = (nOverrideX * arcOffsetKm) / rowMetric.StepXKm;
+            var dy = (nOverrideY * arcOffsetKm) / rowMetric.StepYKm;
+            var rawDist = Math.Sqrt(dx * dx + dy * dy);
 
-            double dxCells;
-            double dyCells;
             if (rawDist <= 1e-6)
             {
-                dxCells = nOverrideX;
-                dyCells = nOverrideY;
+                rawDx[i] = nOverrideX;
+                rawDy[i] = nOverrideY;
             }
             else
             {
-                var clampedDist = Math.Clamp(rawDist, 1.0, maxOffsetCells);
+                var clampedDist = Math.Clamp(rawDist, 1.2, maxOffsetCells);
                 var scale = clampedDist / rawDist;
-                dxCells = rawDx * scale;
-                dyCells = rawDy * scale;
+                rawDx[i] = dx * scale;
+                rawDy[i] = dy * scale;
+            }
+        }
+
+        // Smooth projected offset vectors along the trench polyline so curved corners and microplates
+        // produce coherent arcuate chains instead of jagged jumps or V-shaped prongs.
+        var smoothDx = new double[count];
+        var smoothDy = new double[count];
+        for (var i = 0; i < count; i++)
+        {
+            var sx = 0.0;
+            var sy = 0.0;
+            var wSum = 0.0;
+            for (var r = -2; r <= 2; r++)
+            {
+                var j = Math.Clamp(i + r, 0, count - 1);
+                var w = 3 - Math.Abs(r);
+                sx += rawDx[j] * w;
+                sy += rawDy[j] * w;
+                wSum += w;
             }
 
-            var resolvedArcCell = trenchCell;
+            smoothDx[i] = sx / wSum;
+            smoothDy[i] = sy / wSum;
+        }
+
+        var arcPoints = new List<GridPoint>(count);
+        ReadOnlySpan<double> backtrackFractions = [1.0, 0.85, 0.70, 0.55, 0.40, 0.25];
+
+        for (var i = 0; i < count; i++)
+        {
+            var trenchCell = trenchCells[i];
+            GridPoint? resolvedArcCell = null;
             foreach (var frac in backtrackFractions)
             {
-                var stepX = (int)Math.Round(dxCells * frac);
-                var stepY = (int)Math.Round(dyCells * frac);
+                var stepX = (int)Math.Round(smoothDx[i] * frac);
+                var stepY = (int)Math.Round(smoothDy[i] * frac);
+                if (stepX == 0 && stepY == 0)
+                    continue;
                 if (!topology.TryResolve(trenchCell, stepX, stepY, out var candidate))
                     continue;
 
@@ -1022,8 +1157,19 @@ internal sealed class TectonicBoundaryGenerator
                 }
             }
 
-            if (arcPoints.Count == 0 || arcPoints[^1] != resolvedArcCell)
-                arcPoints.Add(resolvedArcCell);
+            if (resolvedArcCell is { } pt && (arcPoints.Count == 0 || arcPoints[^1] != pt))
+                arcPoints.Add(pt);
+        }
+
+        // Fallback only for ultra-thin 1-cell plates so every subduction segment still publishes a valid overriding-plate arc.
+        if (arcPoints.Count == 0 && count > 0)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var pt = trenchCells[i];
+                if (plateDomains.GetPlate(pt) == overridingPlate && (arcPoints.Count == 0 || arcPoints[^1] != pt))
+                    arcPoints.Add(pt);
+            }
         }
 
         return arcPoints.ToArray();

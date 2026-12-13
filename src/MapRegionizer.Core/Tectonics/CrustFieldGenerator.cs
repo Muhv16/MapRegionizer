@@ -12,7 +12,6 @@ namespace MapRegionizer.Core.Tectonics;
 /// </summary>
 internal sealed class CrustFieldGenerator
 {
-    private const double CharacteristicHalfSpreadingKmPerMa = 25.0;
     private const double MaxOceanicAgeMa = 220.0;
     private const double KimberliteMinLithosphereKm = 160.0;
 
@@ -103,7 +102,7 @@ internal sealed class CrustFieldGenerator
             maxDistanceKm: activeMarginBandKm * 1.3);
 
         var (distToArcKm, arcActivityField, arcOceanicFlag) = BuildVolcanicArcFields(
-            width, height, topology, rows, boundaries,
+            width, height, topology, rows, plateDomains, boundaries,
             maxDistanceKm: Math.Max(activeMarginBandKm, arcVolcRadiusKm * 1.4));
 
         // Rasterize rift province provenance (kind & youngest age), greenstone belts, plume tracks, and LIPs.
@@ -117,11 +116,11 @@ internal sealed class CrustFieldGenerator
             mask, architecture, topology, rows, history, meanCellKm);
 
         var (lipIntensity, lipKind, lipMagmatism, lipAge) = RasterizeLargeIgneousProvinces(
-            mask, architecture, spatialContext, topology, rows, history, meanCellKm, spatialNoiseSeed);
+            mask, architecture, spatialContext, topology, rows, history, distToMorKm, morHalfWidthKm, meanCellKm, spatialNoiseSeed);
 
         // 1. Authoritative oceanic crust age from real MOR / BackArcSpreading segments (with medial-axis fallback).
         var rawOceanicAge = ComputeOceanicAgeFromRidges(
-            mask, architecture, boundaries, spatialContext, topology, rows, spatialNoiseSeed);
+            mask, architecture, plateDomains, boundaries, spatialContext, topology, rows, spatialNoiseSeed);
 
         // 2. Primary CrustKind & CoastalZoneKind + OphioliteIntensity.
         var baseDomains = architecture.BaseDomainSpan;
@@ -672,6 +671,7 @@ internal sealed class CrustFieldGenerator
     private static double[] ComputeOceanicAgeFromRidges(
         MapMask mask,
         CrustalArchitectureMap architecture,
+        PlateDomainMap plateDomains,
         TectonicBoundaryMap boundaries,
         MapSpatialContext? spatialContext,
         IGridTopology topology,
@@ -690,7 +690,7 @@ internal sealed class CrustFieldGenerator
 
         void EnqueueSeed(int idx, double spreadingNorm, double initialAge = 0.0)
         {
-            var rate = CharacteristicHalfSpreadingKmPerMa * Math.Clamp(spreadingNorm, 0.35, 2.4);
+            var rate = TectonicSpatialMath.CharacteristicHalfSpreadingKmPerMa * Math.Clamp(spreadingNorm, 0.35, 2.4);
             if (initialAge < age[idx] - 1e-9 || (Math.Abs(initialAge - age[idx]) <= 1e-9 && rate > localHalfRate[idx]))
             {
                 age[idx] = initialAge;
@@ -699,10 +699,34 @@ internal sealed class CrustFieldGenerator
             }
         }
 
+        // Build trench mask so MOR spreading ages never leak backwards across convergent subduction trenches.
+        var trenchEdgeMask = new bool[length];
+        var hasLongMor = boundaries.Segments.Any(s =>
+            s.BoundaryMode is BoundaryMode.MidOceanRidge or BoundaryMode.BackArcSpreading && s.Points.Count >= 4);
+
+        foreach (var seg in boundaries.Segments)
+        {
+            if (!IsSubductionMode(seg.BoundaryMode))
+                continue;
+
+            foreach (var pt in seg.Points)
+            {
+                trenchEdgeMask[pt.Y * width + pt.X] = true;
+                var ptPlate = plateDomains.GetPlate(pt);
+                foreach (var (dx, dy) in TectonicSpatialMath.CardinalOffsets)
+                {
+                    if (topology.TryResolve(pt, dx, dy, out var neighbor) && plateDomains.GetPlate(neighbor) != ptPlate)
+                        trenchEdgeMask[neighbor.Y * width + neighbor.X] = true;
+                }
+            }
+        }
+
         var morSeedCount = 0;
         foreach (var seg in boundaries.Segments)
         {
             if (seg.BoundaryMode is not (BoundaryMode.MidOceanRidge or BoundaryMode.BackArcSpreading))
+                continue;
+            if (hasLongMor && seg.Points.Count < 4)
                 continue;
 
             var spread = seg.SpreadingRate ?? Math.Max(0.35, seg.Divergence);
@@ -717,7 +741,7 @@ internal sealed class CrustFieldGenerator
             }
         }
 
-        // Run spreading-rate weighted Dijkstra across marine water cells.
+        // Run spreading-rate weighted Dijkstra across marine water cells while respecting subduction trenches.
         void RunDijkstra()
         {
             while (queue.Count > 0)
@@ -729,6 +753,7 @@ internal sealed class CrustFieldGenerator
                 var cx = currentIdx % width;
                 var cy = currentIdx / width;
                 var current = new GridPoint(cx, cy);
+                var currentPlate = plateDomains.GetPlate(cx, cy);
                 var rate = localHalfRate[currentIdx];
 
                 foreach (var (dx, dy) in TectonicSpatialMath.EightOffsets)
@@ -739,6 +764,10 @@ internal sealed class CrustFieldGenerator
                     var nIdx = neighbor.Y * width + neighbor.X;
                     var nDom = architecture.GetBaseDomain(neighbor);
                     if (nDom is BaseCrustalDomainKind.Craton or BaseCrustalDomainKind.ContinentalMargin or BaseCrustalDomainKind.InlandWater)
+                        continue;
+
+                    // Subduction trenches represent sharp age discontinuities between old subducting slabs and overriding plates.
+                    if (plateDomains.GetPlate(neighbor) != currentPlate && (trenchEdgeMask[currentIdx] || trenchEdgeMask[nIdx]))
                         continue;
 
                     var stepKm = TectonicSpatialMath.StepCostKm(rows, cy, neighbor.Y, dx, dy);
@@ -756,8 +785,8 @@ internal sealed class CrustFieldGenerator
         if (morSeedCount > 0)
             RunDijkstra();
 
-        // Fallback for ocean basins without a MOR segment (or disconnected oceanic seas):
-        // seed remaining infinite marine cells from OceanMedialAxisScore ridges or deepest ocean cells.
+        // Fallback for ocean basins cut off by subduction trenches or lacking a local MOR:
+        // seed remaining infinite marine cells from OceanMedialAxisScore ridges or deepest unreached ocean cells.
         var fallbackCount = 0;
         var medial = architecture.OceanMedialAxisScoreSpan;
         var distToLand = architecture.DistanceToLandKmSpan;
@@ -779,17 +808,17 @@ internal sealed class CrustFieldGenerator
                 deepestIdx = i;
             }
 
-            if (medial[i] >= 0.45)
+            if (medial[i] >= 0.48)
             {
-                // Non-MOR medial fallback starts mildly older (~12 Ma) so real MORs stay distinctly youngest.
-                EnqueueSeed(i, 0.90, morSeedCount == 0 ? 4.0 : 18.0);
+                // Non-MOR medial fallback starts as mature oceanic crust (~36 Ma) so real MORs stay distinctly youngest.
+                EnqueueSeed(i, 0.88, morSeedCount == 0 ? 4.0 : 36.0);
                 fallbackCount++;
             }
         }
 
         if (fallbackCount == 0 && deepestIdx >= 0)
         {
-            EnqueueSeed(deepestIdx, 0.85, 25.0);
+            EnqueueSeed(deepestIdx, 0.85, morSeedCount == 0 ? 15.0 : 48.0);
             fallbackCount++;
         }
 
@@ -1192,9 +1221,9 @@ internal sealed class CrustFieldGenerator
                 var intensity = Math.Max(riftHeat * 0.85, riftGraben * 0.72 + riftInfluence * 0.20) * scale;
                 Consider(MagmatismKind.TholeiiticRift, intensity, riftKind == RiftProvinceKind.Aulacogen ? 0.82 : 1.14);
             }
-            else if (riftKind == RiftProvinceKind.BackArcExtension)
+            else if (riftKind == RiftProvinceKind.BackArcExtension && (riftGraben >= 0.14 || riftInfluence >= 0.38))
             {
-                Consider(MagmatismKind.MidOceanRidge, Math.Max(riftHeat, riftGraben) * 0.72, 1.02);
+                Consider(MagmatismKind.MidOceanRidge, Math.Max(riftGraben * 1.25, riftInfluence * 0.76), 1.02);
             }
         }
 
@@ -1260,7 +1289,7 @@ internal sealed class CrustFieldGenerator
             if (cellCrust == CrustKind.Arc || distToArcKm <= arcCrustRadiusKm)
                 return TectonicProvinceKind.OceanicArc;
 
-            if (lipKind == LargeIgneousProvinceKind.OceanicPlateau && lipIntensity >= 0.35)
+            if (lipKind == LargeIgneousProvinceKind.OceanicPlateau && lipIntensity >= 0.28)
                 return TectonicProvinceKind.OceanicPlateau;
 
             if (basinKind == SedimentaryBasinKind.BackArc ||
@@ -1304,7 +1333,7 @@ internal sealed class CrustFieldGenerator
         if (basinKind == SedimentaryBasinKind.RiftGraben)
             return TectonicProvinceKind.ContinentalRift;
 
-        if (lipKind == LargeIgneousProvinceKind.ContinentalFloodBasalt && lipIntensity >= 0.38)
+        if (lipKind == LargeIgneousProvinceKind.ContinentalFloodBasalt && lipIntensity >= 0.28)
             return TectonicProvinceKind.LargeIgneousProvince;
 
         if (basinKind == SedimentaryBasinKind.Intermontane)
@@ -1352,12 +1381,15 @@ internal sealed class CrustFieldGenerator
             return TectonicProvinceKind.ActiveMargin;
 
         if (basinKind == SedimentaryBasinKind.PassiveMargin ||
-            (cellCoastal == CoastalZoneKind.PassiveMargin && distToWaterKm <= activeMarginBandKm))
+            cellCoastal == CoastalZoneKind.PassiveMargin ||
+            distToWaterKm <= activeMarginBandKm * 0.75)
         {
             return TectonicProvinceKind.PassiveMarginShelf;
         }
 
-        return TectonicProvinceKind.AncientFoldBelt;
+        return sedThickKm >= 0.35
+            ? TectonicProvinceKind.CratonPlatform
+            : TectonicProvinceKind.AncientFoldBelt;
     }
 
     private static double[] ComputeDistanceToBoundaryModesKm(
@@ -1395,6 +1427,7 @@ internal sealed class CrustFieldGenerator
         int height,
         IGridTopology topology,
         CellMetricRow[] rows,
+        PlateDomainMap plateDomains,
         TectonicBoundaryMap boundaries,
         double maxDistanceKm)
     {
@@ -1402,6 +1435,7 @@ internal sealed class CrustFieldGenerator
         var dist = Fill(length, double.PositiveInfinity);
         var activity = new double[length];
         var isOceanic = new bool[length];
+        var ownerPlate = new short[length];
         var queue = new PriorityQueue<int, (double Dist, int Index)>();
 
         foreach (var seg in boundaries.Segments)
@@ -1411,6 +1445,7 @@ internal sealed class CrustFieldGenerator
 
             var act = Math.Clamp(seg.Activity, 0.25, 1.3);
             var oceanArc = seg.BoundaryMode == BoundaryMode.OceanOceanSubduction;
+            var overridingId = seg.OverridingPlate.HasValue ? (short)seg.OverridingPlate.Value.Value : (short)0;
             foreach (var pt in arcPoints)
             {
                 var idx = pt.Y * width + pt.X;
@@ -1419,6 +1454,7 @@ internal sealed class CrustFieldGenerator
                     dist[idx] = 0.0;
                     activity[idx] = act;
                     isOceanic[idx] = oceanArc;
+                    ownerPlate[idx] = overridingId;
                     queue.Enqueue(idx, (0.0, idx));
                 }
             }
@@ -1433,10 +1469,13 @@ internal sealed class CrustFieldGenerator
             var cx = currentIdx % width;
             var cy = currentIdx / width;
             var current = new GridPoint(cx, cy);
+            var requiredPlate = ownerPlate[currentIdx];
 
             foreach (var (dx, dy) in TectonicSpatialMath.EightOffsets)
             {
                 if (!topology.TryResolve(current, dx, dy, out var neighbor))
+                    continue;
+                if (requiredPlate > 0 && plateDomains.GetPlate(neighbor).Value != requiredPlate)
                     continue;
 
                 var nIdx = neighbor.Y * width + neighbor.X;
@@ -1447,6 +1486,7 @@ internal sealed class CrustFieldGenerator
                 dist[nIdx] = nextDist;
                 activity[nIdx] = activity[currentIdx];
                 isOceanic[nIdx] = isOceanic[currentIdx];
+                ownerPlate[nIdx] = requiredPlate;
                 queue.Enqueue(nIdx, (nextDist, nIdx));
             }
         }
@@ -1470,7 +1510,6 @@ internal sealed class CrustFieldGenerator
         foreach (var province in riftProvinces.Provinces)
         {
             var radiusKm = Math.Max(meanCellKm * 1.5, province.BaseWidth * meanCellKm * 2.2);
-            var radiusY = Math.Max(1, (int)Math.Ceiling(radiusKm / Math.Max(1e-3, rows[height / 2].StepYKm)));
             var age = Math.Max(0.0, province.Age);
             var kindPriority = province.Kind == RiftProvinceKind.Aulacogen ? 0.72 : 1.0;
 
@@ -1479,6 +1518,7 @@ internal sealed class CrustFieldGenerator
                 var stepX = Math.Max(1e-3, rows[pt.Y].StepXKm);
                 var stepY = Math.Max(1e-3, rows[pt.Y].StepYKm);
                 var radiusX = Math.Min(width / 2, Math.Max(1, (int)Math.Ceiling(radiusKm / stepX)));
+                var radiusY = Math.Min(height / 2, Math.Max(1, (int)Math.Ceiling(radiusKm / stepY)));
 
                 for (var dy = -radiusY; dy <= radiusY; dy++)
                 {
@@ -1531,12 +1571,12 @@ internal sealed class CrustFieldGenerator
 
         foreach (var belt in belts)
         {
-            var radiusY = Math.Max(1, (int)Math.Ceiling(halfWidthKm / Math.Max(1e-3, rows[height / 2].StepYKm)));
             foreach (var pt in belt.Points)
             {
                 var stepX = Math.Max(1e-3, rows[pt.Y].StepXKm);
                 var stepY = Math.Max(1e-3, rows[pt.Y].StepYKm);
                 var radiusX = Math.Min(width / 2, Math.Max(1, (int)Math.Ceiling(halfWidthKm / stepX)));
+                var radiusY = Math.Min(height / 2, Math.Max(1, (int)Math.Ceiling(halfWidthKm / stepY)));
 
                 for (var dy = -radiusY; dy <= radiusY; dy++)
                 {
@@ -1641,6 +1681,8 @@ internal sealed class CrustFieldGenerator
         IGridTopology topology,
         CellMetricRow[] rows,
         TectonicHistory history,
+        double[] distToMorKm,
+        double morHalfWidthKm,
         double meanCellKm,
         int spatialNoiseSeed)
     {
@@ -1684,7 +1726,7 @@ internal sealed class CrustFieldGenerator
                         continue;
                     if (lip.Kind == LargeIgneousProvinceKind.ContinentalFloodBasalt && !isContinental && baseDom != BaseCrustalDomainKind.ContinentalShelf)
                         continue;
-                    if (lip.Kind == LargeIgneousProvinceKind.OceanicPlateau && isContinental)
+                    if (lip.Kind == LargeIgneousProvinceKind.OceanicPlateau && (isContinental || distToMorKm[idx] <= morHalfWidthKm))
                         continue;
 
                     var dKm = Math.Sqrt(dx * dx * stepX * stepX + dy * dy * stepY * stepY);

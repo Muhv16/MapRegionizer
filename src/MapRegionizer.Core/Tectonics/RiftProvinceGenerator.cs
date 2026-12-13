@@ -61,7 +61,7 @@ internal sealed class RiftProvinceGenerator
             if (segment.BoundaryMode is not (BoundaryMode.ContinentalRift or BoundaryMode.Transtension))
                 continue;
 
-            var runs = ExtractContinentalOrShelfRuns(mask, architecture, segment.Points, minRunCells);
+            var runs = ExtractContinentalOrShelfRuns(mask, architecture, segment.Points, topology, minRunCells);
             var kind = segment.BoundaryMode == BoundaryMode.Transtension
                 ? RiftProvinceKind.DiffuseExtension
                 : RiftProvinceKind.ContinentalRift;
@@ -118,6 +118,8 @@ internal sealed class RiftProvinceGenerator
                 provinces.Add(province);
                 StampProvince(
                     mask,
+                    plateDomains,
+                    restrictedPlate: null,
                     spatialContext,
                     topology,
                     rows,
@@ -183,6 +185,8 @@ internal sealed class RiftProvinceGenerator
                 provinces.Add(province);
                 StampProvince(
                     mask,
+                    plateDomains,
+                    restrictedPlate: null,
                     spatialContext,
                     topology,
                     rows,
@@ -273,6 +277,8 @@ internal sealed class RiftProvinceGenerator
                 provinces.Add(province);
                 StampProvince(
                     mask,
+                    plateDomains,
+                    restrictedPlate: overridingPlate,
                     spatialContext,
                     topology,
                     rows,
@@ -293,7 +299,7 @@ internal sealed class RiftProvinceGenerator
         var aulacogenCandidates = ResolveAulacogenCandidates(history);
         foreach (var aulacogen in aulacogenCandidates)
         {
-            var runs = ExtractContinentalOrShelfRuns(mask, architecture, aulacogen.Points, minRunCells);
+            var runs = ExtractContinentalOrShelfRuns(mask, architecture, aulacogen.Points, topology, minRunCells);
             for (var runIdx = 0; runIdx < runs.Count; runIdx++)
             {
                 var run = runs[runIdx];
@@ -337,6 +343,8 @@ internal sealed class RiftProvinceGenerator
                 provinces.Add(province);
                 StampProvince(
                     mask,
+                    plateDomains,
+                    restrictedPlate: null,
                     spatialContext,
                     topology,
                     rows,
@@ -377,6 +385,7 @@ internal sealed class RiftProvinceGenerator
         MapMask mask,
         CrustalArchitectureMap architecture,
         IReadOnlyList<GridPoint> points,
+        IGridTopology topology,
         int minRunCells)
     {
         var runs = new List<IReadOnlyList<GridPoint>>();
@@ -391,6 +400,15 @@ internal sealed class RiftProvinceGenerator
 
             if (valid)
             {
+                if (current.Count > 0)
+                {
+                    var prev = current[^1];
+                    var dx = Math.Abs(GridTopologyMath.WrappedDeltaX(topology, point.X - prev.X));
+                    var dy = Math.Abs(point.Y - prev.Y);
+                    if (Math.Max(dx, dy) > 3)
+                        FlushRun(runs, current, minRunCells);
+                }
+
                 if (current.Count == 0 || current[^1] != point)
                     current.Add(point);
             }
@@ -429,24 +447,26 @@ internal sealed class RiftProvinceGenerator
         double steepness,
         int minRunCells)
     {
+        var count = arcPoints.Count;
+        if (count < minRunCells)
+            return [];
+
         var backArcOffsetKm = TectonicNoise.Lerp(110.0, 245.0, steepness);
         var maxOffsetCells = Math.Max(2.5, Math.Min(width, height) * 0.11);
         ReadOnlySpan<double> backtrackFractions = [1.0, 0.75, 0.50];
 
-        var runs = new List<IReadOnlyList<GridPoint>>();
-        var current = new List<GridPoint>();
+        // Pass 1: Compute raw away-from-trench unit vectors for each overriding-plate arc point.
+        var rawDirX = new double[count];
+        var rawDirY = new double[count];
+        var validDir = new bool[count];
 
-        for (var i = 0; i < arcPoints.Count; i++)
+        for (var i = 0; i < count; i++)
         {
             var arcPt = arcPoints[i];
             if (plateDomains.GetPlate(arcPt) != overridingPlate)
-            {
-                FlushRun(runs, current, minRunCells);
                 continue;
-            }
 
-            // Find nearest trench sample in local proportional window to orient back-arc away from trench.
-            var approxIdx = (int)Math.Round(i * (trenchPoints.Count - 1.0) / Math.Max(1.0, arcPoints.Count - 1.0));
+            var approxIdx = (int)Math.Round(i * (trenchPoints.Count - 1.0) / Math.Max(1.0, count - 1.0));
             var winStart = Math.Max(0, approxIdx - 8);
             var winEnd = Math.Min(trenchPoints.Count - 1, approxIdx + 8);
             var bestDistSq = double.PositiveInfinity;
@@ -469,13 +489,42 @@ internal sealed class RiftProvinceGenerator
             var awayYKm = (arcPt.Y - bestTrench.Y) * rows[arcPt.Y].StepYKm;
             var awayLen = Math.Sqrt(awayXKm * awayXKm + awayYKm * awayYKm);
             if (awayLen <= 1e-6)
-            {
-                FlushRun(runs, current, minRunCells);
                 continue;
+
+            rawDirX[i] = awayXKm / awayLen;
+            rawDirY[i] = awayYKm / awayLen;
+            validDir[i] = true;
+        }
+
+        // Pass 2: Smooth projected back-arc offset vectors along the arc polyline (7-point triangular kernel)
+        // so discrete 1-2 cell trench-to-arc quantization never causes perpendicular zig-zags or bristles.
+        var projected = new GridPoint?[count];
+        for (var i = 0; i < count; i++)
+        {
+            if (!validDir[i])
+                continue;
+
+            var sx = 0.0;
+            var sy = 0.0;
+            var wSum = 0.0;
+            for (var r = -3; r <= 3; r++)
+            {
+                var j = Math.Clamp(i + r, 0, count - 1);
+                if (!validDir[j])
+                    continue;
+                var w = 4 - Math.Abs(r);
+                sx += rawDirX[j] * w;
+                sy += rawDirY[j] * w;
+                wSum += w;
             }
 
-            var dirX = awayXKm / awayLen;
-            var dirY = awayYKm / awayLen;
+            var sLen = Math.Sqrt(sx * sx + sy * sy);
+            if (wSum <= 0.0 || sLen <= 1e-6)
+                continue;
+
+            var dirX = sx / sLen;
+            var dirY = sy / sLen;
+            var arcPt = arcPoints[i];
             var row = rows[arcPt.Y];
             var rawDx = (dirX * backArcOffsetKm) / Math.Max(1e-3, row.StepXKm);
             var rawDy = (dirY * backArcOffsetKm) / Math.Max(1e-3, row.StepYKm);
@@ -483,7 +532,6 @@ internal sealed class RiftProvinceGenerator
             var clampedCells = Math.Clamp(rawCells, 1.2, maxOffsetCells);
             var scale = rawCells > 1e-6 ? clampedCells / rawCells : 1.0;
 
-            GridPoint? resolved = null;
             foreach (var frac in backtrackFractions)
             {
                 var stepX = (int)Math.Round(rawDx * scale * frac);
@@ -497,22 +545,109 @@ internal sealed class RiftProvinceGenerator
                 if (architecture.GetCratonId(candidate) > 0 && architecture.GetDistanceToWaterKm(candidate) > 420.0)
                     continue;
 
-                resolved = candidate;
+                projected[i] = candidate;
                 break;
-            }
-
-            if (resolved is { } cell)
-            {
-                if (current.Count == 0 || current[^1] != cell)
-                    current.Add(cell);
-            }
-            else
-            {
-                FlushRun(runs, current, minRunCells);
             }
         }
 
-        FlushRun(runs, current, minRunCells);
+        // Pass 3: Split projected points into spatially continuous raw chains, then smooth unwrapped coordinates
+        // along each chain so the resulting back-arc axis runs smoothly parallel to the volcanic arc.
+        var rawRuns = new List<List<GridPoint>>();
+        var rawCurrent = new List<GridPoint>();
+        for (var i = 0; i < count; i++)
+        {
+            if (projected[i] is { } cell)
+            {
+                if (rawCurrent.Count > 0)
+                {
+                    var prev = rawCurrent[^1];
+                    var jumpX = Math.Abs(GridTopologyMath.WrappedDeltaX(topology, cell.X - prev.X));
+                    var jumpY = Math.Abs(cell.Y - prev.Y);
+                    if (Math.Max(jumpX, jumpY) > 4)
+                    {
+                        if (rawCurrent.Count >= minRunCells)
+                            rawRuns.Add(rawCurrent);
+                        rawCurrent = [];
+                    }
+                }
+
+                if (rawCurrent.Count == 0 || rawCurrent[^1] != cell)
+                    rawCurrent.Add(cell);
+            }
+            else if (rawCurrent.Count > 0)
+            {
+                if (rawCurrent.Count >= minRunCells)
+                    rawRuns.Add(rawCurrent);
+                rawCurrent = [];
+            }
+        }
+
+        if (rawCurrent.Count >= minRunCells)
+            rawRuns.Add(rawCurrent);
+
+        var runs = new List<IReadOnlyList<GridPoint>>();
+        foreach (var rawRun in rawRuns)
+        {
+            var n = rawRun.Count;
+            var ux = new double[n];
+            var uy = new double[n];
+            ux[0] = rawRun[0].X;
+            uy[0] = rawRun[0].Y;
+            for (var i = 1; i < n; i++)
+            {
+                ux[i] = ux[i - 1] + GridTopologyMath.WrappedDeltaX(topology, rawRun[i].X - rawRun[i - 1].X);
+                uy[i] = rawRun[i].Y;
+            }
+
+            var current = new List<GridPoint>(n);
+            for (var i = 0; i < n; i++)
+            {
+                var sumX = 0.0;
+                var sumY = 0.0;
+                var wSum = 0.0;
+                for (var r = -2; r <= 2; r++)
+                {
+                    var j = Math.Clamp(i + r, 0, n - 1);
+                    var w = 3 - Math.Abs(r);
+                    sumX += ux[j] * w;
+                    sumY += uy[j] * w;
+                    wSum += w;
+                }
+
+                var sx = (int)Math.Round(sumX / wSum);
+                var sy = Math.Clamp((int)Math.Round(sumY / wSum), 0, height - 1);
+                var normX = topology is CylindricalXTopology
+                    ? GridTopologyMath.NormalizeX(topology, sx)
+                    : Math.Clamp(sx, 0, width - 1);
+                var smoothedCell = new GridPoint(normX, sy);
+                if (plateDomains.GetPlate(smoothedCell) != overridingPlate)
+                    smoothedCell = rawRun[i];
+
+                if (current.Count > 0)
+                {
+                    var prev = current[^1];
+                    if (prev == smoothedCell)
+                        continue;
+
+                    // Drop tiny 1-2 cell backward zig-zags so en-echelon segments never fold back on themselves.
+                    if (current.Count >= 2)
+                    {
+                        var anchor = current[Math.Max(0, current.Count - 4)];
+                        var trendX = GridTopologyMath.WrappedDeltaX(topology, prev.X - anchor.X);
+                        var trendY = prev.Y - anchor.Y;
+                        var stepX = GridTopologyMath.WrappedDeltaX(topology, smoothedCell.X - prev.X);
+                        var stepY = smoothedCell.Y - prev.Y;
+                        if (trendX * stepX + trendY * stepY < 0 && Math.Max(Math.Abs(stepX), Math.Abs(stepY)) <= 2)
+                            continue;
+                    }
+                }
+
+                current.Add(smoothedCell);
+            }
+
+            FlushRun(runs, current, minRunCells);
+        }
+
         return runs;
     }
 
@@ -621,11 +756,11 @@ internal sealed class RiftProvinceGenerator
             var (lengthKm, halfWidthKm, maxObliquityDeg, lateralFactor, branchChance) = kind switch
             {
                 RiftProvinceKind.BackArcExtension => (
-                    ClampPhysicalKm(175.0 + hLen * 210.0, meanCellKm * 2.2, Math.Min(460.0, characteristicExtentKm * 0.18)),
-                    ClampPhysicalKm(baseHalfWidthKm * (0.78 + hWid * 0.55), meanCellKm * 1.4, Math.Min(250.0, characteristicExtentKm * 0.12)),
-                    18.0,
-                    0.50,
-                    0.08),
+                    ClampPhysicalKm(Math.Max(220.0 + hLen * 220.0, baseHalfWidthKm * 2.4), meanCellKm * 2.6, Math.Min(520.0, characteristicExtentKm * 0.22)),
+                    ClampPhysicalKm(baseHalfWidthKm * (0.72 + hWid * 0.36), meanCellKm * 1.25, Math.Min(175.0, characteristicExtentKm * 0.09)),
+                    10.0,
+                    0.20,
+                    0.04),
                 RiftProvinceKind.DiffuseExtension => (
                     ClampPhysicalKm(localCrustKm * (3.6 + hLen * 2.5), meanCellKm * 1.8, Math.Min(310.0, characteristicExtentKm * 0.14)),
                     ClampPhysicalKm(baseHalfWidthKm * (0.75 + hWid * 0.58), meanCellKm * 1.25, Math.Min(210.0, characteristicExtentKm * 0.11)),
@@ -646,6 +781,9 @@ internal sealed class RiftProvinceGenerator
                     0.18)
             };
 
+            // Ensure every rift segment is elongated along strike rather than wider across strike.
+            lengthKm = Math.Max(lengthKm, halfWidthKm * 2.1);
+
             // Center the segment halfway along its physical span when possible.
             var midArcKm = arcKm[cursorIdx] + Math.Min(lengthKm * 0.5, Math.Max(0.0, totalLengthKm - arcKm[cursorIdx]) * 0.5);
             var centerIdx = FindArcIndex(arcKm, cursorIdx, midArcKm);
@@ -654,9 +792,10 @@ internal sealed class RiftProvinceGenerator
             var tangent = ComputePhysicalTangent(run, centerIdx, topology, rows);
             var normal = new GridVector(-tangent.Y, tangent.X);
 
-            // Natural en-echelon strike obliquity and step-over offset.
+            // Natural en-echelon strike obliquity and step-over offset (bounded on coarse grids so troughs stay continuous).
             var sideSign = (segmentOrdinal & 1) == 0 ? 1.0 : -1.0;
-            var offsetKm = (sideSign * 0.35 + (hOff * 2.0 - 1.0) * 0.65) * halfWidthKm * lateralFactor;
+            var coarseDamp = Math.Clamp((halfWidthKm - meanCellKm * 0.9) / Math.Max(1e-3, meanCellKm * 0.9), 0.30, 1.0);
+            var offsetKm = (sideSign * 0.30 + (hOff * 2.0 - 1.0) * 0.50) * halfWidthKm * lateralFactor * coarseDamp;
             var obliquityRad = ((hAng * 2.0 - 1.0) * maxObliquityDeg) * (Math.PI / 180.0);
             var direction = Normalize(Rotate(tangent, obliquityRad));
             var center = OffsetPhysicalPoint(mask, topology, rows, centerAnchor, normal.X * offsetKm, normal.Y * offsetKm);
@@ -693,9 +832,12 @@ internal sealed class RiftProvinceGenerator
                 result.Add(new PhysicalRiftSegment(branchRecord, branchLenKm, branchHalfWidthKm));
             }
 
-            // Advance along the axis by ~72% of segment length plus a small step-over gap so adjacent segments overlap en-echelon.
-            var gapKm = halfWidthKm * (0.18 + TectonicNoise.Hash01(point.X, point.Y, unchecked(seed + segmentOrdinal * 197 + 97)) * 0.28);
-            var targetNextArcKm = arcKm[cursorIdx] + Math.Max(meanCellKm * 1.8, lengthKm * 0.72 + gapKm);
+            // Advance along the axis so adjacent segments overlap smoothly en-echelon without notched comb gaps.
+            var advanceFactor = kind == RiftProvinceKind.BackArcExtension ? 0.56 : 0.70;
+            var gapKm = kind == RiftProvinceKind.BackArcExtension
+                ? 0.0
+                : halfWidthKm * (0.14 + TectonicNoise.Hash01(point.X, point.Y, unchecked(seed + segmentOrdinal * 197 + 97)) * 0.22);
+            var targetNextArcKm = arcKm[cursorIdx] + Math.Max(meanCellKm * 1.6, lengthKm * advanceFactor + gapKm);
             var nextIdx = FindArcIndex(arcKm, cursorIdx + 1, targetNextArcKm);
             if (nextIdx <= cursorIdx)
                 nextIdx = cursorIdx + 1;
@@ -711,6 +853,8 @@ internal sealed class RiftProvinceGenerator
 
     private static void StampProvince(
         MapMask mask,
+        PlateDomainMap plateDomains,
+        TectonicPlateId? restrictedPlate,
         MapSpatialContext? spatialContext,
         IGridTopology topology,
         CellMetricRow[] rows,
@@ -732,6 +876,8 @@ internal sealed class RiftProvinceGenerator
             var seg = segments[i];
             StampSegment(
                 mask,
+                plateDomains,
+                restrictedPlate,
                 spatialContext,
                 topology,
                 rows,
@@ -753,6 +899,8 @@ internal sealed class RiftProvinceGenerator
             {
                 StampTransferZone(
                     mask,
+                    plateDomains,
+                    restrictedPlate,
                     spatialContext,
                     topology,
                     rows,
@@ -762,6 +910,7 @@ internal sealed class RiftProvinceGenerator
                     seg,
                     spatialNoiseSeed,
                     riftInfluence,
+                    grabenMask,
                     heatFlowMask,
                     breakupMask);
             }
@@ -772,6 +921,8 @@ internal sealed class RiftProvinceGenerator
 
     private static void StampSegment(
         MapMask mask,
+        PlateDomainMap plateDomains,
+        TectonicPlateId? restrictedPlate,
         MapSpatialContext? spatialContext,
         IGridTopology topology,
         CellMetricRow[] rows,
@@ -798,8 +949,11 @@ internal sealed class RiftProvinceGenerator
             ? 1.0 / (1.0 + Math.Max(0.0, province.Age) / 380.0)
             : 1.0;
 
-        var heatHalfWidthKm = halfWidthKm * (kind == RiftProvinceKind.BackArcExtension ? 2.4 : kind == RiftProvinceKind.Aulacogen ? 1.55 : 1.9);
-        var grabenHalfWidthKm = halfWidthKm * (kind == RiftProvinceKind.BackArcExtension ? 0.62 : kind == RiftProvinceKind.Aulacogen ? 0.54 : 0.42);
+        var heatHalfWidthKm = halfWidthKm * (kind == RiftProvinceKind.BackArcExtension ? 1.40 : kind == RiftProvinceKind.Aulacogen ? 1.45 : 1.75);
+        var heatHalfLengthKm = Math.Max(halfLengthKm * 1.18, heatHalfWidthKm * 1.05);
+        var grabenHalfWidthKm = Math.Max(
+            meanCellKm * 0.85,
+            halfWidthKm * (kind == RiftProvinceKind.BackArcExtension ? 0.62 : kind == RiftProvinceKind.Aulacogen ? 0.56 : 0.48));
         var heatStrength = kind switch
         {
             RiftProvinceKind.BackArcExtension => 0.78,
@@ -823,7 +977,7 @@ internal sealed class RiftProvinceGenerator
         };
         var breakupStrength = kind == RiftProvinceKind.Aulacogen ? 0.18 : 1.0;
 
-        var maxReachKm = Math.Max(halfLengthKm, heatHalfWidthKm) * 1.10;
+        var maxReachKm = Math.Max(heatHalfLengthKm, heatHalfWidthKm) * 1.08;
         var centerRow = rows[rec.Center.Y];
         var radiusY = Math.Clamp((int)Math.Ceiling(maxReachKm / Math.Max(1e-3, centerRow.StepYKm)), 1, Math.Max(2, height / 3));
         var radiusX = Math.Clamp((int)Math.Ceiling(maxReachKm / Math.Max(meanCellKm * 0.25, centerRow.StepXKm)), 1, Math.Max(2, width / 3));
@@ -837,6 +991,8 @@ internal sealed class RiftProvinceGenerator
             {
                 if (!topology.TryResolve(rec.Center, dx, dy, out var point))
                     continue;
+                if (restrictedPlate is { } plate && plateDomains.GetPlate(point) != plate)
+                    continue;
 
                 var rowMetric = rows[point.Y];
                 var dxKm = dx * 0.5 * (centerRow.StepXKm + rowMetric.StepXKm);
@@ -846,8 +1002,11 @@ internal sealed class RiftProvinceGenerator
 
                 var axial = SmoothFalloff(Math.Abs(alongKm) / halfLengthKm);
                 var cross = SmoothFalloff(Math.Abs(acrossKm) / halfWidthKm);
-                var broadCross = SmoothFalloff(Math.Abs(acrossKm) / heatHalfWidthKm);
-                if (axial <= 0.0 || broadCross <= 0.0)
+                var heatNormDist = Math.Sqrt(
+                    (alongKm / heatHalfLengthKm) * (alongKm / heatHalfLengthKm) +
+                    (acrossKm / heatHalfWidthKm) * (acrossKm / heatHalfWidthKm));
+                var broadFalloff = SmoothFalloff(heatNormDist);
+                if (broadFalloff <= 0.0 && (axial <= 0.0 || cross <= 0.0))
                     continue;
 
                 var index = point.Y * width + point.X;
@@ -862,20 +1021,20 @@ internal sealed class RiftProvinceGenerator
                     patchWavelengthKm,
                     patchSeed,
                     octaves: 2);
-                var localGate = patchNoise < 0.20 ? 0.42 + patchNoise * 1.45 : 0.72 + patchNoise * 0.34;
+                var localGate = patchNoise < 0.20 ? 0.58 + patchNoise * 1.15 : 0.78 + patchNoise * 0.28;
                 var localInfluence = axial * cross * rec.Strength * localGate;
-                var broadInfluence = axial * broadCross * rec.Strength * (0.72 + patchNoise * 0.32);
+                var broadInfluence = broadFalloff * rec.Strength * (0.76 + patchNoise * 0.28);
 
-                var centerTrough = SmoothFalloff(Math.Abs(acrossKm) / Math.Max(meanCellKm * 0.72, grabenHalfWidthKm));
+                var centerTrough = SmoothFalloff(Math.Abs(acrossKm) / grabenHalfWidthKm);
                 var shoulderPeakKm = halfWidthKm * 0.86;
                 var shoulderBandKm = Math.Max(halfWidthKm * 0.46, meanCellKm * 0.72);
                 var shoulderProfile = SmoothFalloff(Math.Abs(Math.Abs(acrossKm) - shoulderPeakKm) / shoulderBandKm) * axial * rec.Strength * (rec.IsFailedArm ? 0.45 : 1.0);
 
-                riftInfluence[index] = Math.Max(riftInfluence[index], broadInfluence);
+                riftInfluence[index] = Math.Max(riftInfluence[index], Math.Max(localInfluence, broadInfluence * 0.42));
                 grabenMask[index] = Math.Max(grabenMask[index], localInfluence * centerTrough * grabenStrength);
                 shoulderUpliftMask[index] = Math.Max(shoulderUpliftMask[index], shoulderProfile * shoulderStrength);
                 heatFlowMask[index] = Math.Max(heatFlowMask[index], broadInfluence * heatStrength);
-                breakupMask[index] = Math.Max(breakupMask[index], broadInfluence * breakupStrength * Math.Clamp(0.32 - patchNoise, 0.0, 0.32) / 0.32);
+                breakupMask[index] = Math.Max(breakupMask[index], localInfluence * breakupStrength * Math.Clamp(0.32 - patchNoise, 0.0, 0.32) / 0.32);
 
                 if (Math.Abs(acrossKm) <= Math.Max(meanCellKm * 0.75, halfWidthKm * 0.16) && Math.Abs(alongKm) <= halfLengthKm)
                     riftAxis[index] = Math.Max(riftAxis[index], axial * rec.Strength);
@@ -885,6 +1044,8 @@ internal sealed class RiftProvinceGenerator
 
     private static void StampTransferZone(
         MapMask mask,
+        PlateDomainMap plateDomains,
+        TectonicPlateId? restrictedPlate,
         MapSpatialContext? spatialContext,
         IGridTopology topology,
         CellMetricRow[] rows,
@@ -894,6 +1055,7 @@ internal sealed class RiftProvinceGenerator
         PhysicalRiftSegment second,
         int spatialNoiseSeed,
         double[] riftInfluence,
+        double[] grabenMask,
         double[] heatFlowMask,
         double[] breakupMask)
     {
@@ -915,13 +1077,13 @@ internal sealed class RiftProvinceGenerator
         var dir = new GridVector(dxKm / distKm, dyKm / distKm);
         var normal = new GridVector(-dir.Y, dir.X);
         var midCenter = OffsetPhysicalPoint(mask, topology, rows, c1, dxKm * 0.5, dyKm * 0.5);
-        var halfLengthKm = Math.Max(meanCellKm, distKm * 0.5);
-        var halfWidthKm = Math.Max(meanCellKm, Math.Min(first.HalfWidthKm, second.HalfWidthKm) * 0.60);
+        var halfLengthKm = Math.Max(meanCellKm, distKm * 0.55);
+        var halfWidthKm = Math.Max(meanCellKm * 0.95, Math.Min(first.HalfWidthKm, second.HalfWidthKm) * 0.65);
         var transferStrength = Math.Min(first.Record.Strength, second.Record.Strength) * (province.Kind switch
         {
-            RiftProvinceKind.BackArcExtension => 0.22,
-            RiftProvinceKind.Aulacogen => 0.24,
-            _ => 0.34
+            RiftProvinceKind.BackArcExtension => 0.34,
+            RiftProvinceKind.Aulacogen => 0.36,
+            _ => 0.56
         });
 
         var maxReachKm = Math.Max(halfLengthKm, halfWidthKm) * 1.15;
@@ -935,6 +1097,8 @@ internal sealed class RiftProvinceGenerator
             for (var dx = -radiusX; dx <= radiusX; dx++)
             {
                 if (!topology.TryResolve(midCenter, dx, dy, out var point))
+                    continue;
+                if (restrictedPlate is { } plate && plateDomains.GetPlate(point) != plate)
                     continue;
 
                 var rowMetric = rows[point.Y];
@@ -960,8 +1124,9 @@ internal sealed class RiftProvinceGenerator
                     noiseSeed,
                     octaves: 2);
 
-                riftInfluence[index] = Math.Max(riftInfluence[index], value * 0.42);
-                heatFlowMask[index] = Math.Max(heatFlowMask[index], value * (province.Kind == RiftProvinceKind.Aulacogen ? 0.18 : 0.34));
+                riftInfluence[index] = Math.Max(riftInfluence[index], value * 0.60);
+                grabenMask[index] = Math.Max(grabenMask[index], value * (province.Kind == RiftProvinceKind.BackArcExtension ? 0.22 : 0.52));
+                heatFlowMask[index] = Math.Max(heatFlowMask[index], value * (province.Kind == RiftProvinceKind.Aulacogen ? 0.26 : 0.62));
                 breakupMask[index] = Math.Max(breakupMask[index], value * (province.Kind == RiftProvinceKind.Aulacogen ? 0.14 : 0.42 + noise * 0.28));
             }
         }
@@ -987,8 +1152,15 @@ internal sealed class RiftProvinceGenerator
         if (points.Count < 2)
             return new GridVector(1.0, 0.0);
 
-        var prev = points[Math.Max(0, index - 2)];
-        var next = points[Math.Min(points.Count - 1, index + 2)];
+        var halfSpan = Math.Clamp(points.Count / 5, 2, 6);
+        var prev = points[Math.Max(0, index - halfSpan)];
+        var next = points[Math.Min(points.Count - 1, index + halfSpan)];
+        if (prev == next)
+        {
+            prev = points[Math.Max(0, index - 1)];
+            next = points[Math.Min(points.Count - 1, index + 1)];
+        }
+
         var dxCells = GridTopologyMath.WrappedDeltaX(topology, next.X - prev.X);
         var dyCells = next.Y - prev.Y;
         var stepX = 0.5 * (rows[prev.Y].StepXKm + rows[next.Y].StepXKm);

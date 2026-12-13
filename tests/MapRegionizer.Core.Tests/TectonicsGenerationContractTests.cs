@@ -2833,4 +2833,565 @@ public sealed class TectonicsGenerationContractTests
             Assert.True(distinctColors.Count >= 4, $"Expected at least 4 distinct colors in rendered image, got {distinctColors.Count}.");
         }
     }
+
+    [Fact]
+    public void OrogenProvincesRegenerationProducesByteIdenticalOrogenAndDownstreamRasters()
+    {
+        var mask = CreateTwoContinentGlobeMask(80, 40);
+        var options = new MapGenerationOptions
+        {
+            Seed = 701,
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 8,
+                MinPlateSize = 20
+            }
+        };
+
+        var session = MapGenerationSession.Create(mask, options);
+        session.RunUntil(MapDataKeys.TectonicPlates);
+
+        var initialOrogens = session.OrogenProvinces!;
+        var initialBasins = session.SedimentaryBasins!;
+        var initialCrust = session.CrustFields!;
+        var initialFeatures = session.TectonicFeatures!;
+
+        var orogenInfluence = initialOrogens.InfluenceSpan.ToArray();
+        var orogenStrength = initialOrogens.StrengthSpan.ToArray();
+        var orogenAxis = initialOrogens.AxisSpan.ToArray();
+        var orogenProvinceId = initialOrogens.ProvinceIdSpan.ToArray();
+        var orogenAge = initialOrogens.AgeMaSpan.ToArray();
+        var orogenEpoch = initialOrogens.EpochSpan.ToArray();
+        var orogenStyle = initialOrogens.StyleSpan.ToArray();
+        var orogenExhumation = initialOrogens.ExhumationLevelSpan.ToArray();
+        var orogenOphiolite = initialOrogens.OphioliteSutureSpan.ToArray();
+
+        var basinThickness = initialBasins.SedimentThicknessKmSpan.ToArray();
+        var basinMaturity = initialBasins.ThermalMaturitySpan.ToArray();
+        var crustProvince = initialCrust.ProvinceKindSpan.ToArray();
+        var crustThickness = initialCrust.CrustThicknessKmSpan.ToArray();
+        var crustLithosphere = initialCrust.LithosphereThicknessKmSpan.ToArray();
+        var featureUplift = initialFeatures.UpliftSpan.ToArray();
+
+        session.Regenerate(MapDataKeys.OrogenProvinces);
+        session.RunUntil(MapDataKeys.TectonicPlates);
+
+        var regeneratedOrogens = session.OrogenProvinces!;
+        Assert.Equal(orogenInfluence, regeneratedOrogens.InfluenceSpan.ToArray());
+        Assert.Equal(orogenStrength, regeneratedOrogens.StrengthSpan.ToArray());
+        Assert.Equal(orogenAxis, regeneratedOrogens.AxisSpan.ToArray());
+        Assert.Equal(orogenProvinceId, regeneratedOrogens.ProvinceIdSpan.ToArray());
+        Assert.Equal(orogenAge, regeneratedOrogens.AgeMaSpan.ToArray());
+        Assert.Equal(orogenEpoch, regeneratedOrogens.EpochSpan.ToArray());
+        Assert.Equal(orogenStyle, regeneratedOrogens.StyleSpan.ToArray());
+        Assert.Equal(orogenExhumation, regeneratedOrogens.ExhumationLevelSpan.ToArray());
+        Assert.Equal(orogenOphiolite, regeneratedOrogens.OphioliteSutureSpan.ToArray());
+
+        Assert.Equal(basinThickness, session.SedimentaryBasins!.SedimentThicknessKmSpan.ToArray());
+        Assert.Equal(basinMaturity, session.SedimentaryBasins!.ThermalMaturitySpan.ToArray());
+        Assert.Equal(crustProvince, session.CrustFields!.ProvinceKindSpan.ToArray());
+        Assert.Equal(crustThickness, session.CrustFields!.CrustThicknessKmSpan.ToArray());
+        Assert.Equal(crustLithosphere, session.CrustFields!.LithosphereThicknessKmSpan.ToArray());
+        Assert.Equal(featureUplift, session.TectonicFeatures!.UpliftSpan.ToArray());
+    }
+
+    [Fact]
+    public void ContinentalAgeHasHighSpatialAutocorrelationAndOceanicAgeGrowsFromMidOceanRidge()
+    {
+        var mask = CreateTwoContinentGlobeMask(96, 48);
+        var session = MapGenerationSession.Create(mask, new MapGenerationOptions
+        {
+            Seed = 709,
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 10,
+                MinPlateSize = 20
+            }
+        });
+        session.RunUntil(MapDataKeys.TectonicPlates);
+
+        var crust = session.CrustFields!;
+        var arch = session.CrustalArchitecture!;
+
+        var morAges = new List<double>();
+        var abyssalAges = new List<double>();
+        var pairA = new List<double>();
+        var pairB = new List<double>();
+
+        for (var y = 0; y < crust.Height; y++)
+        {
+            for (var x = 0; x < crust.Width; x++)
+            {
+                var pt = new GridPoint(x, y);
+                if (mask.IsLand(pt))
+                {
+                    var age = crust.GetContinentalAge(x, y);
+                    Assert.True(double.IsFinite(age) && age >= 0.0, $"Expected finite non-negative continental age at ({x},{y}), got {age}.");
+
+                    if (x + 1 < crust.Width && mask.IsLand(new GridPoint(x + 1, y)))
+                    {
+                        pairA.Add(age);
+                        pairB.Add(crust.GetContinentalAge(x + 1, y));
+                    }
+
+                    if (y + 1 < crust.Height && mask.IsLand(new GridPoint(x, y + 1)))
+                    {
+                        pairA.Add(age);
+                        pairB.Add(crust.GetContinentalAge(x, y + 1));
+                    }
+                }
+                else if (arch.GetBaseDomain(x, y) == BaseCrustalDomainKind.DeepOcean)
+                {
+                    var oAge = crust.GetOceanicAge(x, y);
+                    Assert.True(double.IsFinite(oAge));
+                    Assert.InRange(oAge, 0.0, 220.0);
+
+                    var prov = crust.GetProvinceKind(x, y);
+                    if (prov == TectonicProvinceKind.MidOceanRidge)
+                        morAges.Add(oAge);
+                    else if (prov == TectonicProvinceKind.OceanicAbyssal)
+                        abyssalAges.Add(oAge);
+                }
+            }
+        }
+
+        Assert.NotEmpty(morAges);
+        Assert.NotEmpty(abyssalAges);
+        Assert.True(morAges.Average() < 20.0, $"Expected young MOR crust, got mean {morAges.Average():F1} Ma.");
+        Assert.True(abyssalAges.Average() > morAges.Average() + 30.0,
+            $"Expected abyssal oceanic age ({abyssalAges.Average():F1} Ma) to exceed MOR crest age ({morAges.Average():F1} Ma).");
+
+        // Compute Pearson lag-1 spatial autocorrelation across adjacent land cells (must be strongly positive; white noise ~ 0).
+        Assert.True(pairA.Count > 200);
+        var meanA = pairA.Average();
+        var meanB = pairB.Average();
+        var cov = 0.0;
+        var varA = 0.0;
+        var varB = 0.0;
+        for (var i = 0; i < pairA.Count; i++)
+        {
+            var da = pairA[i] - meanA;
+            var db = pairB[i] - meanB;
+            cov += da * db;
+            varA += da * da;
+            varB += db * db;
+        }
+
+        var correlation = cov / Math.Sqrt(Math.Max(1e-12, varA * varB));
+        Assert.True(correlation >= 0.85, $"Expected coherent spatially correlated continental ages (r >= 0.85), got r = {correlation:F3}.");
+    }
+
+    [Fact]
+    public void TectonicsRespectCylindricalSeamOpenEdgesAndAutomaticWindowShiftPlateIdentity()
+    {
+        // 1. CylindricalX: continent straddling x = 0 merges cleanly across the periodic seam.
+        const int width = 80;
+        const int height = 40;
+        var seamLand = new HashSet<GridPoint>();
+        for (var y = 8; y <= 31; y++)
+        {
+            for (var x = 0; x <= 12; x++)
+                seamLand.Add(new GridPoint(x, y));
+            for (var x = 67; x < width; x++)
+                seamLand.Add(new GridPoint(x, y));
+        }
+
+        var seamMask = new MapMask(width, height, seamLand);
+        var cylSession = MapGenerationSession.Create(seamMask, new MapGenerationOptions
+        {
+            Seed = 719,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Spherical(),
+                Coverage = MapCoverage.Global(),
+                Topology = GridTopologyKind.CylindricalX,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 8,
+                MinPlateSize = 20
+            }
+        });
+        cylSession.RunUntil(MapDataKeys.TectonicPlates);
+
+        var cylArch = cylSession.CrustalArchitecture!;
+        var cylPlates = cylSession.PlateDomains!;
+        var seamMatchingPlates = 0;
+        for (var y = 10; y <= 29; y++)
+        {
+            Assert.Equal(cylArch.GetLandComponentId(0, y), cylArch.GetLandComponentId(width - 1, y));
+            if (cylPlates.GetPlate(0, y) == cylPlates.GetPlate(width - 1, y))
+                seamMatchingPlates++;
+        }
+
+        Assert.True(seamMatchingPlates >= 10, $"Expected plates to cross CylindricalX seam seamlessly, matched {seamMatchingPlates}/20 rows.");
+
+        // 2. OpenRectangular: west-edge continent must NOT wrap onto the east edge (x = width - 1).
+        var westOnlyLand = new HashSet<GridPoint>();
+        for (var y = 8; y <= 31; y++)
+        {
+            for (var x = 0; x <= 12; x++)
+                westOnlyLand.Add(new GridPoint(x, y));
+        }
+
+        var westOnlyMask = new MapMask(width, height, westOnlyLand);
+        var openSession = MapGenerationSession.Create(westOnlyMask, new MapGenerationOptions
+        {
+            Seed = 719,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-60, 60), -30, 30),
+                Topology = GridTopologyKind.OpenRectangular,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                UseSphericalKinematics = false,
+                PlateCount = 6,
+                MinPlateSize = 20
+            }
+        });
+        openSession.RunUntil(MapDataKeys.TectonicPlates);
+
+        var openArch = openSession.CrustalArchitecture!;
+        var eastEdgeDist = openArch.GetDistanceToLandKm(width - 1, height / 2);
+        var nearCoastDist = openArch.GetDistanceToLandKm(20, height / 2);
+        Assert.True(eastEdgeDist > nearCoastDist * 4.0,
+            $"OpenRectangular east edge must remain far from west-edge continent without wrapping (east={eastEdgeDist:F0} km, near={nearCoastDist:F0} km).");
+        Assert.Equal(BaseCrustalDomainKind.DeepOcean, openArch.GetBaseDomain(width - 1, height / 2));
+
+        // 3. Automatic world-context mode preserves exact plate identity across shifted overlapping windows.
+        var autoOptions = new MapGenerationOptions
+        {
+            Seed = 733,
+            WorldSeed = 7330,
+            Spatial = new MapSpatialOptions
+            {
+                Coverage = MapCoverage.Global(),
+                Topology = GridTopologyKind.CylindricalX
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 12,
+                MinPlateSize = 10
+            }
+        };
+        var worldSource = new DelegateMapMaskSource(window =>
+        {
+            var land = new HashSet<GridPoint>();
+            for (var y = 0; y < window.Height; y++)
+            {
+                var wy = window.OriginY + y;
+                for (var x = 0; x < window.Width; x++)
+                {
+                    var wx = window.OriginX + x;
+                    if (wx is >= 8 and <= 36 && wy is >= 6 and <= 24)
+                        land.Add(new GridPoint(x, y));
+                }
+            }
+
+            return new MapMask(window, land);
+        });
+
+        var windowA = new RequestedDomain(4, 4, 24, 16);
+        var windowB = new RequestedDomain(12, 8, 24, 16);
+        var sessionA = MapGenerationSession.Create(MapGenerationRequest.Automatic(
+            windowA, new WorkingDomain(windowA.Window), worldSource, autoOptions));
+        var sessionB = MapGenerationSession.Create(MapGenerationRequest.Automatic(
+            windowB, new WorkingDomain(windowB.Window), worldSource, autoOptions));
+
+        sessionA.RunUntil(MapDataKeys.TectonicPlates);
+        sessionB.RunUntil(MapDataKeys.TectonicPlates);
+
+        var rasterA = sessionA.CurrentMap.TectonicPlates!.Raster;
+        var rasterB = sessionB.CurrentMap.TectonicPlates!.Raster;
+
+        var overlapStartX = Math.Max(windowA.X, windowB.X);
+        var overlapEndX = Math.Min(windowA.X + windowA.Width, windowB.X + windowB.Width);
+        var overlapStartY = Math.Max(windowA.Y, windowB.Y);
+        var overlapEndY = Math.Min(windowA.Y + windowA.Height, windowB.Y + windowB.Height);
+        var checkedCells = 0;
+
+        for (var wy = overlapStartY; wy < overlapEndY; wy++)
+        {
+            for (var wx = overlapStartX; wx < overlapEndX; wx++)
+            {
+                var plateA = rasterA.GetPlate(wx - windowA.X, wy - windowA.Y);
+                var plateB = rasterB.GetPlate(wx - windowB.X, wy - windowB.Y);
+                Assert.Equal(plateA, plateB);
+                checkedCells++;
+            }
+        }
+
+        Assert.True(checkedCells > 100, $"Expected > 100 overlapping cells between shifted Automatic windows, checked {checkedCells}.");
+    }
+
+    [Fact]
+    public void PlateCentroidsStayInsideOwnPlatesIncludingSeamWrappingAndCroppedWindows()
+    {
+        const int width = 96;
+        const int height = 48;
+        // Include continents crossing the cylindrical X seam (x=0 / x=width-1) so plates wrap horizontally.
+        var land = new HashSet<GridPoint>();
+        for (var y = 10; y <= 36; y++)
+        {
+            for (var x = 0; x <= 10; x++)
+                land.Add(new GridPoint(x, y));
+            for (var x = width - 11; x < width; x++)
+                land.Add(new GridPoint(x, y));
+            for (var x = 36; x <= 62; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var options = new MapGenerationOptions
+        {
+            Seed = 907,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Spherical(),
+                Coverage = MapCoverage.Global(),
+                Topology = GridTopologyKind.CylindricalX,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 10,
+                MinPlateSize = 20
+            }
+        };
+
+        var session = MapGenerationSession.Create(mask, options);
+        session.RunUntil(MapDataKeys.TectonicPlates);
+
+        var domains = session.PlateDomains!;
+        var finalPlates = session.CurrentMap.TectonicPlates!;
+        Assert.NotEmpty(domains.Domains);
+        Assert.NotEmpty(finalPlates.Plates);
+
+        foreach (var domain in domains.Domains)
+        {
+            Assert.Equal(domain.Id, domains.GetPlate(domain.Centroid));
+        }
+
+        foreach (var plate in finalPlates.Plates)
+        {
+            Assert.Equal(plate.Id, finalPlates.Raster.GetPlate(plate.Centroid));
+        }
+
+        // Cropped halo generation must also keep every cropped plate centroid strictly inside its own plate.
+        var requested = new RequestedDomain(8, 6, 48, 24);
+        var working = WorkingDomain.ForRequested(requested, 6);
+        var source = new DelegateMapMaskSource(window => new MapMask(
+            window,
+            Enumerable.Range(0, window.Height)
+                .SelectMany(y => Enumerable.Range(0, window.Width).Select(x => new GridPoint(x, y)))
+                .Where(p => p.X >= 8 && p.X < window.Width - 8 && p.Y >= 5 && p.Y < window.Height - 5)
+                .ToHashSet()));
+        var croppedMap = new MapGenerator().Generate(MapGenerationRequest.Automatic(
+            requested,
+            working,
+            source,
+            new MapGenerationOptions
+            {
+                Seed = 907,
+                WorldSeed = 907,
+                Spatial = new MapSpatialOptions
+                {
+                    Coverage = MapCoverage.Regional(new LongitudeInterval(-45, 45), -22, 22),
+                    Topology = GridTopologyKind.OpenRectangular
+                },
+                TectonicPlates = new TectonicPlateGenerationOptions
+                {
+                    PlateCount = 6,
+                    MinPlateSize = 20
+                }
+            }));
+
+        var croppedTectonics = croppedMap.TectonicPlates!;
+        Assert.NotEmpty(croppedTectonics.Plates);
+        foreach (var plate in croppedTectonics.Plates)
+        {
+            Assert.InRange(plate.Centroid.X, 0, croppedTectonics.Raster.Width - 1);
+            Assert.InRange(plate.Centroid.Y, 0, croppedTectonics.Raster.Height - 1);
+            Assert.Equal(plate.Id, croppedTectonics.Raster.GetPlate(plate.Centroid));
+        }
+    }
+
+    [Fact]
+    public void MantlePlumeTracksTerminateAtHomePlateBoundariesAndSubductionTrenches()
+    {
+        var mask = CreateTwoContinentGlobeMask(96, 48);
+        var options = new MapGenerationOptions
+        {
+            Seed = 919,
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 10,
+                MinPlateSize = 24,
+                HotspotCount = 8
+            }
+        };
+
+        var session = MapGenerationSession.Create(mask, options);
+        session.RunUntil(MapDataKeys.TectonicHistory);
+
+        var plateDomains = session.PlateDomains!;
+        var tracks = session.TectonicHistory!.PlumeTracks!;
+        Assert.NotEmpty(tracks);
+
+        foreach (var track in tracks)
+        {
+            var homePlate = plateDomains.GetPlate(track.ActiveCenter);
+            Assert.True(homePlate.Value > 0);
+            foreach (var pt in track.TrackPoints)
+            {
+                Assert.Equal(homePlate, plateDomains.GetPlate(pt));
+            }
+        }
+    }
+
+    [Fact]
+    public void CoastalSubductionUnderWideSlopePreservesOceanicSubductingPolarityAndOverridingBackArc()
+    {
+        const int width = 96;
+        const int height = 48;
+        // Continent on the right [34..82]; ocean on the left [0..33].
+        // Plate boundary placed slightly offshore at x=27 (on outer ContinentalSlope) so the oceanic plate
+        // converges eastward into the continental plate with steep slab dip.
+        var land = new HashSet<GridPoint>();
+        for (var y = 6; y <= height - 7; y++)
+        {
+            for (var x = 34; x <= 82; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var plates = new short[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+                plates[y * width + x] = x < 28 ? (short)1 : (short)2;
+        }
+
+        var domains = new[]
+        {
+            new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Oceanic, 28 * height, new GridPoint(14, height / 2), new GridVector(1.0, 0.0), 0.95, 1.0, 0.4, 150.0, false),
+            new PlateDomain(new TectonicPlateId(2), TectonicPlateKind.Continental, (width - 28) * height, new GridPoint(58, height / 2), new GridVector(-0.35, 0.0), 0.85, 0.3, 1.0, null, false)
+        };
+        var syntheticPlates = new PlateDomainMap(width, height, plates, domains);
+
+        var pipeline = MapGenerationPipelineBuilder.CreateDefault()
+            .ReplaceStage(MapStageIds.GeneratePlateDomains, new SyntheticPlateDomainsStage(syntheticPlates))
+            .Build();
+
+        var options = new MapGenerationOptions
+        {
+            Seed = 929,
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.Planar(),
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-60, 60), -30, 30),
+                Topology = GridTopologyKind.OpenRectangular,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                UseSphericalKinematics = false,
+                ShelfWidthFactor = 1.4
+            }
+        };
+
+        var session = MapGenerationSession.Create(mask, options, pipeline);
+        session.RunUntil(MapDataKeys.RiftProvinces);
+
+        var subductionSegments = session.TectonicBoundaries!.Segments
+            .Where(s => s.Kind == BoundarySegmentKind.Subduction)
+            .ToArray();
+        Assert.NotEmpty(subductionSegments);
+
+        foreach (var seg in subductionSegments)
+        {
+            Assert.Equal(new TectonicPlateId(1), seg.SubductingPlate);
+            Assert.Equal(new TectonicPlateId(2), seg.OverridingPlate);
+            Assert.NotNull(seg.VolcanicArcPoints);
+            Assert.NotEmpty(seg.VolcanicArcPoints!);
+            Assert.All(seg.VolcanicArcPoints!, pt => Assert.Equal(new TectonicPlateId(2), syntheticPlates.GetPlate(pt)));
+        }
+
+        // Any back-arc extension spawned by the steep slab must stay strictly on OverridingPlate (Plate 2).
+        var rifts = session.RiftProvinces!;
+        foreach (var backArc in rifts.Provinces.Where(p => p.Kind == RiftProvinceKind.BackArcExtension))
+        {
+            Assert.All(backArc.AxisPoints, pt => Assert.Equal(new TectonicPlateId(2), syntheticPlates.GetPlate(pt)));
+        }
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                if (syntheticPlates.GetPlate(x, y) == new TectonicPlateId(1))
+                    Assert.Equal(0.0, rifts.RiftInfluenceSpan[y * width + x], 6);
+            }
+        }
+    }
+
+    [Fact]
+    public void RiftedPassiveMarginsAllowCratonsToReachCoastWithoutClosedCoastalFoldBeltRings()
+    {
+        var mask = CreateTwoContinentGlobeMask(160, 80);
+        var options = new MapGenerationOptions
+        {
+            Seed = 941,
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                CratonCoverageFactor = 0.55,
+                AncientFoldBeltDensity = 1.0
+            }
+        };
+
+        var session = MapGenerationSession.Create(mask, options);
+        session.RunUntil(MapDataKeys.OrogenProvinces);
+
+        var architecture = session.CrustalArchitecture!;
+        var history = session.TectonicHistory!;
+        var topology = session.SpatialContext.GridTopology;
+
+        Assert.NotEmpty(architecture.Cratons);
+
+        // At least some craton cells must approach rifted passive coastlines rather than every continent
+        // being surrounded by a uniform 360-degree margin moat.
+        var maxLandCoastKm = 0.0;
+        var minCratonCoastKm = double.PositiveInfinity;
+        for (var y = 0; y < mask.Height; y++)
+        {
+            for (var x = 0; x < mask.Width; x++)
+            {
+                if (!mask.IsLand(new GridPoint(x, y)))
+                    continue;
+                var dWater = architecture.GetDistanceToWaterKm(x, y);
+                if (dWater > maxLandCoastKm)
+                    maxLandCoastKm = dWater;
+                if (architecture.GetCratonId(x, y) > 0 && dWater < minCratonCoastKm)
+                    minCratonCoastKm = dWater;
+            }
+        }
+
+        Assert.True(
+            minCratonCoastKm <= maxLandCoastKm * 0.30,
+            $"Expected rifted cratonic passive margins where cratons approach the coast (minCratonDist={minCratonCoastKm:F0} km, maxLandDist={maxLandCoastKm:F0} km).");
+
+        // Ancient accretionary fold belts must be trimmed into finite arcs rather than closed 360-degree rings.
+        foreach (var suture in (history.DatedSutures ?? []).Where(s => s.Style == OrogenStyle.Accretionary && s.Points.Count >= 12))
+        {
+            var start = suture.Points[0];
+            var end = suture.Points[^1];
+            var dx = GridTopologyMath.WrappedDeltaX(topology, end.X - start.X);
+            var dy = end.Y - start.Y;
+            var endGap = Math.Sqrt(dx * dx + dy * dy);
+            Assert.True(endGap > 2.5, $"Expected accretionary belt {suture.Id} to be an open arc rather than a closed loop (gap={endGap:F2}).");
+        }
+    }
 }

@@ -43,7 +43,7 @@ internal sealed class PlateDomainGenerator
         var seedSalt = _random.Next(1, int.MaxValue - 10_000);
 
         var attractors = BuildAttractorFields(mask, architecture, spatialContext, rows, options, characteristicExtentKm, seedSalt);
-        var majorSeeds = CreateMajorSeeds(mask, architecture, spatialContext, rows, options, totalAreaKm2, seedSalt);
+        var majorSeeds = CreateMajorSeeds(mask, architecture, spatialContext, rows, attractors, options, totalAreaKm2, characteristicExtentKm, seedSalt);
         var plateArray = AssignBySphericalFloodFill(mask, architecture, spatialContext, rows, majorSeeds, attractors, options, meanCellKm, seedSalt);
 
         if (options.ValidateGeometry)
@@ -117,7 +117,7 @@ internal sealed class PlateDomainGenerator
         var sutureBarrier = new double[length];
         var suturePrefersRift = new bool[length];
 
-        var marginWavelengthKm = Math.Max(1.0, characteristicExtentKm * 0.24);
+        var marginWavelengthKm = Math.Max(1.0, characteristicExtentKm * 0.36);
         var baseDomains = architecture.BaseDomainSpan;
 
         if (options.ActiveMarginRatio > 0.001)
@@ -202,8 +202,10 @@ internal sealed class PlateDomainGenerator
         CrustalArchitectureMap architecture,
         MapSpatialContext? spatialContext,
         CellMetricRow[] rows,
+        AttractorFields attractors,
         TectonicPlateGenerationOptions options,
         double totalAreaKm2,
+        double characteristicExtentKm,
         int seedSalt)
     {
         var width = mask.Width;
@@ -218,6 +220,7 @@ internal sealed class PlateDomainGenerator
         var distWater = architecture.DistanceToWaterKmSpan;
         var distLand = architecture.DistanceToLandKmSpan;
         var medial = architecture.OceanMedialAxisScoreSpan;
+        var deepBasinRefKm = Math.Max(1.0, characteristicExtentKm * 0.16);
 
         var stride = Math.Max(1, (int)Math.Round(Math.Sqrt(length / 4000.0)));
         for (var y = 0; y < height; y += stride)
@@ -236,12 +239,13 @@ internal sealed class PlateDomainGenerator
                 }
                 else
                 {
-                    // Place oceanic plate seeds in deep basin interiors AWAY from medial ridges
-                    // so two neighboring oceanic plates naturally converge along the medial axis (MOR).
-                    var deepBonus = domain == BaseCrustalDomainKind.DeepOcean ? 1.25 : 0.4;
-                    var offRidgeBonus = Math.Max(0.0, 1.0 - medial[idx] * 1.45);
-                    var distFactor = Math.Sqrt(Math.Max(0.0, distLand[idx])) * 0.015;
-                    var priority = deepBonus + offRidgeBonus * 1.2 + distFactor + jitter;
+                    // Place oceanic plate seeds deep inside wide ocean basins away from medial ridges and
+                    // passive shelves so continental plates naturally span passive margins into Mixed plates.
+                    var deepBonus = domain == BaseCrustalDomainKind.DeepOcean ? 1.30 : 0.15;
+                    var offRidgeBonus = Math.Max(0.0, 1.0 - medial[idx] * 1.55);
+                    var distFactor = Math.Min(1.65, distLand[idx] / deepBasinRefKm);
+                    var activeMarginBias = attractors.ActiveMargin[idx] > 0.1 ? 0.15 : 0.0;
+                    var priority = deepBonus + offRidgeBonus * 1.15 + distFactor * 1.10 + activeMarginBias + jitter;
                     oceanicCandidates.Add((new GridPoint(x, y), priority));
                 }
             }
@@ -524,9 +528,9 @@ internal sealed class PlateDomainGenerator
             queue.Enqueue((idx, plateId), (0.0, plateId, idx));
         }
 
-        var ridgeWeight = 1.35 + options.EarthLikeFactor * 1.65;
-        var activeMarginWeight = 1.65 + options.EarthLikeFactor * 1.75;
-        var sutureWeight = 0.75 + options.EarthLikeFactor * 0.95;
+        var ridgeWeight = 1.65 + options.EarthLikeFactor * 1.95;
+        var activeMarginWeight = 2.05 + options.EarthLikeFactor * 2.15;
+        var sutureWeight = 0.70 + options.EarthLikeFactor * 0.85;
         var transitionWeight = options.LandWaterTransitionPenalty * 1.85;
         var crustMismatchWeight = 0.14 + options.LandWaterTransitionPenalty * 0.75;
 
@@ -556,10 +560,25 @@ internal sealed class PlateDomainGenerator
                 var marginPenalty = Math.Max(attractors.ActiveMargin[currentIndex], attractors.ActiveMargin[neighborIndex]) * activeMarginWeight;
                 var suturePenalty = Math.Max(attractors.SutureBarrier[currentIndex], attractors.SutureBarrier[neighborIndex]) * sutureWeight;
 
-                var transitionPenalty = currentIsCont != neighborIsCont && marginPenalty <= 0.1
-                    ? transitionWeight
-                    : 0.0;
-                var mismatchPenalty = seed.IsContinental != neighborIsCont ? crustMismatchWeight : 0.0;
+                // Asymmetric passive-margin behavior (Earth-like composite Mixed plates):
+                // Continental plates expand smoothly across their own passive margins into adjacent ocean up to
+                // mid-ocean ridges (unless blocked by an ActiveMargin trench), whereas oceanic plates pay full
+                // transition + mismatch penalties when attempting to invade continental crust.
+                double transitionPenalty = 0.0;
+                if (currentIsCont != neighborIsCont && marginPenalty <= 0.1)
+                {
+                    transitionPenalty = seed.IsContinental && !neighborIsCont
+                        ? transitionWeight * 0.14
+                        : transitionWeight * 1.35;
+                }
+
+                double mismatchPenalty = 0.0;
+                if (seed.IsContinental != neighborIsCont)
+                {
+                    mismatchPenalty = seed.IsContinental
+                        ? crustMismatchWeight * 0.22
+                        : crustMismatchWeight * 1.45;
+                }
 
                 var noiseFactor = 1.0;
                 if (hasNoise)
@@ -676,14 +695,14 @@ internal sealed class PlateDomainGenerator
                 _ => (0.55, 1.22)
             };
 
-            var centroidX = _topology is CylindricalXTopology
-                ? (int)Math.Floor(((Math.Atan2(sumSinX[id], sumCosX[id]) / (2.0 * Math.PI) * width) + width) % width)
-                : Math.Clamp((int)Math.Round(sumX[id] / area), 0, width - 1);
-            var centroidY = Math.Clamp((int)Math.Round(sumY[id] / area), 0, height - 1);
-            var centroidPoint = new GridPoint(centroidX, centroidY);
+            var meanX = _topology is CylindricalXTopology
+                ? (((Math.Atan2(sumSinX[id], sumCosX[id]) / (2.0 * Math.PI) * width) + width) % width)
+                : sumX[id] / area;
+            var meanY = sumY[id] / area;
+            var centroidPoint = ResolveInteriorPlateCentroid(id, meanX, meanY, width, height, plateArray);
             var centroidVec = useSpherical && centroidVecSum[id].LengthSquared > 1e-12
                 ? centroidVecSum[id].Normalized()
-                : TectonicSpatialMath.CellToUnitVector(spatialContext, width, height, centroidX, centroidY);
+                : TectonicSpatialMath.CellToUnitVector(spatialContext, width, height, centroidPoint.X, centroidPoint.Y);
 
             plateStats[id] = new PlateKinematicsInit(area, kind, minSpeed, maxSpeed, centroidPoint, centroidVec);
         }
@@ -1384,7 +1403,7 @@ internal sealed class PlateDomainGenerator
             var areaFraction = (candidate.IsTripleJunction ? 0.45 : 0.55) + TectonicNoise.Hash01(candidate.Center.X, candidate.Center.Y, seedSalt + microId * 17) * 0.35;
             var targetArea = Math.Clamp((int)Math.Round(maxArea * areaFraction), minArea, maxArea);
             var aspect = Math.Max(1.1, 1.55 + TectonicNoise.Hash01(candidate.Center.X, candidate.Center.Y, seedSalt + microId * 31) * 1.45);
-            var carved = CarveMicroplate(mask, architecture, rows, candidate.Center, candidate.Axis, targetArea, aspect, meanCellKm, seedSalt + microId * 43);
+            var carved = CarveMicroplate(mask, architecture, spatialContext, rows, plateArray, candidate.Center, candidate.Axis, targetArea, aspect, meanCellKm, seedSalt + microId * 43);
 
             if (carved.Count < minArea)
                 continue;
@@ -1414,7 +1433,9 @@ internal sealed class PlateDomainGenerator
     private List<GridPoint> CarveMicroplate(
         MapMask mask,
         CrustalArchitectureMap architecture,
+        MapSpatialContext? spatialContext,
         CellMetricRow[] rows,
+        short[] plateArray,
         GridPoint center,
         GridVector axis,
         int targetArea,
@@ -1428,9 +1449,12 @@ internal sealed class PlateDomainGenerator
         var targetAreaKm2 = targetArea * rows[center.Y].AreaKm2;
         var minorKm = Math.Max(meanCellKm * 1.2, Math.Sqrt(targetAreaKm2 / (Math.PI * safeAspect)));
         var majorKm = minorKm * safeAspect;
-        var maxRadiusKm = majorKm * 1.9;
+        var maxRadiusKm = majorKm * 2.1;
+        var warpWavelengthKm = Math.Max(meanCellKm * 3.5, minorKm * 1.4);
         var normAxis = Normalize(axis);
         var normal = new GridVector(-normAxis.Y, normAxis.X);
+        var centerIsCont = IsContinentalPlateDomain(architecture.GetBaseDomain(center));
+        var centerHostPlate = plateArray[center.Y * width + center.X];
 
         var selected = new List<GridPoint>(targetArea);
         var selectedSet = new HashSet<GridPoint>();
@@ -1445,7 +1469,7 @@ internal sealed class PlateDomainGenerator
                 continue;
 
             var score = ScoreCell(current);
-            if (score > 1.45 && selected.Count >= targetArea * 0.35)
+            if (score > 1.55 && selected.Count >= targetArea * 0.35)
             {
                 selectedSet.Remove(current);
                 continue;
@@ -1477,8 +1501,13 @@ internal sealed class PlateDomainGenerator
             var dyKm = (pt.Y - center.Y) * rows[pt.Y].StepYKm;
             var along = Math.Abs(dxKm * normAxis.X + dyKm * normAxis.Y) / majorKm;
             var across = Math.Abs(dxKm * normal.X + dyKm * normal.Y) / minorKm;
-            var smoothWarp = (TectonicNoise.SmoothNoise2D(pt.X, pt.Y, width, _topology!, salt, 5.0) - 0.5) * 0.35;
-            return along * along + across * across + smoothWarp;
+            var warp = (TectonicNoise.SamplePhysicalField(spatialContext, _topology!, rows, width, height, pt.X, pt.Y, warpWavelengthKm, salt, octaves: 2) - 0.5) * 0.52;
+            // Respect crustal coherence and host-plate wedges so microplates follow existing trenches/margins
+            // rather than punching symmetric oval blisters across coastlines.
+            var ptIsCont = IsContinentalPlateDomain(architecture.GetBaseDomain(pt));
+            var crustPenalty = ptIsCont != centerIsCont ? 0.90 : 0.0;
+            var crossPlatePenalty = plateArray[pt.Y * width + pt.X] != centerHostPlate ? 0.42 : 0.0;
+            return along * along + across * across + warp + crustPenalty + crossPlatePenalty;
         }
     }
 
@@ -1708,16 +1737,16 @@ internal sealed class PlateDomainGenerator
                 _ => 0.65 + TectonicNoise.Hash01(id, seedSalt + 1531, 37) * 0.32
             };
 
-            var centroidX = _topology is CylindricalXTopology
-                ? (int)Math.Floor(((Math.Atan2(sumSinX[id], sumCosX[id]) / (2.0 * Math.PI) * width) + width) % width)
-                : Math.Clamp((int)Math.Round(sumX[id] / totalArea), 0, width - 1);
-            var centroidY = Math.Clamp((int)Math.Round(sumY[id] / totalArea), 0, height - 1);
-            var centroid = new GridPoint(centroidX, centroidY);
+            var meanX = _topology is CylindricalXTopology
+                ? (((Math.Atan2(sumSinX[id], sumCosX[id]) / (2.0 * Math.PI) * width) + width) % width)
+                : sumX[id] / totalArea;
+            var meanY = sumY[id] / totalArea;
+            var centroid = ResolveInteriorPlateCentroid(id, meanX, meanY, width, height, plateArray);
 
             var kin = kinematics.TryGetValue(id, out var foundKin)
                 ? foundKin
                 : new PlateKinematics(new GridVector(0.5, 0.0), null);
-            var motionAtCentroid = EvaluateKinematics(kin, spatialContext, width, height, centroidX, centroidY, useSpherical);
+            var motionAtCentroid = EvaluateKinematics(kin, spatialContext, width, height, centroid.X, centroid.Y, useSpherical);
             var seed = seedById[id];
 
             domains.Add(new PlateDomain(
@@ -1892,13 +1921,111 @@ internal sealed class PlateDomainGenerator
         return total;
     }
 
+    internal static GridPoint ResolveInteriorCentroid(
+        short plateId,
+        double meanX,
+        double meanY,
+        int width,
+        int height,
+        Func<int, int, short> getPlate,
+        IGridTopology topology)
+    {
+        var wrapsX = topology is CylindricalXTopology;
+        var rawX = wrapsX
+            ? ((int)Math.Floor(meanX) % width + width) % width
+            : Math.Clamp((int)Math.Round(meanX), 0, width - 1);
+        var rawY = Math.Clamp((int)Math.Round(meanY), 0, height - 1);
+        var rawPoint = new GridPoint(rawX, rawY);
+
+        if (getPlate(rawX, rawY) == plateId && IsWellInsidePlate(rawPoint, plateId, getPlate, topology, radius: 2))
+            return rawPoint;
+
+        var bestPoint = rawPoint;
+        var bestClearance = -1;
+        var bestDistSq = double.PositiveInfinity;
+        var found = false;
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                if (getPlate(x, y) != plateId)
+                    continue;
+
+                var pt = new GridPoint(x, y);
+                var clearance = IsWellInsidePlate(pt, plateId, getPlate, topology, radius: 3)
+                    ? 3
+                    : IsWellInsidePlate(pt, plateId, getPlate, topology, radius: 2)
+                        ? 2
+                        : IsWellInsidePlate(pt, plateId, getPlate, topology, radius: 1)
+                            ? 1
+                            : 0;
+
+                var dx = wrapsX ? WrapDeltaDouble(x - meanX, width) : x - meanX;
+                var dy = y - meanY;
+                var distSq = dx * dx + dy * dy;
+
+                if (!found ||
+                    clearance > bestClearance ||
+                    (clearance == bestClearance && distSq < bestDistSq))
+                {
+                    found = true;
+                    bestClearance = clearance;
+                    bestDistSq = distSq;
+                    bestPoint = pt;
+                }
+            }
+        }
+
+        return bestPoint;
+    }
+
+    private GridPoint ResolveInteriorPlateCentroid(
+        short plateId,
+        double meanX,
+        double meanY,
+        int width,
+        int height,
+        short[] plateArray) =>
+        ResolveInteriorCentroid(plateId, meanX, meanY, width, height, (x, y) => plateArray[y * width + x], _topology!);
+
+    private static bool IsWellInsidePlate(GridPoint pt, short plateId, Func<int, int, short> getPlate, IGridTopology topology, int radius)
+    {
+        ReadOnlySpan<(int Dx, int Dy)> probes =
+        [
+            (radius, 0), (-radius, 0), (0, radius), (0, -radius),
+            (radius, radius), (-radius, radius), (radius, -radius), (-radius, -radius)
+        ];
+
+        for (var i = 0; i < probes.Length; i++)
+        {
+            var (dx, dy) = probes[i];
+            if (!topology.TryResolve(pt, dx, dy, out var sample))
+                continue;
+            if (getPlate(sample.X, sample.Y) != plateId)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static double WrapDeltaDouble(double delta, int width)
+    {
+        var half = width * 0.5;
+        if (delta > half)
+            return delta - width;
+        if (delta < -half)
+            return delta + width;
+        return delta;
+    }
+
     private static int EstimatePlateCount(MapMask mask, double earthLikeFactor)
     {
         var area = mask.Width * mask.Height;
-        var areaFactor = Math.Log10(Math.Max(1.0, area / 10000.0)) * 2.5;
-        var chaoticCount = (8.0 + areaFactor) * 1.25;
-        var earthLikeCount = 15.0;
-        return Math.Clamp((int)Math.Round(chaoticCount * (1.0 - earthLikeFactor) + earthLikeCount * earthLikeFactor), 6, 24);
+        var areaFactor = Math.Log10(Math.Max(1.0, area / 10000.0)) * 2.2;
+        var chaoticCount = (8.0 + areaFactor) * 1.2;
+        var earthLikeCount = 12.5;
+        return Math.Clamp((int)Math.Round(chaoticCount * (1.0 - earthLikeFactor) + earthLikeCount * earthLikeFactor), 6, 22);
     }
 
     private static bool IsContinentalSeedDomain(BaseCrustalDomainKind kind) =>

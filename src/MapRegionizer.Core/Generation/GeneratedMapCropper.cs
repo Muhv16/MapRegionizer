@@ -2,6 +2,7 @@
 
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Spatial;
+using MapRegionizer.Core.Tectonics;
 using NetTopologySuite.Geometries;
 
 namespace MapRegionizer.Core.Generation;
@@ -417,8 +418,10 @@ internal static class GeneratedMapCropper
             requested.Height,
             Crop(source.Raster.PlatesSpan, source.Raster.Width, arrays),
             Crop(source.Raster.CrustSpan, source.Raster.Width, arrays));
+        var wrapsX = context.SpatialContext.GridTopology is CylindricalXTopology &&
+                     arrays.OffsetX == 0 && requested.Width == source.Raster.Width;
         var plates = source.Plates
-            .Select(plate => CropPlateMetadata(plate, raster))
+            .Select(plate => CropPlateMetadata(plate, raster, arrays, requested, wrapsX))
             .Where(plate => plate.PointCount > 0)
             .ToArray();
         return source with
@@ -446,24 +449,73 @@ internal static class GeneratedMapCropper
         };
     }
 
-    private static TectonicPlate CropPlateMetadata(TectonicPlate source, TectonicPlateRaster raster)
+    private static TectonicPlate CropPlateMetadata(
+        TectonicPlate source,
+        TectonicPlateRaster raster,
+        (int OffsetX, int OffsetY, int Width, int Height) arrays,
+        RequestedDomain requested,
+        bool wrapsX)
     {
-        var points = new List<GridPoint>();
+        var targetId = (short)source.Id.Value;
+        var count = 0;
+        var sumX = 0.0;
+        var sumSinX = 0.0;
+        var sumCosX = 0.0;
+        var sumY = 0.0;
+
         for (var y = 0; y < raster.Height; y++)
+        {
             for (var x = 0; x < raster.Width; x++)
             {
-                if (raster.GetPlate(x, y).Value == source.Id.Value)
-                    points.Add(new GridPoint(x, y));
+                if (raster.GetPlate(x, y).Value != targetId)
+                    continue;
+
+                count++;
+                if (wrapsX)
+                {
+                    var angle = 2.0 * Math.PI * (x + 0.5) / raster.Width;
+                    sumSinX += Math.Sin(angle);
+                    sumCosX += Math.Cos(angle);
+                }
+                else
+                {
+                    sumX += x;
+                }
+
+                sumY += y;
             }
+        }
+
+        if (count == 0)
+            return source with { PointCount = 0, Centroid = new GridPoint(0, 0) };
+
+        if (IsInside(source.Centroid, arrays.OffsetX, arrays.OffsetY, requested))
+        {
+            var translated = Translate(source.Centroid, arrays.OffsetX, arrays.OffsetY);
+            if (raster.GetPlate(translated).Value == targetId)
+                return source with { PointCount = count, Centroid = translated };
+        }
+
+        IGridTopology topology = wrapsX
+            ? new CylindricalXTopology(raster.Width, raster.Height)
+            : new OpenRectangularTopology(raster.Width, raster.Height);
+        var meanX = wrapsX
+            ? (((Math.Atan2(sumSinX, sumCosX) / (2.0 * Math.PI) * raster.Width) + raster.Width) % raster.Width)
+            : sumX / count;
+        var meanY = sumY / count;
+        var centroid = PlateDomainGenerator.ResolveInteriorCentroid(
+            targetId,
+            meanX,
+            meanY,
+            raster.Width,
+            raster.Height,
+            (x, y) => (short)raster.GetPlate(x, y).Value,
+            topology);
 
         return source with
         {
-            PointCount = points.Count,
-            Centroid = points.Count == 0
-                ? new GridPoint(0, 0)
-                : new GridPoint(
-                    (int)Math.Round(points.Average(point => point.X)),
-                    (int)Math.Round(points.Average(point => point.Y)))
+            PointCount = count,
+            Centroid = centroid
         };
     }
 
@@ -472,29 +524,79 @@ internal static class GeneratedMapCropper
         if (source is null)
             return null;
         var arrays = CropOffsets(source.Width, source.Height, context, requested);
+        var croppedRaster = Crop(source.PlatesSpan, source.Width, arrays);
+        var wrapsX = context.SpatialContext.GridTopology is CylindricalXTopology &&
+                     arrays.OffsetX == 0 && requested.Width == source.Width;
+        IGridTopology topology = wrapsX
+            ? new CylindricalXTopology(requested.Width, requested.Height)
+            : new OpenRectangularTopology(requested.Width, requested.Height);
+
         var domains = source.Domains
             .Select(domain =>
             {
-                var points = Enumerable.Range(0, requested.Height)
-                    .SelectMany(y => Enumerable.Range(0, requested.Width).Select(x => new GridPoint(arrays.OffsetX + x, arrays.OffsetY + y)))
-                    .Count(point => source.GetPlate(point) == domain.Id);
+                var targetId = (short)domain.Id.Value;
+                var count = 0;
+                var sumX = 0.0;
+                var sumSinX = 0.0;
+                var sumCosX = 0.0;
+                var sumY = 0.0;
+
+                for (var y = 0; y < requested.Height; y++)
+                {
+                    var row = y * requested.Width;
+                    for (var x = 0; x < requested.Width; x++)
+                    {
+                        if (croppedRaster[row + x] != targetId)
+                            continue;
+
+                        count++;
+                        if (wrapsX)
+                        {
+                            var angle = 2.0 * Math.PI * (x + 0.5) / requested.Width;
+                            sumSinX += Math.Sin(angle);
+                            sumCosX += Math.Cos(angle);
+                        }
+                        else
+                        {
+                            sumX += x;
+                        }
+
+                        sumY += y;
+                    }
+                }
+
+                if (count == 0)
+                    return domain with { PointCount = 0, Centroid = new GridPoint(0, 0) };
+
+                if (IsInside(domain.Centroid, arrays.OffsetX, arrays.OffsetY, requested))
+                {
+                    var translated = Translate(domain.Centroid, arrays.OffsetX, arrays.OffsetY);
+                    if (croppedRaster[translated.Y * requested.Width + translated.X] == targetId)
+                        return domain with { PointCount = count, Centroid = translated };
+                }
+
+                var meanX = wrapsX
+                    ? (((Math.Atan2(sumSinX, sumCosX) / (2.0 * Math.PI) * requested.Width) + requested.Width) % requested.Width)
+                    : sumX / count;
+                var meanY = sumY / count;
+                var centroid = PlateDomainGenerator.ResolveInteriorCentroid(
+                    targetId,
+                    meanX,
+                    meanY,
+                    requested.Width,
+                    requested.Height,
+                    (x, y) => croppedRaster[y * requested.Width + x],
+                    topology);
+
                 return domain with
                 {
-                    PointCount = points,
-                    Centroid = points == 0 ? new GridPoint(0, 0) : new GridPoint(
-                        (int)Math.Round(Enumerable.Range(0, requested.Height)
-                            .SelectMany(y => Enumerable.Range(0, requested.Width).Select(x => new GridPoint(arrays.OffsetX + x, arrays.OffsetY + y)))
-                            .Where(point => source.GetPlate(point) == domain.Id)
-                            .Average(point => point.X - arrays.OffsetX)),
-                        (int)Math.Round(Enumerable.Range(0, requested.Height)
-                            .SelectMany(y => Enumerable.Range(0, requested.Width).Select(x => new GridPoint(arrays.OffsetX + x, arrays.OffsetY + y)))
-                            .Where(point => source.GetPlate(point) == domain.Id)
-                            .Average(point => point.Y - arrays.OffsetY)))
+                    PointCount = count,
+                    Centroid = centroid
                 };
             })
             .Where(domain => domain.PointCount > 0)
             .ToArray();
-        return new PlateDomainMap(requested.Width, requested.Height, Crop(source.PlatesSpan, source.Width, arrays), domains);
+        return new PlateDomainMap(requested.Width, requested.Height, croppedRaster, domains);
     }
 
     private static TectonicHistory? CropHistory(TectonicHistory? source, MapGenerationContext context, RequestedDomain requested)

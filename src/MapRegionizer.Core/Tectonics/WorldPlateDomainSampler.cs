@@ -47,6 +47,25 @@ internal static class WorldPlateDomainSampler
             }
         }
 
+        var topology = spatialContext?.GridTopology ?? new CylindricalXTopology(width, height);
+        var wrapsX = topology is CylindricalXTopology;
+        var sumSinX = new Dictionary<int, double>();
+        var sumCosX = new Dictionary<int, double>();
+        if (wrapsX)
+        {
+            for (var y = 0; y < height; y++)
+            {
+                var row = y * width;
+                for (var x = 0; x < width; x++)
+                {
+                    var id = plates[row + x];
+                    var angle = 2.0 * Math.PI * (x + 0.5) / width;
+                    sumSinX[id] = sumSinX.GetValueOrDefault(id) + Math.Sin(angle);
+                    sumCosX[id] = sumCosX.GetValueOrDefault(id) + Math.Cos(angle);
+                }
+            }
+        }
+
         var useSpherical = options.UseSphericalKinematics && TectonicSpatialMath.IsSpherical(spatialContext);
         var domains = new List<PlateDomain>();
         foreach (var worldPlate in world.Plates)
@@ -54,9 +73,18 @@ internal static class WorldPlateDomainSampler
             if (!counts.TryGetValue(worldPlate.Id.Value, out var count))
                 continue;
 
-            var centroid = new GridPoint(
-                Math.Clamp((int)Math.Round(sumX[worldPlate.Id.Value] / (double)count), 0, width - 1),
-                Math.Clamp((int)Math.Round(sumY[worldPlate.Id.Value] / (double)count), 0, height - 1));
+            var meanX = wrapsX
+                ? (((Math.Atan2(sumSinX.GetValueOrDefault(worldPlate.Id.Value), sumCosX.GetValueOrDefault(worldPlate.Id.Value)) / (2.0 * Math.PI) * width) + width) % width)
+                : sumX[worldPlate.Id.Value] / (double)count;
+            var meanY = sumY[worldPlate.Id.Value] / (double)count;
+            var centroid = PlateDomainGenerator.ResolveInteriorCentroid(
+                checked((short)worldPlate.Id.Value),
+                meanX,
+                meanY,
+                width,
+                height,
+                (px, py) => plates[py * width + px],
+                topology);
             var meanAge = oceanicAgeCounts.GetValueOrDefault(worldPlate.Id.Value) == 0
                 ? worldPlate.MeanOceanicAge
                 : Math.Round(oceanicAgeSums[worldPlate.Id.Value] / oceanicAgeCounts[worldPlate.Id.Value], 2);

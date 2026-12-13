@@ -171,9 +171,10 @@ internal sealed class OrogenProvinceGenerator
 
             // Keep runs of the volcanic arc that overlie continental land (Andean / Cordilleran or major arc islands).
             var arcRuns = ExtractOverridingLandRuns(mask, plateDomains, candidateArc, overridingPlate, topology, minRunCells);
-            if (arcRuns.Count == 0 && segment.BoundaryMode == BoundaryMode.OceanContinentSubduction)
+            if (arcRuns.Count == 0 &&
+                segment.BoundaryMode is BoundaryMode.OceanContinentSubduction or BoundaryMode.ObliqueSubduction)
             {
-                // On compact masks where the arc projects near a narrow peninsula, try slightly nudging to adjacent land on OverridingPlate.
+                // When an active trench sits along the continental slope, snap coastal shelf arc segments onto adjacent overriding land.
                 arcRuns = ExtractNearbyOverridingLandRuns(mask, plateDomains, candidateArc, overridingPlate, topology, minRunCells);
             }
 
@@ -242,8 +243,8 @@ internal sealed class OrogenProvinceGenerator
         // Source 3: Ancient fold belts (Mesozoic, Hercynian, Caledonian, Baikalian, Precambrian) from Wilson-cycle
         // dated inter-cratonic and accretionary sutures — preserved independently of modern plate-boundary proximity.
         var ancientCandidates = ResolveAncientCandidates(history);
-        var reactivationMinKm = Math.Max(meanCellKm * 2.5, 260.0);
-        var reactivationMaxKm = Math.Min(2500.0, characteristicExtentKm * 0.38);
+        var reactivationMinKm = Math.Max(meanCellKm * 3.0, 300.0);
+        var reactivationMaxKm = Math.Min(1800.0, characteristicExtentKm * 0.28);
 
         foreach (var candidate in ancientCandidates)
         {
@@ -260,12 +261,13 @@ internal sealed class OrogenProvinceGenerator
                 // Check for far-field intraplate reactivation (Tian Shan / Altai style) near major modern collisions.
                 var meanCollisionDistKm = ComputeMeanDistanceKm(run, width, distToCollisionKm);
                 var canReactivate = beltEpoch is OrogenicEpoch.Mesozoic or OrogenicEpoch.Hercynian or OrogenicEpoch.Caledonian &&
+                                    (candidate.IsInterCratonic || candidate.Intensity >= 0.60) &&
                                     double.IsFinite(meanCollisionDistKm) &&
                                     meanCollisionDistKm >= reactivationMinKm &&
                                     meanCollisionDistKm <= reactivationMaxKm &&
                                     options.Activity >= 0.45;
                 var reactivateHash = TectonicNoise.Hash01(candidate.Id, runIdx, unchecked(spatialNoiseSeed ^ 0x53C3));
-                var isReactivated = canReactivate && reactivateHash < 0.62;
+                var isReactivated = canReactivate && reactivateHash < 0.28;
                 var reactivationStrength = isReactivated
                     ? TectonicNoise.SmoothStep(1.0 - (meanCollisionDistKm - reactivationMinKm) / Math.Max(1.0, reactivationMaxKm - reactivationMinKm))
                     : 0.0;
@@ -288,32 +290,32 @@ internal sealed class OrogenProvinceGenerator
                     peakCrustKm += 7.0 + reactivationStrength * 8.0;
 
                 var hasOphiolite = candidate.IsInterCratonic ||
-                                   (beltStyle is OrogenStyle.Accretionary or OrogenStyle.IntraplateReactivated && candidate.Intensity >= 0.50);
+                                   (beltStyle == OrogenStyle.Accretionary && candidate.Intensity >= 0.72);
                 var forelandDir = ResolveAncientForelandDirection(run, architecture, candidate.IsInterCratonic, topology);
 
                 var ageWidthBoost = beltEpoch switch
                 {
                     OrogenicEpoch.Mesozoic => 1.05,
-                    OrogenicEpoch.Hercynian => 1.16,
-                    OrogenicEpoch.Caledonian => 1.24,
-                    OrogenicEpoch.Baikalian => 1.32,
-                    _ => 1.38
+                    OrogenicEpoch.Hercynian => 1.14,
+                    OrogenicEpoch.Caledonian => 1.22,
+                    OrogenicEpoch.Baikalian => 1.28,
+                    _ => 1.34
                 };
                 var baseWidthKm = ClampPhysicalWidthKm(
-                    (135.0 + candidate.Intensity * 110.0) * ageWidthBoost,
+                    (130.0 + candidate.Intensity * 105.0) * ageWidthBoost,
                     meanCellKm * 1.4,
-                    Math.Min(340.0, characteristicExtentKm * 0.12));
+                    Math.Min(330.0, characteristicExtentKm * 0.12));
 
                 var meanScore = beltEpoch switch
                 {
-                    OrogenicEpoch.Mesozoic => Math.Clamp(0.36 + candidate.Intensity * 0.16, 0.28, 0.54),
-                    OrogenicEpoch.Hercynian => Math.Clamp(0.22 + candidate.Intensity * 0.12, 0.18, 0.36),
-                    OrogenicEpoch.Caledonian => Math.Clamp(0.14 + candidate.Intensity * 0.09, 0.12, 0.24),
-                    OrogenicEpoch.Baikalian => Math.Clamp(0.10 + candidate.Intensity * 0.06, 0.08, 0.17),
-                    _ => Math.Clamp(0.06 + candidate.Intensity * 0.05, 0.06, 0.12)
+                    OrogenicEpoch.Mesozoic => Math.Clamp(0.28 + candidate.Intensity * 0.15, 0.24, 0.44),
+                    OrogenicEpoch.Hercynian => Math.Clamp(0.18 + candidate.Intensity * 0.11, 0.15, 0.30),
+                    OrogenicEpoch.Caledonian => Math.Clamp(0.12 + candidate.Intensity * 0.08, 0.10, 0.21),
+                    OrogenicEpoch.Baikalian => Math.Clamp(0.08 + candidate.Intensity * 0.06, 0.07, 0.15),
+                    _ => Math.Clamp(0.05 + candidate.Intensity * 0.05, 0.05, 0.10)
                 };
                 if (isReactivated)
-                    meanScore = Math.Clamp(meanScore + 0.36 + reactivationStrength * 0.24, 0.52, 0.88);
+                    meanScore = Math.Clamp(meanScore + 0.38 + reactivationStrength * 0.24, 0.54, 0.88);
 
                 var activity = isReactivated
                     ? Math.Clamp(0.62 + reactivationStrength * 0.42, 0.50, 1.15)
@@ -472,8 +474,8 @@ internal sealed class OrogenProvinceGenerator
 
             var localWidthKm = Math.Max(
                 meanCellKm * 1.15,
-                baseWidthKm * TectonicNoise.Lerp(0.68, 1.42, widthNoise) * (0.58 + taper * 0.42));
-            var localStrength = baseReliefStrength * taper * (0.64 + breakupNoise * 0.42);
+                baseWidthKm * TectonicNoise.Lerp(0.56, 1.48, widthNoise) * (0.55 + taper * 0.45));
+            var localStrength = baseReliefStrength * taper * (0.48 + breakupNoise * 0.62);
             var maxReachKm = localWidthKm * 1.30;
 
             if (mask.IsLand(center) && (!restrictToOverridingPlate || plateDomains.GetPlate(center) == overridingPlate))
@@ -614,7 +616,7 @@ internal sealed class OrogenProvinceGenerator
         foreach (var seg in boundaries.Segments)
         {
             if (seg.BoundaryMode is BoundaryMode.ContinentContinentCollision ||
-                (seg.BoundaryMode == BoundaryMode.Transpression && seg.Activity >= 0.55))
+                (seg.BoundaryMode == BoundaryMode.Transpression && seg.Activity >= 0.75))
             {
                 foreach (var p in seg.Points)
                 {
@@ -682,6 +684,13 @@ internal sealed class OrogenProvinceGenerator
             var isContinentalContext = IsLandOrNearContinental(mask, architecture, point, topology);
             if (isContinentalContext)
             {
+                if (current.Count > 0 && IsSpatialGap(current[^1], point, topology))
+                {
+                    if (current.Count >= minRunCells)
+                        runs.Add(current.ToArray());
+                    current.Clear();
+                }
+
                 if (current.Count == 0 || current[^1] != point)
                     current.Add(point);
                 continue;
@@ -734,6 +743,9 @@ internal sealed class OrogenProvinceGenerator
 
             if (landHit)
             {
+                if (current.Count > 0 && IsSpatialGap(current[^1], point, topology))
+                    FlushRun(runs, current, minRunCells);
+
                 if (current.Count == 0 || current[^1] != point)
                     current.Add(point);
             }
@@ -760,8 +772,10 @@ internal sealed class OrogenProvinceGenerator
 
         foreach (var point in arcPoints)
         {
-            if (TryFindNearestOverridingLand(mask, plateDomains, point, overridingPlate, topology, radius: 2, out var snapped))
+            if (TryFindNearestOverridingLand(mask, plateDomains, point, overridingPlate, topology, radius: 3, out var snapped))
             {
+                if (current.Count > 0 && IsSpatialGap(current[^1], snapped, topology))
+                    FlushRun(runs, current, minRunCells);
                 if (current.Count == 0 || current[^1] != snapped)
                     current.Add(snapped);
             }
@@ -812,6 +826,13 @@ internal sealed class OrogenProvinceGenerator
 
         found = default;
         return false;
+    }
+
+    private static bool IsSpatialGap(GridPoint previous, GridPoint current, IGridTopology topology)
+    {
+        var dx = Math.Abs(GridTopologyMath.WrappedDeltaX(topology, current.X - previous.X));
+        var dy = Math.Abs(current.Y - previous.Y);
+        return Math.Max(dx, dy) > 3;
     }
 
     private static void FlushRun(List<IReadOnlyList<GridPoint>> runs, List<GridPoint> current, int minRunCells)

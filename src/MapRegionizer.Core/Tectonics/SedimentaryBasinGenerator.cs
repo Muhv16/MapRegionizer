@@ -729,17 +729,36 @@ internal sealed class SedimentaryBasinGenerator
         var height = mask.Height;
         var patchWavelengthKm = ClampPhysicalKm(360.0, meanCellKm * 3.5, Math.Min(650.0, characteristicExtentKm * 0.20));
 
+        var boundaryById = new Dictionary<int, PlateBoundarySegment>(boundaries.Segments.Count);
+        foreach (var seg in boundaries.Segments)
+            boundaryById[seg.Id] = seg;
+
         // 6a. From explicit BackArcExtension rift provinces.
         foreach (var province in riftProvinces.Provinces)
         {
             if (province.Kind != RiftProvinceKind.BackArcExtension)
                 continue;
 
+            TectonicPlateId? overridingPlate = null;
+            if (province.SourceBoundarySegmentId is { } srcSegId &&
+                boundaryById.TryGetValue(srcSegId, out var srcBoundary))
+            {
+                overridingPlate = srcBoundary.OverridingPlate;
+            }
+
             var ageMa = Math.Clamp(province.Age + 12.0, 10.0, 65.0);
             var noiseSeed = unchecked(spatialNoiseSeed ^ (province.Id * 7517) ^ 0x655D);
 
             foreach (var seg in province.Segments)
             {
+                // Deep open-ocean intraoceanic back-arc troughs far from continental sediment sources stay thin pelagic crust.
+                if (!mask.IsLand(seg.Center))
+                {
+                    var centerDistLandKm = architecture.GetDistanceToLandKm(seg.Center);
+                    if (!double.IsFinite(centerDistLandKm) || centerDistLandKm > 680.0)
+                        continue;
+                }
+
                 var centerRow = rows[seg.Center.Y];
                 var localStepKm = Math.Max(1e-3, Math.Sqrt(centerRow.AreaKm2));
                 var halfLengthKm = Math.Max(meanCellKm, seg.Length * localStepKm * 0.54);
@@ -758,6 +777,8 @@ internal sealed class SedimentaryBasinGenerator
                     for (var dx = -radiusX; dx <= radiusX; dx++)
                     {
                         if (!topology.TryResolve(seg.Center, dx, dy, out var point))
+                            continue;
+                        if (overridingPlate is { } ovPlate && plateDomains.GetPlate(point) != ovPlate)
                             continue;
 
                         var idx = point.Y * width + point.X;
@@ -786,7 +807,17 @@ internal sealed class SedimentaryBasinGenerator
                             patchWavelengthKm,
                             noiseSeed,
                             octaves: 2);
-                        var thicknessKm = peakKm * axial * cross * TectonicNoise.Lerp(0.78, 1.16, noise);
+
+                        var terrigenousSupply = 1.0;
+                        if (!mask.IsLand(point))
+                        {
+                            var distLandKm = architecture.GetDistanceToLandKm(point);
+                            terrigenousSupply = double.IsFinite(distLandKm)
+                                ? TectonicNoise.Lerp(1.0, 0.24, TectonicNoise.SmoothStep((distLandKm - 480.0) / 880.0))
+                                : 0.24;
+                        }
+
+                        var thicknessKm = peakKm * axial * cross * terrigenousSupply * TectonicNoise.Lerp(0.78, 1.16, noise);
                         if (thicknessKm < 1.2)
                             continue;
 
@@ -848,9 +879,13 @@ internal sealed class SedimentaryBasinGenerator
                 if (plateDomains.GetPlate(basinCenter) != overridingPlate)
                     continue;
 
-                // Only form passive back-arc sea/shelf fill here when behind an arc over shelf/marginal sea (land retro-arc belongs to Foreland).
+                // Only form thick back-arc sedimentary basins over continental-margin/marginal seas within reach of
+                // terrigenous sediment supply (deep open-ocean Mariana troughs remain thin pelagic crust).
                 var centerDom = architecture.GetBaseDomain(basinCenter);
                 if (mask.IsLand(basinCenter) && centerDom != BaseCrustalDomainKind.InlandWater)
+                    continue;
+                var centerDistLandKm = architecture.GetDistanceToLandKm(basinCenter);
+                if (!double.IsFinite(centerDistLandKm) || centerDistLandKm > 680.0)
                     continue;
 
                 var centerRow = rows[basinCenter.Y];
@@ -892,7 +927,13 @@ internal sealed class SedimentaryBasinGenerator
                             patchWavelengthKm,
                             noiseSeed,
                             octaves: 2);
-                        var thicknessKm = peakKm * falloff * TectonicNoise.Lerp(0.75, 1.15, noise);
+                        // Remote deep-ocean back-arc troughs far from continental sediment sources accumulate much thinner
+                        // pelagic/volcaniclastic fill than continental-margin back-arc seas (e.g., Sea of Japan / South China Sea).
+                        var distLandKm = architecture.GetDistanceToLandKm(point);
+                        var terrigenousSupply = double.IsFinite(distLandKm)
+                            ? TectonicNoise.Lerp(1.0, 0.26, TectonicNoise.SmoothStep((distLandKm - 480.0) / 920.0))
+                            : 0.26;
+                        var thicknessKm = peakKm * falloff * terrigenousSupply * TectonicNoise.Lerp(0.75, 1.15, noise);
                         if (thicknessKm < 1.2)
                             continue;
 
@@ -1026,9 +1067,12 @@ internal sealed class SedimentaryBasinGenerator
         if (!double.IsFinite(sedimentThicknessKm) || sedimentThicknessKm <= 0.05)
             return 0.0;
 
-        var sourceDepthKm = sedimentThicknessKm * 0.78;
+        // Mid-column effective source-rock depth (~65% of total column) and progressive burial duration (~32% of basin age)
+        // calibrate hydrocarbon windows realistically: thin margins/sags stay immature, 4..6.5 km basins hit the oil window,
+        // 6.5..9.5 km depocenters and hot rifts reach the gas window, and only the deepest/hottest/oldest cores become overmature.
+        var sourceDepthKm = sedimentThicknessKm * 0.65;
         var peakTempC = SurfaceTemperatureC + Math.Max(10.0, gradientCPerKm) * sourceDepthKm;
-        var effectiveTimeMa = Math.Max(5.0, (double.IsFinite(basinAgeMa) ? basinAgeMa : 50.0) * 0.45);
+        var effectiveTimeMa = Math.Max(5.0, (double.IsFinite(basinAgeMa) ? basinAgeMa : 50.0) * 0.32);
 
         // Exponent clamped to prevent IEEE overflow on extreme depth multipliers.
         var exponent = Math.Clamp((peakTempC - 105.0) / 10.0, -20.0, 25.0);
@@ -1061,7 +1105,7 @@ internal sealed class SedimentaryBasinGenerator
     {
         var length = width * height;
         var visited = new bool[length];
-        var minBasinCells = length >= 16384 ? 3 : length >= 4096 ? 2 : 1;
+        var minBasinCells = length >= 40_000 ? 6 : length >= 16_384 ? 4 : length >= 4_096 ? 2 : 1;
         var components = new List<RawBasinComponent>();
         var queue = new Queue<int>();
 
@@ -1071,9 +1115,9 @@ internal sealed class SedimentaryBasinGenerator
                 continue;
 
             var kind = (SedimentaryBasinKind)basinKind[startIdx];
-            var orogenId = relatedOrogen[startIdx];
-            var riftId = relatedRift[startIdx];
             var cells = new List<int>();
+            var orogenVotes = new Dictionary<int, int>();
+            var riftVotes = new Dictionary<int, int>();
 
             visited[startIdx] = true;
             queue.Enqueue(startIdx);
@@ -1082,6 +1126,11 @@ internal sealed class SedimentaryBasinGenerator
             {
                 var idx = queue.Dequeue();
                 cells.Add(idx);
+                if (relatedOrogen[idx] is { } oid)
+                    orogenVotes[oid] = orogenVotes.GetValueOrDefault(oid) + 1;
+                if (relatedRift[idx] is { } rid)
+                    riftVotes[rid] = riftVotes.GetValueOrDefault(rid) + 1;
+
                 var pt = new GridPoint(idx % width, idx / width);
 
                 foreach (var (dx, dy) in TectonicSpatialMath.EightOffsets)
@@ -1092,9 +1141,7 @@ internal sealed class SedimentaryBasinGenerator
                     var nIdx = neighbor.Y * width + neighbor.X;
                     if (visited[nIdx])
                         continue;
-                    if ((SedimentaryBasinKind)basinKind[nIdx] != kind ||
-                        relatedOrogen[nIdx] != orogenId ||
-                        relatedRift[nIdx] != riftId)
+                    if ((SedimentaryBasinKind)basinKind[nIdx] != kind)
                         continue;
 
                     visited[nIdx] = true;
@@ -1115,7 +1162,14 @@ internal sealed class SedimentaryBasinGenerator
                 continue;
             }
 
-            components.Add(new RawBasinComponent(kind, orogenId, riftId, startIdx, cells));
+            int? dominantOrogen = orogenVotes.Count > 0
+                ? orogenVotes.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).First().Key
+                : null;
+            int? dominantRift = riftVotes.Count > 0
+                ? riftVotes.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).First().Key
+                : null;
+
+            components.Add(new RawBasinComponent(kind, dominantOrogen, dominantRift, startIdx, cells));
         }
 
         components.Sort((a, b) =>

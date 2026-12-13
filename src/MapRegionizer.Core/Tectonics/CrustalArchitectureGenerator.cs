@@ -12,7 +12,7 @@ namespace MapRegionizer.Core.Tectonics;
 internal sealed class CrustalArchitectureGenerator
 {
     private const double EarthMajorContinentMinKm2 = 800_000.0;
-    private const double EarthCratonAreaReferenceKm2 = 6_000_000.0;
+    private const double EarthCratonAreaReferenceKm2 = 9_000_000.0;
     private readonly Random _random;
 
     public CrustalArchitectureGenerator(Random random)
@@ -585,9 +585,25 @@ internal sealed class CrustalArchitectureGenerator
                     cratons.Add(new CratonCore(id, continent.Id, nucleus, 0.0, 0, ageMa, lithoKm, shieldDominant));
                 }
 
-                // Grow domain-warped geodesic Voronoi regions for craton nuclei inside this continent.
-                var warpWavelengthKm = Math.Max(meanCellKm * 8.0, Math.Sqrt(continent.AreaKm2) * 0.22);
+                // Grow strongly domain-warped, anisotropic geodesic regions for craton nuclei inside this continent
+                // so inter-cratonic sutures form natural curved belts rather than straight Voronoi bisectors.
+                var continentSpanKm = Math.Sqrt(Math.Max(1.0, continent.AreaKm2));
+                var warpWavelengthKm = Math.Max(meanCellKm * 6.0, continentSpanKm * 0.28);
+                var sharedWarpWavelengthKm = Math.Max(meanCellKm * 5.0, continentSpanKm * 0.19);
                 var warpSeed = unchecked(seed ^ (continent.Id * 7919) ^ 0x3031);
+                var sharedWarpSeed = unchecked(seed ^ (continent.Id * 4421) ^ 0x4129);
+                var cratonAxisCos = new Dictionary<int, double>(localCratonIds.Count);
+                var cratonAxisSin = new Dictionary<int, double>(localCratonIds.Count);
+                var cratonCenterById = new Dictionary<int, GridPoint>(localCratonIds.Count);
+                for (var cIdx = 0; cIdx < localCratonIds.Count; cIdx++)
+                {
+                    var cid = localCratonIds[cIdx];
+                    var angle = TectonicNoise.Hash01(cid, continent.Id, unchecked(seed ^ 0x3197)) * Math.PI * 2.0;
+                    cratonAxisCos[cid] = Math.Cos(angle);
+                    cratonAxisSin[cid] = Math.Sin(angle);
+                    cratonCenterById[cid] = nuclei[cIdx];
+                }
+
                 var (cratonDistKm, ownerCraton) = TectonicSpatialMath.ComputeMultiSourceDomainKm(
                     width,
                     height,
@@ -599,7 +615,7 @@ internal sealed class CrustalArchitectureGenerator
                     {
                         var cx = idx % width;
                         var cy = idx / width;
-                        var n = TectonicNoise.SamplePhysicalField(
+                        var ownerNoise = TectonicNoise.SamplePhysicalField(
                             spatialContext,
                             topology,
                             rows,
@@ -609,13 +625,50 @@ internal sealed class CrustalArchitectureGenerator
                             cy,
                             warpWavelengthKm,
                             unchecked(warpSeed + owner * 131),
-                            octaves: 2);
-                        return 0.72 + n * 0.56;
+                            octaves: 3);
+                        var sharedNoise = TectonicNoise.SamplePhysicalField(
+                            spatialContext,
+                            topology,
+                            rows,
+                            width,
+                            height,
+                            cx,
+                            cy,
+                            sharedWarpWavelengthKm,
+                            sharedWarpSeed,
+                            octaves: 3);
+
+                        // Gentle per-craton directional elongation creates natural oblong Archean blocks.
+                        var anisoFactor = 1.0;
+                        if (cratonCenterById.TryGetValue(owner, out var centerPt))
+                        {
+                            var dxKm = GridTopologyMath.WrappedDeltaX(topology, cx - centerPt.X) * rows[cy].StepXKm;
+                            var dyKm = (cy - centerPt.Y) * rows[cy].StepYKm;
+                            var len = Math.Sqrt(dxKm * dxKm + dyKm * dyKm);
+                            if (len > 1e-3)
+                            {
+                                var align = Math.Abs((dxKm * cratonAxisCos[owner] + dyKm * cratonAxisSin[owner]) / len);
+                                anisoFactor = TectonicNoise.Lerp(1.22, 0.80, align);
+                            }
+                        }
+
+                        var combinedNoise = ownerNoise * 0.68 + sharedNoise * 0.32;
+                        return Math.Clamp((0.40 + combinedNoise * 1.28) * anisoFactor, 0.30, 2.25);
                     });
 
-                // Rank continent cells by relative proximity to craton nuclei vs ocean coast.
-                // Cells between two interior craton nuclei remain low-ratio and touch directly,
-                // forming inter-cratonic sutures while preserving outer accretionary margins.
+                // Rank continent cells by proximity to craton nuclei modulated by a regional rifted-vs-accretionary
+                // sector field: on rifted passive-margin sectors (~45% of the perimeter), cratons can reach directly
+                // to the coastline (like Brazil, West Africa, West Australia), while accretionary sectors (~55%)
+                // preserve wide Phanerozoic margins — eliminating artificial 360° concentric rings around every coast.
+                var maxContinentDepthKm = 0.0;
+                foreach (var idx in cells)
+                {
+                    if (distanceToWaterKm[idx] > maxContinentDepthKm)
+                        maxContinentDepthKm = distanceToWaterKm[idx];
+                }
+
+                var sectorWavelengthKm = Math.Max(meanCellKm * 10.0, continentSpanKm * 0.92);
+                var sectorSeed = unchecked(seed ^ (continent.Id * 5233) ^ 0x4891);
                 var ratioNoiseSeed = unchecked(seed ^ (continent.Id * 6271) ^ 0x5117);
                 var scored = new List<(int Index, double Ratio, double AreaKm2)>(cells.Count);
                 foreach (var idx in cells)
@@ -623,22 +676,41 @@ internal sealed class CrustalArchitectureGenerator
                     if (ownerCraton[idx] <= 0)
                         continue;
 
+                    var cx = idx % width;
+                    var cy = idx / width;
                     var dCraton = cratonDistKm[idx];
                     var dOcean = distanceToWaterKm[idx];
-                    var baseRatio = dCraton / Math.Max(1e-3, dCraton + dOcean);
+
+                    var sectorField = TectonicNoise.SamplePhysicalField(
+                        spatialContext,
+                        topology,
+                        rows,
+                        width,
+                        height,
+                        cx,
+                        cy,
+                        sectorWavelengthKm,
+                        sectorSeed,
+                        octaves: 2);
+                    // 0 = rifted cratonic margin (craton reaches coast); 1 = broad accretionary margin.
+                    var accretionBias = TectonicNoise.SmoothStep((sectorField - 0.30) / 0.36);
+                    var riftedCoastOffsetKm = (1.0 - accretionBias) * Math.Max(meanCellKm * 3.0, maxContinentDepthKm * 0.58);
+                    var effectiveOceanKm = dOcean + riftedCoastOffsetKm;
+                    var baseRatio = dCraton / Math.Max(1e-3, dCraton + effectiveOceanKm);
+
                     var jitter = TectonicNoise.SamplePhysicalField(
                         spatialContext,
                         topology,
                         rows,
                         width,
                         height,
-                        idx % width,
-                        idx / width,
-                        warpWavelengthKm * 0.75,
+                        cx,
+                        cy,
+                        warpWavelengthKm * 0.85,
                         ratioNoiseSeed,
-                        octaves: 2);
-                    var adjustedRatio = baseRatio + (jitter - 0.5) * 0.12;
-                    scored.Add((idx, adjustedRatio, rows[idx / width].AreaKm2));
+                        octaves: 3);
+                    var adjustedRatio = baseRatio + (jitter - 0.5) * 0.24;
+                    scored.Add((idx, adjustedRatio, rows[cy].AreaKm2));
                 }
 
                 scored.Sort((a, b) =>
@@ -938,8 +1010,8 @@ internal sealed class CrustalArchitectureGenerator
         if (maxDepthKm <= 1e-6)
             return [];
 
-        var areaTarget = 1.0 + Math.Sqrt(continent.AreaKm2 / EarthCratonAreaReferenceKm2) * 1.15 * (0.45 + options.CratonCoverageFactor * 0.85);
-        var cellCap = Math.Max(1, continent.CellCount / 36);
+        var areaTarget = 0.85 + Math.Sqrt(continent.AreaKm2 / EarthCratonAreaReferenceKm2) * 1.05 * (0.45 + options.CratonCoverageFactor * 0.85);
+        var cellCap = Math.Max(1, continent.CellCount / 48);
         var targetCount = Math.Clamp((int)Math.Round(areaTarget), 1, Math.Min(6, cellCap));
         var minSpacingKm = Math.Max(
             meanCellKm * 4.0,
