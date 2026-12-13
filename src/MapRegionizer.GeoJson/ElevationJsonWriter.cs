@@ -6,8 +6,27 @@ using MapRegionizer.Core.Domain;
 
 namespace MapRegionizer.GeoJson;
 
+/// <summary>
+/// Serializes <see cref="ElevationMap"/> elevation, terrain classification, and optional diagnostic rasters to
+/// run-length-encoded JSON.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Each raster is encoded row-by-row as comma-separated <c>&lt;code&gt;x&lt;count&gt;</c> runs. In
+/// <see cref="ElevationJsonExportMode.Summary"/> mode, <c>ElevationRows</c> are quantized to 10-meter bins; in
+/// <see cref="ElevationJsonExportMode.Diagnostic"/> mode, elevation layers use 1-meter bins (with <c>"."</c> for
+/// absent water surfaces) and normalized <c>[0, 1]</c> fields are quantized to <c>[0, 1000]</c>.
+/// </para>
+/// </remarks>
 public static class ElevationJsonWriter
 {
+    /// <summary>
+    /// Serializes an <see cref="ElevationMap"/> to JSON.
+    /// </summary>
+    /// <param name="elevation">The elevation map to serialize.</param>
+    /// <param name="options">Optional export mode and formatting settings. Defaults to <see cref="ElevationJsonExportMode.Summary"/>.</param>
+    /// <returns>The serialized JSON payload.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="elevation"/> is <see langword="null"/>.</exception>
     public static string Write(ElevationMap elevation, ElevationJsonExportOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(elevation);
@@ -15,6 +34,14 @@ public static class ElevationJsonWriter
         return JsonSerializer.Serialize(ToDto(elevation, options), CreateSerializerOptions(options));
     }
 
+    /// <summary>
+    /// Serializes the <see cref="GeneratedMap.Elevation"/> layer of <paramref name="map"/> to JSON.
+    /// </summary>
+    /// <param name="map">The generated map containing elevation data.</param>
+    /// <param name="options">Optional export mode and formatting settings.</param>
+    /// <returns>The serialized JSON payload.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="map"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when <see cref="GeneratedMap.Elevation"/> is <see langword="null"/>.</exception>
     public static string Write(GeneratedMap map, ElevationJsonExportOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(map);
@@ -24,9 +51,22 @@ public static class ElevationJsonWriter
         return Write(map.Elevation, options);
     }
 
+    /// <summary>
+    /// Writes a serialized <see cref="ElevationMap"/> JSON payload to <paramref name="filePath"/>.
+    /// </summary>
+    /// <param name="elevation">The elevation map to serialize.</param>
+    /// <param name="filePath">Destination file path.</param>
+    /// <param name="options">Optional export mode and formatting settings.</param>
     public static void WriteToFile(ElevationMap elevation, string filePath, ElevationJsonExportOptions? options = null) =>
         File.WriteAllText(filePath, Write(elevation, options));
 
+    /// <summary>
+    /// Writes the serialized <see cref="GeneratedMap.Elevation"/> JSON payload of <paramref name="map"/> to <paramref name="filePath"/>.
+    /// </summary>
+    /// <param name="map">The generated map containing elevation data.</param>
+    /// <param name="filePath">Destination file path.</param>
+    /// <param name="options">Optional export mode and formatting settings.</param>
+    /// <exception cref="InvalidOperationException">Thrown when <see cref="GeneratedMap.Elevation"/> is <see langword="null"/>.</exception>
     public static void WriteToFile(GeneratedMap map, string filePath, ElevationJsonExportOptions? options = null) =>
         File.WriteAllText(filePath, Write(map, options));
 
@@ -283,14 +323,24 @@ public static class ElevationJsonWriter
         IReadOnlyList<string>? BasinInfluenceRows);
 }
 
+/// <summary>
+/// Options controlling <see cref="ElevationJsonWriter"/> output detail and formatting.
+/// </summary>
 public sealed class ElevationJsonExportOptions
 {
+    /// <summary>Controls whether only summary elevation rasters or all diagnostic fields are exported (default: <see cref="ElevationJsonExportMode.Summary"/>).</summary>
     public ElevationJsonExportMode Mode { get; init; } = ElevationJsonExportMode.Summary;
+    /// <summary>Overrides JSON indentation; when <see langword="null"/>, output is indented only in <see cref="ElevationJsonExportMode.Diagnostic"/> mode.</summary>
     public bool? WriteIndented { get; init; }
 }
 
+/// <summary>
+/// Detail level for <see cref="ElevationJsonWriter"/> exports.
+/// </summary>
 public enum ElevationJsonExportMode
 {
+    /// <summary>Compact export with 10-meter quantized elevation, zone, and terrain-class rasters.</summary>
     Summary,
+    /// <summary>Full diagnostic export with 1-meter elevation layers, bed/water surfaces, roughness, erosion, and influence rasters.</summary>
     Diagnostic
 }

@@ -10,10 +10,19 @@ namespace MapRegionizer.Core.Spatial;
 /// </summary>
 public interface ICoordinateTransformer
 {
+    /// <summary>Transforms a point from canonical <see cref="CoordinateSpaceKind.GridMapUnits"/> into the configured output coordinate space.</summary>
+    /// <param name="canonicalPoint">Point in canonical map units.</param>
     MapPoint Transform(MapPoint canonicalPoint);
+    /// <summary>Transforms an NTS geometry from canonical <see cref="CoordinateSpaceKind.GridMapUnits"/> into the configured output coordinate space without mutating the input.</summary>
+    /// <param name="canonicalGeometry">Geometry in canonical map units.</param>
     Geometry Transform(Geometry canonicalGeometry);
 }
 
+/// <summary>
+/// Default <see cref="ICoordinateTransformer"/> that projects canonical <see cref="CoordinateSpaceKind.GridMapUnits"/>
+/// points and NTS geometries to geographic degrees or Web Mercator (EPSG:3857) meters with optional adaptive densification
+/// and antimeridian splitting.
+/// </summary>
 public sealed class MapCoordinateTransformer : ICoordinateTransformer
 {
     private const double LongitudeEpsilon = 1e-10;
@@ -22,6 +31,9 @@ public sealed class MapCoordinateTransformer : ICoordinateTransformer
     private readonly MapSpatialContext _spatialContext;
     private readonly MapOutputOptions _options;
 
+    /// <summary>Creates a coordinate transformer for the given spatial context and output options.</summary>
+    /// <param name="spatialContext">Resolved spatial context of the generated map.</param>
+    /// <param name="options">Optional output projection and seam-splitting options; defaults to canonical <see cref="OutputCoordinateSystem.GridMapUnits"/>.</param>
     public MapCoordinateTransformer(MapSpatialContext spatialContext, MapOutputOptions? options = null)
     {
         _spatialContext = spatialContext ?? throw new ArgumentNullException(nameof(spatialContext));
@@ -29,14 +41,20 @@ public sealed class MapCoordinateTransformer : ICoordinateTransformer
         _options.Validate();
     }
 
+    /// <summary>Creates a coordinate transformer from a spatial reference and output options.</summary>
+    /// <param name="spatialReference">Spatial reference of the generated map.</param>
+    /// <param name="options">Optional output projection and seam-splitting options.</param>
     public MapCoordinateTransformer(MapSpatialReference spatialReference, MapOutputOptions? options = null)
         : this(MapSpatialContext.Create(spatialReference), options)
     {
     }
 
+    /// <summary>Gets the spatial reference used to map canonical coordinates to geographic space.</summary>
     public MapSpatialReference Reference => _spatialContext.SpatialReference;
+    /// <summary>Gets the validated output coordinate transformation options.</summary>
     public MapOutputOptions Options => _options;
 
+    /// <inheritdoc />
     public MapPoint Transform(MapPoint canonicalPoint)
     {
         if (_options.CoordinateSystem == OutputCoordinateSystem.GridMapUnits)
@@ -64,6 +82,7 @@ public sealed class MapCoordinateTransformer : ICoordinateTransformer
     /// paths are adaptively densified before projection and, by default, cut at
     /// the antimeridian on the output copy.
     /// </summary>
+    /// <param name="canonicalGeometry">Geometry in canonical map units.</param>
     public Geometry Transform(Geometry canonicalGeometry)
     {
         ArgumentNullException.ThrowIfNull(canonicalGeometry);
@@ -83,6 +102,7 @@ public sealed class MapCoordinateTransformer : ICoordinateTransformer
     }
 
     /// <summary>Compatibility alias retained for callers using the old name.</summary>
+    /// <param name="canonicalGeometry">Geometry in canonical map units.</param>
     public Geometry TransformGeometry(Geometry canonicalGeometry) => Transform(canonicalGeometry);
 
     private Geometry TransformLineString(LineString line)
@@ -593,16 +613,28 @@ public sealed class OutputCoordinateTransformer : ICoordinateTransformer
 {
     private readonly MapCoordinateTransformer _inner;
 
+    /// <summary>Creates an output coordinate transformer for the given spatial context and output options.</summary>
+    /// <param name="spatialContext">Resolved spatial context of the generated map.</param>
+    /// <param name="options">Optional output projection and seam-splitting options.</param>
     public OutputCoordinateTransformer(MapSpatialContext spatialContext, MapOutputOptions? options = null) =>
         _inner = new MapCoordinateTransformer(spatialContext, options);
 
+    /// <summary>Creates an output coordinate transformer from a spatial reference and output options.</summary>
+    /// <param name="spatialReference">Spatial reference of the generated map.</param>
+    /// <param name="options">Optional output projection and seam-splitting options.</param>
     public OutputCoordinateTransformer(MapSpatialReference spatialReference, MapOutputOptions? options = null) =>
         _inner = new MapCoordinateTransformer(spatialReference, options);
 
+    /// <summary>Gets the spatial reference used to map canonical coordinates.</summary>
     public MapSpatialReference Reference => _inner.Reference;
+    /// <summary>Gets the validated output coordinate transformation options.</summary>
     public MapOutputOptions Options => _inner.Options;
 
+    /// <inheritdoc />
     public MapPoint Transform(MapPoint canonicalPoint) => _inner.Transform(canonicalPoint);
+    /// <inheritdoc />
     public Geometry Transform(Geometry canonicalGeometry) => _inner.Transform(canonicalGeometry);
+    /// <summary>Compatibility alias for <see cref="Transform(Geometry)"/>.</summary>
+    /// <param name="canonicalGeometry">Geometry in canonical map units.</param>
     public Geometry TransformGeometry(Geometry canonicalGeometry) => _inner.Transform(canonicalGeometry);
 }

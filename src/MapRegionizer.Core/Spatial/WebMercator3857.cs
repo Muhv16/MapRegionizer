@@ -9,11 +9,18 @@ namespace MapRegionizer.Core.Spatial;
 /// </summary>
 public static class WebMercator3857
 {
+    /// <summary>WGS84 semi-major Earth radius in meters (6,378,137.0 m) used by EPSG:3857.</summary>
     public const double EarthRadiusMeters = 6378137.0;
+    /// <summary>Maximum supported latitude magnitude in degrees (approximately ±85.051129°).</summary>
     public const double LatitudeLimitDegrees = WebMercatorGridMapping.WebMercatorLatitudeLimit;
+    /// <summary>Half-width and half-height of the projected EPSG:3857 world square in meters (π * <see cref="EarthRadiusMeters"/>).</summary>
     public const double HalfWorldMeters = 20037508.342789244;
+    /// <summary>Full east-west width of the projected EPSG:3857 world square in meters.</summary>
     public const double WorldWidthMeters = HalfWorldMeters * 2.0;
 
+    /// <summary>Projects a geographic longitude/latitude coordinate in degrees to EPSG:3857 meters.</summary>
+    /// <param name="geographic">Geographic coordinate in degrees.</param>
+    /// <param name="overflowPolicy">Policy applied when latitude exceeds ±<see cref="LatitudeLimitDegrees"/>.</param>
     public static MapPoint Forward(GeoCoordinate geographic, LatitudeOverflowPolicy overflowPolicy = LatitudeOverflowPolicy.Reject)
     {
         if (!Enum.IsDefined(overflowPolicy))
@@ -44,6 +51,9 @@ public static class WebMercator3857
         return new MapPoint(x, y);
     }
 
+    /// <summary>Inverts an EPSG:3857 projected coordinate in meters back to geographic longitude/latitude degrees.</summary>
+    /// <param name="projected">Projected Web Mercator coordinate in meters.</param>
+    /// <param name="overflowPolicy">Policy applied when <see cref="MapPoint.Y"/> exceeds ±<see cref="HalfWorldMeters"/>.</param>
     public static GeoCoordinate Inverse(
         MapPoint projected,
         LatitudeOverflowPolicy overflowPolicy = LatitudeOverflowPolicy.Reject)

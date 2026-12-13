@@ -35,6 +35,15 @@ public static class ManualMapDraftTopology
         return new ManualMapDraft(draft.GridWidth, draft.GridHeight, vertices, draft.Regions);
     }
 
+    /// <summary>Attempts to insert a new vertex strictly on the shared edge between <paramref name="startVertexId"/> and <paramref name="endVertexId"/> across all incident faces.</summary>
+    /// <param name="draft">Source manual draft to update without mutation.</param>
+    /// <param name="startVertexId">First endpoint vertex ID of the edge to split.</param>
+    /// <param name="endVertexId">Second endpoint vertex ID of the edge to split.</param>
+    /// <param name="newVertexId">Unused positive vertex ID to assign to the inserted vertex.</param>
+    /// <param name="position">Coordinate in map units lying strictly along the edge within <see cref="RegionGeometryPrecision.LengthTolerance"/>.</param>
+    /// <param name="result">Updated immutable draft when the split succeeds; otherwise <see langword="null"/>.</param>
+    /// <param name="diagnostic">Blocking diagnostic explaining why the split failed; otherwise <see langword="null"/>.</param>
+    /// <returns>True when the edge was found and split in every incident face; otherwise false.</returns>
     public static bool TrySplitEdge(
         ManualMapDraft draft,
         int startVertexId,
@@ -141,6 +150,13 @@ public static class ManualMapDraftTopology
         return true;
     }
 
+    /// <summary>Inserts a new vertex strictly on the shared edge between <paramref name="startVertexId"/> and <paramref name="endVertexId"/> across all incident faces, throwing on failure.</summary>
+    /// <param name="draft">Source manual draft to update without mutation.</param>
+    /// <param name="startVertexId">First endpoint vertex ID of the edge to split.</param>
+    /// <param name="endVertexId">Second endpoint vertex ID of the edge to split.</param>
+    /// <param name="newVertexId">Unused positive vertex ID to assign to the inserted vertex.</param>
+    /// <param name="position">Coordinate in map units lying strictly along the edge within <see cref="RegionGeometryPrecision.LengthTolerance"/>.</param>
+    /// <returns>A new <see cref="ManualMapDraft"/> with the inserted vertex spliced into every incident face.</returns>
     public static ManualMapDraft SplitEdge(
         ManualMapDraft draft,
         int startVertexId,

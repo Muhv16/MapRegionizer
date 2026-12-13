@@ -6,8 +6,28 @@ using MapRegionizer.Core.Domain;
 
 namespace MapRegionizer.GeoJson;
 
+/// <summary>
+/// Serializes <see cref="TectonicPlateMap"/> plates, boundaries, crust fields, orogen/rift provinces, features,
+/// islands, and run-length-encoded plate/crust rasters to JSON.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Raster layers use row-by-row comma-separated <c>&lt;code&gt;x&lt;count&gt;</c> run-length encoding. Export size
+/// and detail are controlled by <see cref="TectonicPlateJsonExportOptions.Mode"/>:
+/// <see cref="TectonicPlateJsonExportMode.Summary"/> omits dense point clouds and province rasters,
+/// <see cref="TectonicPlateJsonExportMode.CompactDiagnostic"/> adds quantized province rasters and non-redundant
+/// point clouds, and <see cref="TectonicPlateJsonExportMode.Diagnostic"/> exports full-resolution diagnostic data.
+/// </para>
+/// </remarks>
 public static class TectonicPlateJsonWriter
 {
+    /// <summary>
+    /// Serializes a <see cref="TectonicPlateMap"/> to JSON.
+    /// </summary>
+    /// <param name="tectonicPlates">The tectonic plate map to serialize.</param>
+    /// <param name="options">Optional export mode and formatting settings. Defaults to <see cref="TectonicPlateJsonExportMode.Summary"/>.</param>
+    /// <returns>The serialized JSON payload.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="tectonicPlates"/> is <see langword="null"/>.</exception>
     public static string Write(TectonicPlateMap tectonicPlates, TectonicPlateJsonExportOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(tectonicPlates);
@@ -15,6 +35,14 @@ public static class TectonicPlateJsonWriter
         return JsonSerializer.Serialize(ToDto(tectonicPlates, options), CreateSerializerOptions(options));
     }
 
+    /// <summary>
+    /// Serializes the <see cref="GeneratedMap.TectonicPlates"/> layer of <paramref name="map"/> to JSON.
+    /// </summary>
+    /// <param name="map">The generated map containing tectonic plate data.</param>
+    /// <param name="options">Optional export mode and formatting settings.</param>
+    /// <returns>The serialized JSON payload.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="map"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when <see cref="GeneratedMap.TectonicPlates"/> is <see langword="null"/>.</exception>
     public static string Write(GeneratedMap map, TectonicPlateJsonExportOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(map);
@@ -24,9 +52,22 @@ public static class TectonicPlateJsonWriter
         return Write(map.TectonicPlates, options);
     }
 
+    /// <summary>
+    /// Writes a serialized <see cref="TectonicPlateMap"/> JSON payload to <paramref name="filePath"/>.
+    /// </summary>
+    /// <param name="tectonicPlates">The tectonic plate map to serialize.</param>
+    /// <param name="filePath">Destination file path.</param>
+    /// <param name="options">Optional export mode and formatting settings.</param>
     public static void WriteToFile(TectonicPlateMap tectonicPlates, string filePath, TectonicPlateJsonExportOptions? options = null) =>
         File.WriteAllText(filePath, Write(tectonicPlates, options));
 
+    /// <summary>
+    /// Writes the serialized <see cref="GeneratedMap.TectonicPlates"/> JSON payload of <paramref name="map"/> to <paramref name="filePath"/>.
+    /// </summary>
+    /// <param name="map">The generated map containing tectonic plate data.</param>
+    /// <param name="filePath">Destination file path.</param>
+    /// <param name="options">Optional export mode and formatting settings.</param>
+    /// <exception cref="InvalidOperationException">Thrown when <see cref="GeneratedMap.TectonicPlates"/> is <see langword="null"/>.</exception>
     public static void WriteToFile(GeneratedMap map, string filePath, TectonicPlateJsonExportOptions? options = null) =>
         File.WriteAllText(filePath, Write(map, options));
 
@@ -578,16 +619,31 @@ public static class TectonicPlateJsonWriter
     private sealed record PointDto(int X, int Y);
 }
 
+/// <summary>
+/// Options controlling <see cref="TectonicPlateJsonWriter"/> detail level and formatting.
+/// </summary>
 public sealed class TectonicPlateJsonExportOptions
 {
+    /// <summary>Detail level for exported tectonic rasters, provinces, and point clouds (default: <see cref="TectonicPlateJsonExportMode.Summary"/>).</summary>
     public TectonicPlateJsonExportMode Mode { get; init; } = TectonicPlateJsonExportMode.Summary;
+    /// <summary>Overrides JSON indentation; when <see langword="null"/>, output is indented only in <see cref="TectonicPlateJsonExportMode.Diagnostic"/> mode.</summary>
     public bool? WriteIndented { get; init; }
+    /// <summary>
+    /// When <see langword="true"/> in <see cref="TectonicPlateJsonExportMode.Diagnostic"/> mode, also duplicates
+    /// aggregate boundary point clouds and nested segments on top-level <c>Boundaries</c> entries.
+    /// </summary>
     public bool IncludeDuplicatePointClouds { get; init; }
 }
 
+/// <summary>
+/// Detail level for <see cref="TectonicPlateJsonWriter"/> exports.
+/// </summary>
 public enum TectonicPlateJsonExportMode
 {
+    /// <summary>Compact export with plates, boundaries, quantized crust fields, and province/feature metadata without point clouds.</summary>
     Summary,
+    /// <summary>Diagnostic export adding quantized province rasters, segment points, and non-segment feature point clouds.</summary>
     CompactDiagnostic,
+    /// <summary>Full diagnostic export with fine-grained age/scalar rasters and all feature/province axis point clouds.</summary>
     Diagnostic
 }

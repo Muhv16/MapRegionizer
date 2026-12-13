@@ -5,10 +5,16 @@ using NetTopologySuite.Geometries;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
+/// <summary>
+/// Classifies extracted water bodies into oceans, ocean-adjacent seas, inland seas, and inland lakes,
+/// producing <see cref="MapDataKeys.WaterBodyTopology"/>.
+/// </summary>
 public sealed class ClassifyWaterBodiesStage : IMapGenerationStage
 {
+    /// <inheritdoc />
     public string Id => MapStageIds.ClassifyWaterBodies;
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Mask,
@@ -17,8 +23,10 @@ public sealed class ClassifyWaterBodiesStage : IMapGenerationStage
         MapDataKeys.SpatialContext
     };
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey> { MapDataKeys.WaterBodyTopology };
 
+    /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
         context.WaterBodyTopology = BuildTopology(

@@ -3,15 +3,25 @@ using NetTopologySuite.Geometries;
 
 namespace MapRegionizer.Core.Regions;
 
+/// <summary>Strongly typed identifier for a shared vertex in a <see cref="RegionTopology"/>.</summary>
+/// <param name="Value">Positive 1-based vertex identifier.</param>
 public readonly record struct RegionTopologyVertexId(int Value);
 
 /// <summary>A shared vertex in an editable planar region coverage.</summary>
+/// <param name="Id">Unique identifier of the vertex within the topology.</param>
+/// <param name="Position">Vertex coordinates in canonical map units.</param>
+/// <param name="IsCoastal"><see langword="true"/> if the vertex lies on any coastal edge and therefore cannot be moved or deleted.</param>
 public sealed record RegionTopologyVertex(RegionTopologyVertexId Id, MapPoint Position, bool IsCoastal);
 
 /// <summary>
 /// An edge is shared by one (coast) or two region faces. Coast edges are immutable
 /// from the topology editor, so moving an internal vertex updates every incident face.
 /// </summary>
+/// <param name="Id">Positive 1-based edge identifier within the topology.</param>
+/// <param name="StartVertexId">Identifier of the start vertex.</param>
+/// <param name="EndVertexId">Identifier of the end vertex.</param>
+/// <param name="FaceIds">Identifiers of the incident region faces (one for coastal edges, two for shared internal edges).</param>
+/// <param name="IsCoastal"><see langword="true"/> if the edge bounds only a single region face (landmass coastline).</param>
 public sealed record RegionTopologyEdge(
     int Id,
     RegionTopologyVertexId StartVertexId,
@@ -19,6 +29,9 @@ public sealed record RegionTopologyEdge(
     IReadOnlyList<RegionId> FaceIds,
     bool IsCoastal);
 
+/// <summary>Identifies a region face within a <see cref="RegionTopology"/>.</summary>
+/// <param name="RegionId">Identifier of the region face.</param>
+/// <param name="LandmassId">Identifier of the landmass containing the face.</param>
 public sealed record RegionTopologyFace(RegionId RegionId, LandmassId LandmassId);
 
 /// <summary>
@@ -42,10 +55,17 @@ public sealed class RegionTopology
         Faces = regions.Select(region => new RegionTopologyFace(region.Id, region.LandmassId)).ToList();
     }
 
+    /// <summary>Gets all shared vertices in ascending identifier order.</summary>
     public IReadOnlyList<RegionTopologyVertex> Vertices { get; }
+    /// <summary>Gets all undirected boundary edges in deterministic key order.</summary>
     public IReadOnlyList<RegionTopologyEdge> Edges { get; }
+    /// <summary>Gets all region faces represented in this topology.</summary>
     public IReadOnlyList<RegionTopologyFace> Faces { get; }
 
+    /// <summary>Validates a region coverage against <see cref="RegionGeometryContract"/> and builds an editable topology.</summary>
+    /// <param name="landmasses">Landmasses covered by <paramref name="regions"/>.</param>
+    /// <param name="regions">Canonical regions to convert into a planar topology.</param>
+    /// <returns>A new <see cref="RegionTopology"/> built from copies of the region geometries.</returns>
     public static RegionTopology Create(IReadOnlyList<Landmass> landmasses, IReadOnlyList<MapRegion> regions)
     {
         var violations = RegionGeometryContract.Validate(landmasses, regions);
@@ -60,6 +80,8 @@ public sealed class RegionTopology
     /// <see cref="RegionCoverageCanonicalizer"/>. It avoids a second complete
     /// coverage validation, which is costly for detailed manually edited borders.
     /// </summary>
+    /// <param name="regions">Already-verified canonical regions.</param>
+    /// <returns>A new <see cref="RegionTopology"/> built from copies of the region geometries.</returns>
     public static RegionTopology CreateFromVerifiedCoverage(IReadOnlyList<MapRegion> regions)
     {
         ArgumentNullException.ThrowIfNull(regions);
@@ -130,6 +152,11 @@ public sealed class RegionTopology
     /// Produces a new draft with the selected non-coastal vertex moved in every face
     /// that references it. The caller canonicalizes the returned draft before applying it.
     /// </summary>
+    /// <param name="vertexId">Identifier of the internal vertex to move.</param>
+    /// <param name="position">Target vertex position in canonical map units.</param>
+    /// <param name="draft">When this method returns <see langword="true"/>, the resulting <see cref="RegionDraft"/>; otherwise <see langword="null"/>.</param>
+    /// <param name="diagnostic">When this method returns <see langword="false"/>, the error diagnostic explaining why the move was rejected; otherwise <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> if the vertex is non-coastal and the updated draft was created; otherwise <see langword="false"/>.</returns>
     public bool TryMoveVertex(RegionTopologyVertexId vertexId, MapPoint position, out RegionDraft? draft, out RegionDiagnostic? diagnostic)
     {
         var vertex = Vertices.SingleOrDefault(candidate => candidate.Id == vertexId);
@@ -154,8 +181,16 @@ public sealed class RegionTopology
         return true;
     }
 
+    /// <summary>Creates a <see cref="RegionDraft"/> containing deep copies of the topology's current regions.</summary>
+    /// <returns>A new <see cref="RegionDraft"/> snapshot of this topology.</returns>
     public RegionDraft ToDraft() => RegionDraft.FromRegions(_regions);
 
+    /// <summary>Inserts a new vertex strictly along an internal shared edge in every incident face.</summary>
+    /// <param name="edgeId">Identifier of the non-coastal edge to split.</param>
+    /// <param name="position">Point strictly on the interior of the selected edge in canonical map units.</param>
+    /// <param name="draft">When this method returns <see langword="true"/>, the updated <see cref="RegionDraft"/>; otherwise <see langword="null"/>.</param>
+    /// <param name="diagnostic">When this method returns <see langword="false"/>, the error diagnostic explaining why insertion failed; otherwise <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> if the vertex was inserted; otherwise <see langword="false"/>.</returns>
     public bool TryInsertVertex(int edgeId, MapPoint position, out RegionDraft? draft, out RegionDiagnostic? diagnostic)
     {
         var edge = Edges.SingleOrDefault(candidate => candidate.Id == edgeId);
@@ -182,6 +217,11 @@ public sealed class RegionTopology
         return true;
     }
 
+    /// <summary>Removes a degree-two collinear internal vertex shared by the same pair of faces.</summary>
+    /// <param name="vertexId">Identifier of the removable internal vertex.</param>
+    /// <param name="draft">When this method returns <see langword="true"/>, the updated <see cref="RegionDraft"/>; otherwise <see langword="null"/>.</param>
+    /// <param name="diagnostic">When this method returns <see langword="false"/>, the error diagnostic explaining why deletion was rejected; otherwise <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> if the vertex was removed without altering the boundary geometry; otherwise <see langword="false"/>.</returns>
     public bool TryDeleteVertex(RegionTopologyVertexId vertexId, out RegionDraft? draft, out RegionDiagnostic? diagnostic)
     {
         var vertex = Vertices.SingleOrDefault(candidate => candidate.Id == vertexId);

@@ -2,11 +2,59 @@ using MapRegionizer.Core.Domain;
 
 namespace MapRegionizer.Runner;
 
+/// <summary>
+/// Result returned by <see cref="MapGenerationRunner"/> and <see cref="MapGenerationArtifactWriter"/>.
+/// </summary>
+/// <param name="Map">The generated map domain model.</param>
+/// <param name="Artifacts">Absolute file paths of all artifacts written to disk.</param>
+/// <param name="Summary">Structured metadata summary serialized to <c>summary.json</c>.</param>
 public sealed record MapGenerationRunResult(
     GeneratedMap Map,
     MapGenerationArtifactPaths Artifacts,
     MapGenerationRunSummary Summary);
 
+/// <summary>
+/// Absolute file paths for all rendered images, GeoJSON/JSON exports, and metadata files emitted by a generation run.
+/// Nullable paths are <see langword="null"/> when the corresponding stage or export was not produced.
+/// </summary>
+/// <param name="ResultImage">Base land/water and region-boundary image.</param>
+/// <param name="TectonicPlatesImage">Tectonic plates image, or <see langword="null"/> if tectonics were not generated.</param>
+/// <param name="TectonicCrustImage">Tectonic crust classification image, or <see langword="null"/> if tectonics were not generated.</param>
+/// <param name="TectonicFeaturesImage">Tectonic features and scalar fields image, or <see langword="null"/> if tectonics were not generated.</param>
+/// <param name="ElevationImage">Primary elevation and bathymetry image.</param>
+/// <param name="ElevationFinalImage">Diagnostic final-elevation image.</param>
+/// <param name="ElevationBaseImage">Diagnostic pre-tectonic base elevation image.</param>
+/// <param name="ElevationTectonicImage">Diagnostic tectonic elevation contribution image.</param>
+/// <param name="ElevationRoughnessImage">Diagnostic terrain roughness image.</param>
+/// <param name="ElevationErosionImage">Diagnostic erosion mask image.</param>
+/// <param name="ElevationTerrainZonesImage">Diagnostic terrain zone classification image.</param>
+/// <param name="ElevationMountainImage">Diagnostic mountain influence image.</param>
+/// <param name="ElevationBasinImage">Diagnostic basin influence image.</param>
+/// <param name="ElevationRiversImage">River network overlay image.</param>
+/// <param name="ClimateImage">Primary climate biome image (aliases <paramref name="ClimateBiomesPresentationImage"/>).</param>
+/// <param name="ClimateBiomesDebugImage">Flat diagnostic biome image without overlays.</param>
+/// <param name="ClimateBiomesPresentationImage">Presentation biome image with relief shading and rivers.</param>
+/// <param name="ClimateTemperatureImage">Mean annual temperature heatmap image.</param>
+/// <param name="ClimateMoistureImage">Surface moisture heatmap image.</param>
+/// <param name="ClimatePrecipitationImage">Annual precipitation heatmap image.</param>
+/// <param name="ClimateHabitabilityImage">Habitability index heatmap image.</param>
+/// <param name="ClimateAgricultureImage">Agricultural potential heatmap image.</param>
+/// <param name="ClimateIceImage">Ice and glaciation heatmap image.</param>
+/// <param name="RegionsGeoJson">Regions vector GeoJSON file (<c>regions.geojson</c>).</param>
+/// <param name="LandmassesGeoJson">Landmasses vector GeoJSON file (<c>landmasses.geojson</c>).</param>
+/// <param name="WaterBodiesGeoJson">Water bodies vector GeoJSON file (<c>water-bodies.geojson</c>).</param>
+/// <param name="TectonicPlatesJson">Tectonic plates JSON export (<c>tectonic-plates.json</c>).</param>
+/// <param name="ElevationJson">Elevation raster JSON export (<c>elevation.json</c>).</param>
+/// <param name="LakesJson">Lakes summary JSON export (<c>lakes.json</c>).</param>
+/// <param name="RiversJson">Rivers vector JSON export (<c>rivers.json</c>).</param>
+/// <param name="ClimateJson">Climate raster and summary JSON export (<c>climate.json</c>).</param>
+/// <param name="RegionsBin">Binary region-ID raster (<c>regions.bin</c>) when region rasterization is enabled.</param>
+/// <param name="RegionsSummaryJson">Region raster summary JSON (<c>regions.summary.json</c>) when region rasterization is enabled.</param>
+/// <param name="SummaryJson">Run metadata summary JSON (<c>summary.json</c>).</param>
+/// <param name="RegionDraftGeoJson">Optional exported region draft GeoJSON when draft export is requested.</param>
+/// <param name="MapPackageJson">Unified map package JSON manifest (<c>map-package.json</c>).</param>
+/// <param name="MaritimeZonesImage">Maritime zones image when maritime zones are generated.</param>
+/// <param name="MaritimeZonesGeoJson">Maritime zones GeoJSON (<c>maritime-zones.geojson</c>) when maritime zones are generated.</param>
 public sealed record MapGenerationArtifactPaths(
     string ResultImage,
     string? TectonicPlatesImage,
@@ -47,6 +95,15 @@ public sealed record MapGenerationArtifactPaths(
     string? MaritimeZonesImage = null,
     string? MaritimeZonesGeoJson = null);
 
+/// <summary>
+/// Top-level summary serialized to <c>summary.json</c> for a completed generation run.
+/// </summary>
+/// <param name="GeneratedAtUtc">UTC timestamp when the summary was written.</param>
+/// <param name="MaskPath">Absolute path of the input land/water mask image.</param>
+/// <param name="OutputDirectory">Absolute path of the output directory.</param>
+/// <param name="Options">Key effective generation and export options used for the run.</param>
+/// <param name="Map">Aggregate counts and ranges of the generated map layers.</param>
+/// <param name="Artifacts">Paths to all generated artifacts.</param>
 public sealed record MapGenerationRunSummary(
     DateTimeOffset GeneratedAtUtc,
     string MaskPath,
@@ -55,6 +112,49 @@ public sealed record MapGenerationRunSummary(
     MapGenerationMapSummary Map,
     MapGenerationArtifactPaths Artifacts);
 
+/// <summary>
+/// Flattened snapshot of effective generation and JSON export options recorded in <see cref="MapGenerationRunSummary"/>.
+/// </summary>
+/// <param name="PixelSize">World units per grid cell.</param>
+/// <param name="SimplifyTolerance">Douglas-Peucker simplification tolerance for extracted polygons.</param>
+/// <param name="TargetArea">Target region area in world units squared.</param>
+/// <param name="PointsMultiplier">Seed-point density multiplier for region partitioning.</param>
+/// <param name="MinAreaRatio">Minimum allowed region area ratio relative to <paramref name="TargetArea"/>.</param>
+/// <param name="MaxAreaRatio">Maximum allowed region area ratio relative to <paramref name="TargetArea"/>.</param>
+/// <param name="BoundaryDetail">Subdivision detail factor for boundary distortion.</param>
+/// <param name="MaxOffset">Maximum perpendicular offset for distorted region borders.</param>
+/// <param name="MinLineLengthToCurve">Minimum segment length eligible for boundary curving.</param>
+/// <param name="Seed">Deterministic generation seed, or <see langword="null"/> if unspecified.</param>
+/// <param name="ProjectionMode">Effective grid mapping/projection mode name.</param>
+/// <param name="PlateCount">Configured tectonic plate count, or <see langword="null"/> for automatic sizing.</param>
+/// <param name="HotspotCount">Configured hotspot count, or <see langword="null"/> for automatic sizing.</param>
+/// <param name="GenerateSmallLakes">Whether small inland lakes are generated.</param>
+/// <param name="SmallLakeCountMultiplier">Multiplier controlling small lake count.</param>
+/// <param name="SmallLakeScatterMultiplier">Multiplier controlling small lake spatial scattering.</param>
+/// <param name="SmallLakeSizeMultiplier">Multiplier controlling small lake size.</param>
+/// <param name="RiverDensity">Overall river density setting.</param>
+/// <param name="MountainRiverDensity">Mountain river source density setting.</param>
+/// <param name="MaxMountainSourcesPerCluster">Maximum river sources allowed per mountain cluster.</param>
+/// <param name="MinMountainSourceSpacing">Minimum grid spacing between mountain river sources.</param>
+/// <param name="MajorRiverCountMultiplier">Multiplier for major river count.</param>
+/// <param name="LongRiverCountMultiplier">Multiplier for long river count.</param>
+/// <param name="TributaryDensity">Tributary density setting.</param>
+/// <param name="MajorRiverTributaryMultiplier">Tributary multiplier along major rivers.</param>
+/// <param name="LakeOutletInflowForceMultiplier">Weighting factor favoring lake outlet inflows.</param>
+/// <param name="EndorheicBasinChance">Probability of forming endorheic (closed) drainage basins.</param>
+/// <param name="MaxEndorheicBasins">Maximum number of endorheic basins.</param>
+/// <param name="DeltaFrequency">Frequency setting for river deltas.</param>
+/// <param name="MeanderStrength">River meandering amplitude.</param>
+/// <param name="LakeOutletStrictness">Strictness threshold for lake outlet selection.</param>
+/// <param name="PreserveRiverCoastline">Whether river routing preserves the original coastline mask.</param>
+/// <param name="AllowRiverCarving">Whether rivers are allowed to carve elevation.</param>
+/// <param name="ClimatePolarLatitudeMargin">Legacy polar latitude margin recorded for compatibility.</param>
+/// <param name="ClimateEquatorTemperatureCelsius">Mean sea-level temperature at the equator in degrees Celsius.</param>
+/// <param name="ClimatePoleCoolingCelsius">Temperature drop from equator to poles in degrees Celsius.</param>
+/// <param name="ClimateLapseRateCelsiusPerMeter">Elevation temperature lapse rate in °C per meter.</param>
+/// <param name="TectonicJsonMode">Export mode name used for <c>tectonic-plates.json</c>.</param>
+/// <param name="ElevationJsonMode">Export mode name used for <c>elevation.json</c>.</param>
+/// <param name="ClimateJsonMode">Export mode name used for <c>climate.json</c>.</param>
 public sealed record MapGenerationRunOptionSummary(
     double PixelSize,
     double SimplifyTolerance,
@@ -97,6 +197,39 @@ public sealed record MapGenerationRunOptionSummary(
     string ElevationJsonMode,
     string ClimateJsonMode);
 
+/// <summary>
+/// Aggregate dimensions, feature counts, and value ranges of a generated map recorded in <see cref="MapGenerationRunSummary"/>.
+/// </summary>
+/// <param name="Width">Map width in canonical world units.</param>
+/// <param name="Height">Map height in canonical world units.</param>
+/// <param name="LandmassCount">Number of extracted landmasses.</param>
+/// <param name="WaterBodyCount">Number of extracted water bodies.</param>
+/// <param name="RegionCount">Number of generated land regions.</param>
+/// <param name="TectonicPlateCount">Number of tectonic plates, if tectonics were generated.</param>
+/// <param name="TectonicBoundaryCount">Number of plate boundaries, if tectonics were generated.</param>
+/// <param name="TectonicFeatureCount">Number of tectonic features, if tectonics were generated.</param>
+/// <param name="TectonicIslandCount">Number of tectonic islands, if tectonics were generated.</param>
+/// <param name="ElevationWidth">Elevation grid width in cells, if elevation was generated.</param>
+/// <param name="ElevationHeight">Elevation grid height in cells, if elevation was generated.</param>
+/// <param name="MinElevationMeters">Minimum elevation/depth in meters across the elevation grid.</param>
+/// <param name="MaxElevationMeters">Maximum elevation in meters across the elevation grid.</param>
+/// <param name="RiverCount">Total number of rivers, if hydrology was generated.</param>
+/// <param name="MajorRiverCount">Number of rivers classified as major.</param>
+/// <param name="EndorheicBasinCount">Number of closed endorheic dry basins.</param>
+/// <param name="DeltaCount">Number of river mouths classified as deltas.</param>
+/// <param name="ClimateWidth">Climate grid width in cells, if climate was generated.</param>
+/// <param name="ClimateHeight">Climate grid height in cells, if climate was generated.</param>
+/// <param name="MinMeanAnnualTemperature">Minimum mean annual temperature in °C across the climate grid.</param>
+/// <param name="MaxMeanAnnualTemperature">Maximum mean annual temperature in °C across the climate grid.</param>
+/// <param name="RegionRasterWidth">Region raster width in pixels, if rasterized.</param>
+/// <param name="RegionRasterHeight">Region raster height in pixels, if rasterized.</param>
+/// <param name="RegionRasterAssignedLandPixelCount">Count of region raster pixels assigned to a region ID (&gt; 0).</param>
+/// <param name="RegionRasterWaterOrOutsidePixelCount">Count of region raster pixels representing water or outside land (&lt;= 0).</param>
+/// <param name="MaritimeZoneCount">Total number of maritime zones, if generated.</param>
+/// <param name="MaritimeOceanCount">Number of maritime zones classified as oceans.</param>
+/// <param name="MaritimeSeaCount">Number of maritime zones classified as seas.</param>
+/// <param name="MaritimeGulfCount">Number of maritime zones classified as gulfs.</param>
+/// <param name="MaritimeStraitCount">Number of maritime zones classified as straits.</param>
 public sealed record MapGenerationMapSummary(
     double Width,
     double Height,

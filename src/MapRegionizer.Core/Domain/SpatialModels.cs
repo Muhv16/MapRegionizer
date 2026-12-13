@@ -5,14 +5,18 @@ namespace MapRegionizer.Core.Domain;
 /// <summary>Describes the abstract surface represented by a generated map.</summary>
 public enum WorldModelKind
 {
+    /// <summary>A flat, bounded planar surface with no spherical curvature or implicit antimeridian seam.</summary>
     Planar,
+    /// <summary>A spherical surface with optional physical planet radius scaling.</summary>
     Spherical
 }
 
 /// <summary>Unit of <see cref="WorldModelDescriptor.PlanetRadius"/>. Defaults to kilometers.</summary>
 public enum PlanetRadiusUnit
 {
+    /// <summary>Radius is expressed in kilometers.</summary>
     Kilometers,
+    /// <summary>Radius is expressed in meters.</summary>
     Meters
 }
 
@@ -24,8 +28,11 @@ public enum PlanetRadiusUnit
 /// </summary>
 public sealed record WorldModelDescriptor
 {
+    /// <summary>Gets the abstract surface kind of the world.</summary>
     public WorldModelKind Kind { get; init; }
+    /// <summary>Gets the optional physical planet radius in <see cref="PlanetRadiusUnit"/>, or <c>null</c> for a unit-scale or planar world.</summary>
     public double? PlanetRadius { get; init; }
+    /// <summary>Gets the unit of <see cref="PlanetRadius"/>. Defaults to <see cref="PlanetRadiusUnit.Kilometers"/>.</summary>
     public PlanetRadiusUnit PlanetRadiusUnit { get; init; } = PlanetRadiusUnit.Kilometers;
 
     /// <summary>Gets <see cref="PlanetRadius"/> converted to kilometers, or <c>null</c> if unset.</summary>
@@ -38,8 +45,12 @@ public sealed record WorldModelDescriptor
         ? (PlanetRadiusUnit == PlanetRadiusUnit.Meters ? PlanetRadius.Value : PlanetRadius.Value * 1000.0)
         : null;
 
+    /// <summary>Creates a planar world model descriptor.</summary>
     public static WorldModelDescriptor Planar() => new() { Kind = WorldModelKind.Planar };
 
+    /// <summary>Creates a spherical world model descriptor with an optional physical radius.</summary>
+    /// <param name="planetRadius">Optional positive finite planet radius in <paramref name="unit"/>, or <c>null</c> for unit radius.</param>
+    /// <param name="unit">Unit of <paramref name="planetRadius"/>.</param>
     public static WorldModelDescriptor Spherical(
         double? planetRadius = null,
         PlanetRadiusUnit unit = PlanetRadiusUnit.Kilometers)
@@ -57,12 +68,17 @@ public sealed record WorldModelDescriptor
         };
     }
 
+    /// <summary>Creates a spherical world model descriptor with a radius specified in kilometers.</summary>
+    /// <param name="planetRadiusKilometers">Positive finite planet radius in kilometers.</param>
     public static WorldModelDescriptor SphericalKilometers(double planetRadiusKilometers) =>
         Spherical(planetRadiusKilometers, PlanetRadiusUnit.Kilometers);
 
+    /// <summary>Creates a spherical world model descriptor with a radius specified in meters.</summary>
+    /// <param name="planetRadiusMeters">Positive finite planet radius in meters.</param>
     public static WorldModelDescriptor SphericalMeters(double planetRadiusMeters) =>
         Spherical(planetRadiusMeters, PlanetRadiusUnit.Meters);
 
+    /// <summary>Validates that the world model kind, radius, and unit satisfy domain invariants.</summary>
     public void Validate()
     {
         if (!Enum.IsDefined(Kind))
@@ -83,6 +99,9 @@ public sealed record WorldModelDescriptor
 /// <summary>An oriented longitude interval that may cross the antimeridian.</summary>
 public readonly record struct LongitudeInterval
 {
+    /// <summary>Creates an oriented longitude interval from a starting west longitude and positive eastward span.</summary>
+    /// <param name="startLongitudeDegrees">Starting (west) longitude in degrees; normalized into [-180, 180).</param>
+    /// <param name="spanDegrees">Positive eastward span in degrees within (0, 360].</param>
     public LongitudeInterval(double startLongitudeDegrees, double spanDegrees)
     {
         if (!double.IsFinite(startLongitudeDegrees))
@@ -94,22 +113,34 @@ public readonly record struct LongitudeInterval
         SpanDegrees = spanDegrees;
     }
 
+    /// <summary>Gets the normalized western start longitude in degrees within [-180, 180).</summary>
     public double StartLongitudeDegrees { get; }
+    /// <summary>Gets the eastward angular span in degrees within (0, 360].</summary>
     public double SpanDegrees { get; }
 
+    /// <summary>Alias for <see cref="StartLongitudeDegrees"/>.</summary>
     public double Start => StartLongitudeDegrees;
+    /// <summary>Alias for <see cref="SpanDegrees"/>.</summary>
     public double Span => SpanDegrees;
 
+    /// <summary>Gets the unwrapped eastern end longitude in degrees (<see cref="StartLongitudeDegrees"/> + <see cref="SpanDegrees"/>).</summary>
     public double EndLongitudeDegrees => StartLongitudeDegrees + SpanDegrees;
 
+    /// <summary>Alias for <see cref="EndLongitudeDegrees"/>.</summary>
     public double End => EndLongitudeDegrees;
 
+    /// <summary>Gets the normalized western boundary longitude in degrees.</summary>
     public double WestLongitudeDegrees => StartLongitudeDegrees;
 
+    /// <summary>Gets the eastern boundary longitude normalized into [-180, 180) degrees.</summary>
     public double EastLongitudeDegrees => Normalize(StartLongitudeDegrees + SpanDegrees);
 
+    /// <summary>Gets whether the unwrapped interval extends beyond the ±180° antimeridian.</summary>
     public bool CrossesAntimeridian => EndLongitudeDegrees > 180 || EndLongitudeDegrees < -180;
 
+    /// <summary>Creates an oriented eastward interval from western and eastern boundary longitudes in degrees.</summary>
+    /// <param name="westLongitudeDegrees">Western boundary longitude in degrees.</param>
+    /// <param name="eastLongitudeDegrees">Eastern boundary longitude in degrees; wraps by +360° if at or west of <paramref name="westLongitudeDegrees"/>.</param>
     public static LongitudeInterval FromWestEast(double westLongitudeDegrees, double eastLongitudeDegrees)
     {
         var start = Normalize(westLongitudeDegrees);
@@ -121,6 +152,8 @@ public readonly record struct LongitudeInterval
         return new LongitudeInterval(start, span);
     }
 
+    /// <summary>Returns whether the given longitude in degrees lies within this interval (inclusive within floating-point tolerance).</summary>
+    /// <param name="longitudeDegrees">Longitude in degrees to test.</param>
     public bool Contains(double longitudeDegrees)
     {
         if (!double.IsFinite(longitudeDegrees))
@@ -130,8 +163,11 @@ public readonly record struct LongitudeInterval
         return delta <= SpanDegrees + 1e-12;
     }
 
+    /// <summary>Normalizes a longitude in degrees into [-180, 180).</summary>
+    /// <param name="longitudeDegrees">Longitude in degrees.</param>
     public double NormalizeLongitude(double longitudeDegrees) => Normalize(longitudeDegrees);
 
+    /// <summary>Validates that <see cref="StartLongitudeDegrees"/> is in [-180, 180) and <see cref="SpanDegrees"/> is in (0, 360].</summary>
     public void Validate()
     {
         if (!double.IsFinite(StartLongitudeDegrees) || StartLongitudeDegrees < -180 || StartLongitudeDegrees >= 180)
@@ -140,9 +176,12 @@ public readonly record struct LongitudeInterval
             throw new ArgumentOutOfRangeException(nameof(SpanDegrees), "Longitude span must be greater than zero and at most 360 degrees.");
     }
 
+    /// <inheritdoc />
     public override string ToString() =>
         $"{StartLongitudeDegrees.ToString("R", CultureInfo.InvariantCulture)}° + {SpanDegrees.ToString("R", CultureInfo.InvariantCulture)}°";
 
+    /// <summary>Normalizes a finite longitude in degrees into the canonical half-open interval [-180, 180).</summary>
+    /// <param name="longitudeDegrees">Finite longitude in degrees.</param>
     public static double Normalize(double longitudeDegrees)
     {
         if (!double.IsFinite(longitudeDegrees))
@@ -176,36 +215,62 @@ public readonly record struct LongitudeInterval
 /// <summary>Whether coverage represents the whole longitude interval or a local window.</summary>
 public enum MapCoverageKind
 {
+    /// <summary>Covers the full 360° longitude band.</summary>
     Global,
+    /// <summary>Covers a bounded regional longitude and latitude window.</summary>
     Regional
 }
 
 /// <summary>Geographic extent represented by a generation grid.</summary>
 public sealed record MapCoverage
 {
+    /// <summary>Gets whether the coverage is global or regional.</summary>
     public MapCoverageKind Kind { get; init; }
+    /// <summary>Gets the oriented longitude interval covered by the map.</summary>
     public LongitudeInterval Longitude { get; init; }
+    /// <summary>Alias for <see cref="Longitude"/>.</summary>
     public LongitudeInterval LongitudeInterval => Longitude;
+    /// <summary>Gets the southern boundary latitude in degrees within [-90, 90].</summary>
     public double SouthLatitude { get; init; }
+    /// <summary>Gets the northern boundary latitude in degrees within [-90, 90]; strictly greater than <see cref="SouthLatitude"/>.</summary>
     public double NorthLatitude { get; init; }
 
+    /// <summary>Gets whether <see cref="Kind"/> is <see cref="MapCoverageKind.Global"/>.</summary>
     public bool IsGlobal => Kind == MapCoverageKind.Global;
+    /// <summary>Gets the latitude span in degrees (<see cref="NorthLatitude"/> - <see cref="SouthLatitude"/>).</summary>
     public double LatitudeSpan => NorthLatitude - SouthLatitude;
+    /// <summary>Gets the longitude span in degrees.</summary>
     public double LongitudeSpan => Longitude.SpanDegrees;
+    /// <summary>Alias for <see cref="SouthLatitude"/>.</summary>
     public double South => SouthLatitude;
+    /// <summary>Alias for <see cref="NorthLatitude"/>.</summary>
     public double North => NorthLatitude;
+    /// <summary>Gets the normalized western boundary longitude in degrees.</summary>
     public double West => Longitude.StartLongitudeDegrees;
+    /// <summary>Gets the normalized eastern boundary longitude in degrees.</summary>
     public double East => Longitude.EastLongitudeDegrees;
 
+    /// <summary>Creates a validated global coverage spanning 360° of longitude.</summary>
+    /// <param name="southLatitude">Southern latitude bound in degrees.</param>
+    /// <param name="northLatitude">Northern latitude bound in degrees.</param>
     public static MapCoverage Global(double southLatitude = -90, double northLatitude = 90) =>
         Create(MapCoverageKind.Global, new LongitudeInterval(-180, 360), southLatitude, northLatitude);
 
+    /// <summary>Creates a validated regional coverage from an oriented longitude interval and latitude bounds.</summary>
+    /// <param name="longitude">Oriented longitude interval.</param>
+    /// <param name="southLatitude">Southern latitude bound in degrees.</param>
+    /// <param name="northLatitude">Northern latitude bound in degrees.</param>
     public static MapCoverage Regional(
         LongitudeInterval longitude,
         double southLatitude,
         double northLatitude) =>
         Create(MapCoverageKind.Regional, longitude, southLatitude, northLatitude);
 
+    /// <summary>Creates a validated regional coverage from west/east longitudes and south/north latitudes in degrees.</summary>
+    /// <param name="westLongitude">Western boundary longitude in degrees.</param>
+    /// <param name="eastLongitude">Eastern boundary longitude in degrees.</param>
+    /// <param name="southLatitude">Southern latitude bound in degrees.</param>
+    /// <param name="northLatitude">Northern latitude bound in degrees.</param>
     public static MapCoverage Regional(
         double westLongitude,
         double eastLongitude,
@@ -213,6 +278,11 @@ public sealed record MapCoverage
         double northLatitude) =>
         Regional(LongitudeInterval.FromWestEast(westLongitude, eastLongitude), southLatitude, northLatitude);
 
+    /// <summary>Creates and validates a <see cref="MapCoverage"/> instance.</summary>
+    /// <param name="kind">Global or regional coverage kind.</param>
+    /// <param name="longitude">Oriented longitude interval.</param>
+    /// <param name="southLatitude">Southern latitude bound in degrees.</param>
+    /// <param name="northLatitude">Northern latitude bound in degrees.</param>
     public static MapCoverage Create(
         MapCoverageKind kind,
         LongitudeInterval longitude,
@@ -230,6 +300,7 @@ public sealed record MapCoverage
         return coverage;
     }
 
+    /// <summary>Validates coverage kind, latitude bounds, longitude interval, and global 360° span invariant.</summary>
     public void Validate()
     {
         if (!Enum.IsDefined(Kind))
@@ -246,27 +317,39 @@ public sealed record MapCoverage
     }
 }
 
+/// <summary>Projection mapping between raster grid coordinates and geographic longitude/latitude.</summary>
 public enum GridMappingKind
 {
+    /// <summary>Linear mapping in both longitude and latitude.</summary>
     Equirectangular,
+    /// <summary>Linear mapping in longitude and projected Web Mercator Y (within ±85.0511287798066° latitude).</summary>
     WebMercator
 }
 
+/// <summary>Edge-connectivity topology of the discrete generation grid.</summary>
 public enum GridTopologyKind
 {
+    /// <summary>Bounded rectangle with open edges on all four sides (no wrapping).</summary>
     OpenRectangular,
+    /// <summary>Wraps horizontally across the east-west seam while keeping north and south edges open.</summary>
     CylindricalX,
 
     // Short aliases make configuration convenient while retaining the explicit
     // names used by the spatial design.
+    /// <summary>Short alias for <see cref="OpenRectangular"/>.</summary>
     Open = OpenRectangular,
+    /// <summary>Short alias for <see cref="CylindricalX"/>.</summary>
     Cylindrical = CylindricalX
 }
 
+/// <summary>Coordinate space in which spatial points or geometries are expressed.</summary>
 public enum CoordinateSpaceKind
 {
+    /// <summary>Canonical map-unit space scaled from grid coordinates by <see cref="MapSpatialReference.UnitsPerCell"/>.</summary>
     GridMapUnits,
+    /// <summary>Geographic longitude and latitude in degrees.</summary>
     GeographicLongitudeLatitude,
+    /// <summary>Projected spherical Web Mercator (EPSG:3857) in meters.</summary>
     WebMercator
 }
 
@@ -276,20 +359,33 @@ public enum CoordinateSpaceKind
 /// </summary>
 public enum LegacyCompatibilityProfile
 {
+    /// <summary>No legacy edge-compatibility profile is applied.</summary>
     None,
+    /// <summary>Historical global equirectangular world profile.</summary>
     EquirectangularWorld,
+    /// <summary>Historical flat bounded map profile.</summary>
     Flat,
+    /// <summary>Historical regional window profile.</summary>
     Regional
 }
 
+/// <summary>Continuous raster grid coordinate where integer values lie on cell corners and <c>(x + 0.5, y + 0.5)</c> is a cell center.</summary>
+/// <param name="X">Horizontal grid coordinate in cells from the western edge.</param>
+/// <param name="Y">Vertical grid coordinate in cells from the northern edge.</param>
 public readonly record struct GridCoordinate(double X, double Y)
 {
+    /// <summary>Shifts this cell-origin coordinate by (+0.5, +0.5) to the center of the cell.</summary>
     public GridCoordinate ToCellCenter() => new(X + 0.5, Y + 0.5);
 }
 
+/// <summary>Geographic coordinate in decimal degrees.</summary>
+/// <param name="LongitudeDegrees">Longitude in degrees.</param>
+/// <param name="LatitudeDegrees">Latitude in degrees.</param>
 public readonly record struct GeoCoordinate(double LongitudeDegrees, double LatitudeDegrees)
 {
+    /// <summary>Alias for <see cref="LongitudeDegrees"/>.</summary>
     public double Longitude => LongitudeDegrees;
+    /// <summary>Alias for <see cref="LatitudeDegrees"/>.</summary>
     public double Latitude => LatitudeDegrees;
 }
 
@@ -299,26 +395,45 @@ public readonly record struct GeoCoordinate(double LongitudeDegrees, double Lati
 /// </summary>
 public sealed record MapSpatialReference
 {
+    /// <summary>Gets the raster width in cells; must be greater than zero.</summary>
     public int GridWidth { get; init; }
+    /// <summary>Gets the raster height in cells; must be greater than zero.</summary>
     public int GridHeight { get; init; }
+    /// <summary>Gets the canonical map-unit scale per grid cell; must be finite and greater than zero.</summary>
     public double UnitsPerCell { get; init; }
+    /// <summary>Gets the abstract world surface model.</summary>
     public WorldModelDescriptor WorldModel { get; init; } = WorldModelDescriptor.Spherical();
+    /// <summary>Gets the geographic extent represented by the grid.</summary>
     public MapCoverage Coverage { get; init; } = MapCoverage.Global();
+    /// <summary>Gets the projection mapping between grid cells and geographic coordinates.</summary>
     public GridMappingKind GridMapping { get; init; } = GridMappingKind.Equirectangular;
+    /// <summary>Gets the discrete edge topology of the grid.</summary>
     public GridTopologyKind Topology { get; init; } = GridTopologyKind.CylindricalX;
+    /// <summary>Gets the canonical coordinate space of generated map geometries; must be <see cref="CoordinateSpaceKind.GridMapUnits"/>.</summary>
     public CoordinateSpaceKind CanonicalCoordinates { get; init; } = CoordinateSpaceKind.GridMapUnits;
+    /// <summary>Gets whether Web Mercator grids enforce square projected cells within tolerance.</summary>
     public bool PreserveProjectedCellAspectRatio { get; init; } = true;
+    /// <summary>Gets the historical compatibility profile associated with the spatial reference.</summary>
     public LegacyCompatibilityProfile LegacyCompatibility { get; init; } = LegacyCompatibilityProfile.None;
 
+    /// <summary>Gets the total map width in canonical map units (<see cref="GridWidth"/> * <see cref="UnitsPerCell"/>).</summary>
     public double WidthInMapUnits => GridWidth * UnitsPerCell;
+    /// <summary>Gets the total map height in canonical map units (<see cref="GridHeight"/> * <see cref="UnitsPerCell"/>).</summary>
     public double HeightInMapUnits => GridHeight * UnitsPerCell;
+    /// <summary>Alias for <see cref="GridWidth"/>.</summary>
     public int Width => GridWidth;
+    /// <summary>Alias for <see cref="GridHeight"/>.</summary>
     public int Height => GridHeight;
+    /// <summary>Gets the covered longitude span in degrees.</summary>
     public double LongitudeSpan => Coverage.Longitude.SpanDegrees;
+    /// <summary>Gets the southern boundary latitude in degrees.</summary>
     public double SouthLatitude => Coverage.SouthLatitude;
+    /// <summary>Gets the northern boundary latitude in degrees.</summary>
     public double NorthLatitude => Coverage.NorthLatitude;
+    /// <summary>Gets the covered longitude interval.</summary>
     public LongitudeInterval Longitude => Coverage.Longitude;
 
+    /// <summary>Validates all spatial reference dimensions, descriptors, coverage bounds, and canonical space invariants.</summary>
     public void Validate()
     {
         if (GridWidth <= 0)

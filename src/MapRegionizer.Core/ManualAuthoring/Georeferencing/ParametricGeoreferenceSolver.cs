@@ -4,6 +4,12 @@ using MapRegionizer.Core.Spatial;
 
 namespace MapRegionizer.Core.ManualAuthoring.Georeferencing;
 
+/// <summary>Input specification for fitting a parametric geographic calibration from control points.</summary>
+/// <param name="SourceReference">Spatial reference of the source authoring canvas.</param>
+/// <param name="ControlPoints">Control points used for calibration fitting and optional held-out validation.</param>
+/// <param name="BackgroundPlacement">Optional fallback background image placement used to resolve UV-anchored points without a captured placement.</param>
+/// <param name="TargetP95Degrees">Positive finite threshold in degrees for validation 95th-percentile angular error.</param>
+/// <param name="TargetMaximumDegrees">Positive finite threshold in degrees for validation maximum angular error and calibration RMS warning.</param>
 public sealed record GeographicCalibrationRequest(
     MapSpatialReference SourceReference,
     IReadOnlyList<GeographicControlPoint> ControlPoints,
@@ -14,6 +20,9 @@ public sealed record GeographicCalibrationRequest(
 /// <summary>Fits a longitude offset and a latitude scale/offset using calibration points only.</summary>
 public sealed class ParametricGeoreferenceSolver
 {
+    /// <summary>Fits a north-up longitude offset and latitude bounds from active calibration points and evaluates residuals on all active points.</summary>
+    /// <param name="request">Calibration request containing the source reference, control points, and quality thresholds.</param>
+    /// <returns>A calibration result containing fitted parameters, per-point residuals, metrics, and diagnostics.</returns>
     public GeographicCalibrationResult Solve(GeographicCalibrationRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -210,6 +219,10 @@ public sealed class ParametricGeoreferenceSolver
         return new(parameters, residuals, metrics, diagnostics, true);
     }
 
+    /// <summary>Creates a runtime georeference transform from a source spatial reference and fitted calibration parameters.</summary>
+    /// <param name="sourceReference">Spatial reference of the source authoring canvas.</param>
+    /// <param name="parameters">Fitted calibration parameters.</param>
+    /// <returns>A validated <see cref="ParametricGeoreferenceTransform"/> instance.</returns>
     public static ParametricGeoreferenceTransform CreateTransform(MapSpatialReference sourceReference, GeographicCalibrationParameters parameters) =>
         new(sourceReference, parameters);
 
@@ -285,6 +298,9 @@ public sealed class ParametricGeoreferenceTransform : IManualMapGeoreferenceTran
     private readonly GeographicCalibrationParameters _parameters;
     private readonly double _longitudeCycleOffset;
 
+    /// <summary>Initializes a runtime georeference transform from a source spatial reference and fitted calibration parameters.</summary>
+    /// <param name="sourceReference">Fallback source spatial reference used when <paramref name="parameters"/> does not embed one.</param>
+    /// <param name="parameters">Validated calibration parameters defining the source projection, longitude shift, and latitude bounds.</param>
     public ParametricGeoreferenceTransform(MapSpatialReference sourceReference, GeographicCalibrationParameters parameters)
     {
         ArgumentNullException.ThrowIfNull(sourceReference);
@@ -327,12 +343,14 @@ public sealed class ParametricGeoreferenceTransform : IManualMapGeoreferenceTran
             _sourceReference.SouthLatitude, _sourceReference.NorthLatitude)
     };
 
+    /// <inheritdoc />
     public GeoCoordinate ToGeographic(MapPoint sourceMapPoint)
     {
         var geographic = ToUnwrappedGeographic(sourceMapPoint);
         return geographic with { LongitudeDegrees = LongitudeInterval.Normalize(geographic.LongitudeDegrees) };
     }
 
+    /// <inheritdoc />
     public GeoCoordinate ToUnwrappedGeographic(MapPoint sourceMapPoint)
     {
         var grid = new GridCoordinate(sourceMapPoint.X / _sourceReference.UnitsPerCell, sourceMapPoint.Y / _sourceReference.UnitsPerCell);

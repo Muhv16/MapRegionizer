@@ -2,10 +2,16 @@ using MapRegionizer.Core.Tectonics;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
+/// <summary>
+/// Synthesizes orogenic mountain-belt provinces and influence/strength fields, producing
+/// <see cref="MapDataKeys.OrogenProvinces"/>.
+/// </summary>
 public sealed class GenerateOrogenProvincesStage : IMapGenerationStage
 {
+    /// <inheritdoc />
     public string Id => MapStageIds.GenerateOrogenProvinces;
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Mask,
@@ -16,8 +22,10 @@ public sealed class GenerateOrogenProvincesStage : IMapGenerationStage
         MapDataKeys.TectonicWorldContext
     };
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey> { MapDataKeys.OrogenProvinces };
 
+    /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
         var history = context.TectonicHistory ?? throw new InvalidOperationException("Tectonic history is required.");

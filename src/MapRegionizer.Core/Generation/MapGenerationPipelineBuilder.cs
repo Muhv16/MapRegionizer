@@ -2,10 +2,27 @@ using MapRegionizer.Core.Generation.Stages;
 
 namespace MapRegionizer.Core.Generation;
 
+/// <summary>
+/// Fluent builder for assembling default or customized <see cref="MapGenerationPipeline"/> instances.
+/// </summary>
+/// <remarks>
+/// Typical usage:
+/// <code>
+/// var pipeline = MapGenerationPipelineBuilder.CreateDefault()
+///     .AddRegionRasterization()
+///     .Build();
+/// var session = MapGenerationSession.Create(request, pipeline);
+/// session.RunFull();
+/// </code>
+/// </remarks>
 public sealed class MapGenerationPipelineBuilder
 {
     private readonly List<IMapGenerationStage> _stages = [];
 
+    /// <summary>
+    /// Creates a builder pre-populated with the standard generation stages (shape extraction, water/maritime
+    /// classification, tectonics, elevation, lakes, hydrology, climate, and regions).
+    /// </summary>
     public static MapGenerationPipelineBuilder CreateDefault()
     {
         return new MapGenerationPipelineBuilder()
@@ -33,11 +50,15 @@ public sealed class MapGenerationPipelineBuilder
             .AddStage(new DistortRegionBoundariesStage());
     }
 
+    /// <summary>Appends <see cref="Stages.RasterizeRegionsStage"/> to produce <see cref="MapDataKeys.RegionRaster"/>.</summary>
     public MapGenerationPipelineBuilder AddRegionRasterization()
     {
         return AddStage(new RasterizeRegionsStage());
     }
 
+    /// <summary>Appends a generation stage to the pipeline.</summary>
+    /// <param name="stage">Stage to append; its <see cref="IMapGenerationStage.Id"/> must be unique.</param>
+    /// <exception cref="InvalidOperationException">Thrown when a stage with the same ID is already registered.</exception>
     public MapGenerationPipelineBuilder AddStage(IMapGenerationStage stage)
     {
         ArgumentNullException.ThrowIfNull(stage);
@@ -48,6 +69,10 @@ public sealed class MapGenerationPipelineBuilder
         return this;
     }
 
+    /// <summary>Replaces an existing registered stage in-place by its <paramref name="stageId"/>.</summary>
+    /// <param name="stageId">Identifier of the stage to replace.</param>
+    /// <param name="replacement">Replacement stage instance.</param>
+    /// <exception cref="InvalidOperationException">Thrown when <paramref name="stageId"/> is not registered.</exception>
     public MapGenerationPipelineBuilder ReplaceStage(string stageId, IMapGenerationStage replacement)
     {
         ArgumentNullException.ThrowIfNull(replacement);
@@ -59,11 +84,13 @@ public sealed class MapGenerationPipelineBuilder
         return this;
     }
 
+    /// <summary>Removes any registered stage matching <paramref name="stageId"/>.</summary>
     public MapGenerationPipelineBuilder RemoveStage(string stageId)
     {
         _stages.RemoveAll(s => s.Id == stageId);
         return this;
     }
 
+    /// <summary>Builds an immutable <see cref="MapGenerationPipeline"/> from the configured stages.</summary>
     public MapGenerationPipeline Build() => new(_stages);
 }

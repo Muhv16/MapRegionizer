@@ -2,10 +2,16 @@ using MapRegionizer.Core.Tectonics;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
+/// <summary>
+/// Assembles the unified <see cref="Domain.TectonicPlateMap"/> from plate domains, crust fields, boundaries,
+/// orogen/rift provinces, and tectonic features, producing <see cref="MapDataKeys.TectonicPlates"/>.
+/// </summary>
 public sealed class AssembleTectonicPlateMapStage : IMapGenerationStage
 {
+    /// <inheritdoc />
     public string Id => MapStageIds.GenerateTectonicPlates;
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.TectonicHistory,
@@ -17,8 +23,10 @@ public sealed class AssembleTectonicPlateMapStage : IMapGenerationStage
         MapDataKeys.TectonicFeatures
     };
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey> { MapDataKeys.TectonicPlates };
 
+    /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
         var history = context.TectonicHistory ?? throw new InvalidOperationException("Tectonic history is required.");

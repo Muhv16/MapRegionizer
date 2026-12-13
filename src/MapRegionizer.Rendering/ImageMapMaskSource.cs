@@ -12,6 +12,12 @@ public sealed class ImageMapMaskSource : IMapMaskSource
 {
     private readonly MapMask _worldMask;
 
+    /// <summary>
+    /// Loads a world land/water mask image from disk once so sub-windows can be cropped on demand.
+    /// </summary>
+    /// <param name="filePath">Path to the world mask image file.</param>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="filePath"/> is empty or whitespace.</exception>
+    /// <exception cref="FileNotFoundException">Thrown when <paramref name="filePath"/> does not exist.</exception>
     public ImageMapMaskSource(string filePath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
@@ -22,9 +28,12 @@ public sealed class ImageMapMaskSource : IMapMaskSource
         _worldMask = ImageMaskReader.Read(filePath);
     }
 
+    /// <summary>Gets the source image file path.</summary>
     public string FilePath { get; }
+    /// <inheritdoc />
     public GridWindow WorldWindow => _worldMask.Window;
 
+    /// <inheritdoc />
     public MapMask GetMask(GridWindow window)
     {
         if (!_worldMask.Window.Contains(window))

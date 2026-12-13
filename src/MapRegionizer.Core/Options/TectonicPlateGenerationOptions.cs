@@ -1,28 +1,53 @@
 namespace MapRegionizer.Core.Options;
 
+/// <summary>
+/// Options controlling tectonic plate partitioning, boundary noise, microplates, historical tectonics, and geometry validation.
+/// </summary>
 public sealed class TectonicPlateGenerationOptions
 {
+    /// <summary>Target tectonic plate count (&gt; 0), or <see langword="null"/> for automatic sizing from grid dimensions.</summary>
     public int? PlateCount { get; init; }
+    /// <summary>Fraction of plate seeds initialized as continental plates in <c>[0, 1]</c> (default: <c>0.4</c>).</summary>
     public double ContinentalSeedRatio { get; init; } = 0.4;
+    /// <summary>Amplitude of noise perturbing plate boundaries in <c>[0, 1]</c> (default: <c>0.2</c>).</summary>
     public double BoundaryNoise { get; init; } = 0.2;
+    /// <summary>Spatial scale of boundary noise in grid cells (&gt;= 0, default: <c>8.0</c>).</summary>
     public double BoundaryNoiseScale { get; init; } = 8.0;
+    /// <summary>Cost penalty for plate growth crossing land-water transitions (&gt;= 0, default: <c>0.2</c>).</summary>
     public double LandWaterTransitionPenalty { get; init; } = 0.2;
+    /// <summary>Global tectonic activity multiplier (&gt;= 0, default: <c>1.0</c>).</summary>
     public double Activity { get; init; } = 1.0;
+    /// <summary>Bias toward Earth-like continental/oceanic proportions in <c>[0, 1]</c> (default: <c>0.8</c>).</summary>
     public double EarthLikeFactor { get; init; } = 0.8;
+    /// <summary>Intensity of simulated historical orogeny and rifting events in <c>[0, 1]</c> (default: <c>0.8</c>).</summary>
     public double HistoryDepth { get; init; } = 0.8;
+    /// <summary>Target fraction of plates spawned as microplates in <c>[0, 1]</c> (default: <c>0.18</c>).</summary>
     public double MicroplateRatio { get; init; } = 0.18;
+    /// <summary>Minimum microplate area ratio relative to the grid in <c>[0, 1]</c> (default: <c>0.0005</c>).</summary>
     public double MinMicroplateAreaRatio { get; init; } = 0.0005;
+    /// <summary>Maximum microplate area ratio relative to the grid in <c>[0, 1]</c> (default: <c>0.008</c>).</summary>
     public double MaxMicroplateAreaRatio { get; init; } = 0.008;
+    /// <summary>Minimum cell length (&gt;= 1) for classifying distinct plate boundary segments (default: <c>16</c>).</summary>
     public int MinBoundarySegmentLength { get; init; } = 16;
+    /// <summary>Target ratio of active continental margins versus passive margins in <c>[0, 1]</c> (default: <c>0.45</c>).</summary>
     public double ActiveMarginRatio { get; init; } = 0.45;
+    /// <summary>Width multiplier for continental shelf crust zones (&gt;= 0, default: <c>1.0</c>).</summary>
     public double ShelfWidthFactor { get; init; } = 1.0;
+    /// <summary>Target mantle hotspot count (&gt;= 0), or <see langword="null"/> for automatic sizing.</summary>
     public int? HotspotCount { get; init; }
+    /// <summary>Probability of forming continental rift provinces in <c>[0, 1]</c> (default: <c>0.35</c>).</summary>
     public double RiftChance { get; init; } = 0.35;
+    /// <summary>Whether to run tectonic plate geometry validation and repair passes (default: <see langword="true"/>).</summary>
     public bool ValidateGeometry { get; init; } = true;
+    /// <summary>Maximum number of tectonic geometry validation repair cycles (&gt;= 0, default: <c>3</c>).</summary>
     public int MaxValidationCycles { get; init; } = 3;
+    /// <summary>Minimum plate size in grid cells (&gt;= 0) before merging small fragments (default: <c>100</c>).</summary>
     public int MinPlateSize { get; init; } = 100;
+    /// <summary>Minimum plate area ratio relative to the full grid in <c>[0, 1]</c> (default: <c>0.001</c>).</summary>
     public double MinPlateSizeRatio { get; init; } = 0.001;
 
+    /// <summary>Validates all option bounds and cross-property invariants.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when any property is outside its valid range.</exception>
     public void Validate()
     {
         if (PlateCount <= 0) throw new ArgumentOutOfRangeException(nameof(PlateCount), "Plate count must be greater than zero.");

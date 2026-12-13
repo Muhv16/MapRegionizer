@@ -7,6 +7,10 @@ using MapRegionizer.Rendering;
 
 namespace MapRegionizer.Runner;
 
+/// <summary>
+/// Writes all rendered map images, GeoJSON/JSON exports, optional binary region rasters, map package manifests,
+/// and <c>summary.json</c> for a <see cref="GeneratedMap"/>.
+/// </summary>
 public static class MapGenerationArtifactWriter
 {
     private static readonly JsonSerializerOptions SummaryJsonOptions = new()
@@ -16,6 +20,21 @@ public static class MapGenerationArtifactWriter
         Converters = { new JsonStringEnumConverter() }
     };
 
+    /// <summary>
+    /// Exports all available layers of <paramref name="map"/> into <paramref name="outputDirectory"/> and writes
+    /// <c>summary.json</c> describing the run.
+    /// </summary>
+    /// <param name="map">The generated map to export.</param>
+    /// <param name="maskPath">Path to the source mask image recorded in the run summary.</param>
+    /// <param name="outputDirectory">Destination directory (created automatically if it does not exist).</param>
+    /// <param name="options">Effective generation options recorded in the run summary.</param>
+    /// <param name="tectonicJsonMode">Detail level for <c>tectonic-plates.json</c>.</param>
+    /// <param name="elevationJsonMode">Detail level for <c>elevation.json</c>.</param>
+    /// <param name="climateJsonMode">Detail level for <c>climate.json</c>.</param>
+    /// <param name="renderOptions">Optional image rendering settings (scale, overlays, image format, AVIF options).</param>
+    /// <param name="outputOptions">Optional coordinate-system and projection settings for vector GeoJSON exports.</param>
+    /// <returns>The <see cref="MapGenerationRunResult"/> containing the map, resolved artifact paths, and summary.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="map"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
     public static MapGenerationRunResult Write(
         GeneratedMap map,
         string maskPath,
@@ -46,12 +65,26 @@ public static class MapGenerationArtifactWriter
         return new MapGenerationRunResult(map, artifacts, summary);
     }
 
+    /// <summary>
+    /// Serializes <paramref name="summary"/> to <see cref="MapGenerationArtifactPaths.SummaryJson"/> as indented JSON.
+    /// </summary>
+    /// <param name="summary">The run summary to write.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="summary"/> is <see langword="null"/>.</exception>
     public static void WriteSummary(MapGenerationRunSummary summary)
     {
         ArgumentNullException.ThrowIfNull(summary);
         File.WriteAllText(summary.Artifacts.SummaryJson, JsonSerializer.Serialize(summary, SummaryJsonOptions));
     }
 
+    /// <summary>
+    /// Computes the deterministic set of output file paths that will be produced for <paramref name="map"/>.
+    /// Optional layer paths are <see langword="null"/> when the corresponding layer is absent from <paramref name="map"/>.
+    /// </summary>
+    /// <param name="outputDirectory">Target output directory.</param>
+    /// <param name="map">Generated map whose populated layers determine which artifacts are planned.</param>
+    /// <param name="imageFormat">Image format used to choose the file extension (<c>.png</c> or <c>.avif</c>).</param>
+    /// <returns>A <see cref="MapGenerationArtifactPaths"/> record describing all output paths.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="imageFormat"/> is unsupported.</exception>
     public static MapGenerationArtifactPaths BuildArtifactPaths(
         string outputDirectory,
         GeneratedMap map,
@@ -393,18 +426,33 @@ public static class MapGenerationArtifactWriter
     }
 }
 
+/// <summary>
+/// Rendering settings applied by <see cref="MapGenerationArtifactWriter"/> when exporting map images.
+/// </summary>
 public sealed class MapArtifactRenderOptions
 {
+    /// <summary>Output pixel scale factor applied across all rendered images (default: <c>1</c>).</summary>
     public float Scale { get; init; } = 1;
+    /// <summary>Stroke width in pixels for region boundaries on the base map image (default: <c>2</c>).</summary>
     public float RegionBorderWidth { get; init; } = 2;
+    /// <summary>Stroke width in pixels for tectonic plate boundaries (default: <c>1</c>).</summary>
     public float TectonicBoundaryWidth { get; init; } = 1;
+    /// <summary>Whether to overlay plate boundaries on the crust image.</summary>
     public bool DrawCrustPlateBoundaries { get; init; }
+    /// <summary>Whether to overlay plate boundaries on the tectonic features image.</summary>
     public bool DrawFeaturePlateBoundaries { get; init; }
+    /// <summary>Whether to apply hillshading on elevation images (default: <see langword="true"/>).</summary>
     public bool DrawElevationHillshade { get; init; } = true;
+    /// <summary>Whether to overlay plate boundaries on elevation images.</summary>
     public bool DrawElevationPlateBoundaries { get; init; }
+    /// <summary>Whether to apply hillshading on climate images (default: <see langword="true"/>).</summary>
     public bool DrawClimateHillshade { get; init; } = true;
+    /// <summary>Whether to overlay rivers on climate biome images (default: <see langword="true"/>).</summary>
     public bool DrawClimateRivers { get; init; } = true;
+    /// <summary>Whether to draw river-valley vegetation accents on climate biome images (default: <see langword="true"/>).</summary>
     public bool DrawClimateRiverValleyAccents { get; init; } = true;
+    /// <summary>Output image format for all rendered artifacts (default: <see cref="RenderedImageFormat.Png"/>).</summary>
     public RenderedImageFormat ImageFormat { get; init; } = RenderedImageFormat.Png;
+    /// <summary>Optional AVIF encoding parameters used when <see cref="ImageFormat"/> is <see cref="RenderedImageFormat.Avif"/>.</summary>
     public AvifEncodeOptions? AvifOptions { get; init; }
 }

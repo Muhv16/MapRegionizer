@@ -9,6 +9,10 @@ namespace MapRegionizer.Core.ManualAuthoring;
 /// <summary>Builds authoritative vector landmasses from validated manual faces.</summary>
 public sealed class ManualLandmassBuilder
 {
+    /// <summary>Unions non-empty region polygons into valid, canonically ordered vector <see cref="Landmass"/> components with deterministic 1-based IDs.</summary>
+    /// <param name="regionPolygons">Validated region polygons in map units.</param>
+    /// <param name="geometryFactory">Optional geometry factory parameter retained for caller compatibility.</param>
+    /// <returns>Deterministically ordered landmasses built from the union of <paramref name="regionPolygons"/>.</returns>
     public IReadOnlyList<Landmass> Build(
         IEnumerable<Polygon> regionPolygons,
         GeometryFactory? geometryFactory = null)

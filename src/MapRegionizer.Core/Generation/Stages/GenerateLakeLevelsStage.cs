@@ -2,10 +2,16 @@ using MapRegionizer.Core.Terrain;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
+/// <summary>
+/// Resolves water surface levels, bathymetric depths, and origins for inland lakes and inland seas, producing
+/// <see cref="MapDataKeys.Elevation"/> and <see cref="MapDataKeys.WaterSurfaces"/>.
+/// </summary>
 public sealed class GenerateLakeLevelsStage : IMapGenerationStage
 {
+    /// <inheritdoc />
     public string Id => MapStageIds.GenerateLakeLevels;
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.BaseTerrain,
@@ -19,12 +25,14 @@ public sealed class GenerateLakeLevelsStage : IMapGenerationStage
         MapDataKeys.SpatialContext
     };
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Elevation,
         MapDataKeys.WaterSurfaces
     };
 
+    /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
         var baseTerrain = context.BaseTerrain ?? throw new InvalidOperationException("Base terrain is required.");

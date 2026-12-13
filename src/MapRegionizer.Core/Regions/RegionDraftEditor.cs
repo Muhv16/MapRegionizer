@@ -7,6 +7,13 @@ namespace MapRegionizer.Core.Regions;
 /// <summary>Deterministic face-level edit operations used by graphical clients.</summary>
 public static class RegionDraftEditor
 {
+    /// <summary>Merges two adjacent regions on the same landmass into a single valid polygon retaining <paramref name="retainedId"/>.</summary>
+    /// <param name="draft">Source draft containing both regions.</param>
+    /// <param name="retainedId">Identifier of the region that survives the merge and absorbs the removed region's shape.</param>
+    /// <param name="removedId">Identifier of the adjacent region to remove.</param>
+    /// <param name="result">When this method returns <see langword="true"/>, the updated <see cref="RegionDraft"/>; otherwise <see langword="null"/>.</param>
+    /// <param name="diagnostic">When this method returns <see langword="false"/>, the error diagnostic describing why the merge was rejected; otherwise <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> if the regions shared a non-zero-length boundary and merged into one valid polygon; otherwise <see langword="false"/>.</returns>
     public static bool TryMerge(
         RegionDraft draft,
         RegionId retainedId,
@@ -43,6 +50,14 @@ public static class RegionDraftEditor
         return true;
     }
 
+    /// <summary>Splits a single region face along a directional cut line, preserving the original ID and metadata on the largest resulting piece.</summary>
+    /// <param name="draft">Source draft containing the region to split.</param>
+    /// <param name="regionId">Identifier of the region face to divide.</param>
+    /// <param name="cut">Line string defining the split direction; extended through the polygon to intersect its boundary.</param>
+    /// <param name="endpointSnapTolerance">Non-negative snap tolerance in canonical map units.</param>
+    /// <param name="result">When this method returns <see langword="true"/>, the updated <see cref="RegionDraft"/> with the split faces; otherwise <see langword="null"/>.</param>
+    /// <param name="diagnostic">When this method returns <see langword="false"/>, the error diagnostic describing why the split failed; otherwise <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> if the cut line divided the region into at least two polygon faces; otherwise <see langword="false"/>.</returns>
     public static bool TrySplit(
         RegionDraft draft,
         RegionId regionId,
@@ -90,6 +105,13 @@ public static class RegionDraftEditor
         return true;
     }
 
+    /// <summary>Splits a single region face along a directional cut line using <see cref="RegionGeometryPrecision.LengthTolerance"/>.</summary>
+    /// <param name="draft">Source draft containing the region to split.</param>
+    /// <param name="regionId">Identifier of the region face to divide.</param>
+    /// <param name="cut">Line string defining the split direction.</param>
+    /// <param name="result">When this method returns <see langword="true"/>, the updated <see cref="RegionDraft"/>; otherwise <see langword="null"/>.</param>
+    /// <param name="diagnostic">When this method returns <see langword="false"/>, the error diagnostic describing why the split failed; otherwise <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> if the cut line divided the region into at least two polygon faces; otherwise <see langword="false"/>.</returns>
     public static bool TrySplit(
         RegionDraft draft,
         RegionId regionId,

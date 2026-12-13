@@ -10,24 +10,31 @@ namespace MapRegionizer.Rendering.ImageSharp;
 /// </summary>
 public static class MapImageSharpRenderer
 {
+    /// <summary>Renders the base land/water and region-boundary map directly to an ImageSharp <see cref="Image{Rgba32}"/>.</summary>
     public static Image<Rgba32> Render(GeneratedMap map, MapRenderOptions? options = null)
         => BasicMapRenderer.Render(map, options);
 
+    /// <summary>Renders tectonic plates and boundaries directly to an ImageSharp <see cref="Image{Rgba32}"/>.</summary>
     public static Image<Rgba32> RenderTectonicPlates(GeneratedMap map, TectonicPlateRenderOptions? options = null)
         => TectonicPlateRenderer.RenderTectonicPlates(map, options);
 
+    /// <summary>Renders tectonic crust types directly to an ImageSharp <see cref="Image{Rgba32}"/>.</summary>
     public static Image<Rgba32> RenderCrust(GeneratedMap map, CrustRenderOptions? options = null)
         => CrustRenderer.RenderCrust(map, options);
 
+    /// <summary>Renders tectonic features and scalar fields directly to an ImageSharp <see cref="Image{Rgba32}"/>.</summary>
     public static Image<Rgba32> RenderTectonicFeatures(GeneratedMap map, TectonicFeatureRenderOptions? options = null)
         => TectonicFeatureRenderer.RenderTectonicFeatures(map, options);
 
+    /// <summary>Renders elevation and bathymetry directly to an ImageSharp <see cref="Image{Rgba32}"/>.</summary>
     public static Image<Rgba32> RenderElevation(GeneratedMap map, ElevationRenderOptions? options = null)
         => ElevationMapRenderer.RenderElevation(map, options);
 
+    /// <summary>Renders the river network overlay directly to an ImageSharp <see cref="Image{Rgba32}"/>.</summary>
     public static Image<Rgba32> RenderElevationRivers(GeneratedMap map, RiverRenderOptions? options = null)
         => RiverOverlayRenderer.RenderElevationRivers(map, options);
 
+    /// <summary>Renders climate biomes or diagnostic climate fields directly to an ImageSharp <see cref="Image{Rgba32}"/>.</summary>
     public static Image<Rgba32> RenderClimate(GeneratedMap map, ClimateRenderOptions? options = null)
         => ClimateMapRenderer.RenderClimate(map, options);
 }

@@ -13,6 +13,10 @@ namespace MapRegionizer.GeoJson;
 /// <summary>Reads and writes the versioned, editable GeoJSON region-draft format.</summary>
 public static class RegionDraftGeoJson
 {
+    /// <summary>
+    /// Serializes <paramref name="document"/> as an indented GeoJSON <c>FeatureCollection</c> migrated to
+    /// <see cref="RegionDraftDocument.CurrentSchemaVersion"/>.
+    /// </summary>
     public static string Write(RegionDraftDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);
@@ -70,8 +74,13 @@ public static class RegionDraftGeoJson
         return root.ToString(Formatting.Indented);
     }
 
+    /// <summary>Writes the serialized region draft GeoJSON to <paramref name="filePath"/>.</summary>
     public static void WriteToFile(RegionDraftDocument document, string filePath) => File.WriteAllText(filePath, Write(document));
 
+    /// <summary>
+    /// Parses a versioned region-draft GeoJSON <c>FeatureCollection</c> (<c>1.0</c> or <c>2.0</c>) into a
+    /// <see cref="RegionDraftDocument"/>.
+    /// </summary>
     public static RegionDraftDocument Read(string json)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
@@ -127,6 +136,7 @@ public static class RegionDraftGeoJson
         };
     }
 
+    /// <summary>Reads and parses a region-draft GeoJSON file from <paramref name="filePath"/>.</summary>
     public static RegionDraftDocument ReadFromFile(string filePath) => Read(File.ReadAllText(filePath));
 
     /// <summary>

@@ -9,6 +9,11 @@ using NetTopologySuite.Geometries;
 
 namespace MapRegionizer.Core.Generation;
 
+/// <summary>
+/// Mutable execution state shared across stages during a map generation run,
+/// holding inputs, intermediate stage artifacts, deterministic random streams,
+/// and data availability/invalidation tracking.
+/// </summary>
 public sealed class MapGenerationContext
 {
     private int _nextRegionId = 1;
@@ -27,6 +32,14 @@ public sealed class MapGenerationContext
     ];
     private readonly HashSet<MapDataKey> _dirtyData = [];
 
+    /// <summary>
+    /// Creates an isolated generation context with legacy spatial compatibility
+    /// over the full bounds of <paramref name="mask"/>.
+    /// </summary>
+    /// <param name="mask">Binary land/water raster defining the working domain.</param>
+    /// <param name="options">Generation options governing pipeline stages.</param>
+    /// <param name="geometryFactory">NetTopologySuite factory used for vector geometry construction.</param>
+    /// <param name="randomSeed">Seed initializing the shared legacy random stream and derived stage streams.</param>
     public MapGenerationContext(MapMask mask, MapGenerationOptions options, GeometryFactory geometryFactory, int randomSeed)
         : this(
             mask,
@@ -188,69 +201,113 @@ public sealed class MapGenerationContext
         }
     }
 
+    /// <summary>The working-domain binary land/water raster mask.</summary>
     public MapMask Mask { get; }
     /// <summary>The final crop requested by the caller.</summary>
     public RequestedDomain RequestedDomain { get; }
     /// <summary>The world-aligned raster on which all stages execute.</summary>
     public WorkingDomain WorkingDomain { get; }
+    /// <summary>Policy governing how world-scale and boundary context outside the working domain is supplied.</summary>
     public WorldContextMode WorldContextMode { get; }
+    /// <summary>Alias for <see cref="WorldContextMode"/>.</summary>
     public WorldContextMode ContextMode => WorldContextMode;
     internal bool IsLegacyCompatibilityRequest { get; }
+    /// <summary>Obsolete projection of <see cref="WorldContextMode"/> preserving legacy semantics.</summary>
     [Obsolete("Use WorldContextMode. Legacy maps to Isolated plus legacy compatibility semantics.")]
     public RegionalGenerationMode GenerationMode => IsLegacyCompatibilityRequest
         ? RegionalGenerationMode.Legacy
         : WorldContextMode.ToRegionalGenerationMode();
     internal MapSpatialOptions RequestedSpatialOptions { get; private set; }
+    /// <summary>World-grid X origin of <see cref="WorkingDomain"/> in cells.</summary>
     public int WorldOriginX => WorkingDomain.X;
+    /// <summary>World-grid Y origin of <see cref="WorkingDomain"/> in cells.</summary>
     public int WorldOriginY => WorkingDomain.Y;
+    /// <summary>Effective deterministic seed for world-scale context, falling back from <see cref="MapGenerationOptions.WorldSeed"/> to <see cref="MapGenerationOptions.Seed"/> to the context random seed.</summary>
     public int WorldSeed => Options.WorldSeed ?? Options.Seed ?? _randomSeed;
+    /// <summary>Boundary conditions supplying climate state outside the working domain.</summary>
     public IClimateBoundaryContext ClimateBoundary { get; private set; }
+    /// <summary>Boundary conditions supplying hydrological state outside the working domain.</summary>
     public IHydrologyBoundaryContext HydrologyBoundary { get; private set; }
+    /// <summary>Alias for <see cref="ClimateBoundary"/>.</summary>
     public IClimateBoundaryContext ClimateBoundaryContext => ClimateBoundary;
+    /// <summary>Alias for <see cref="HydrologyBoundary"/>.</summary>
     public IHydrologyBoundaryContext HydrologyBoundaryContext => HydrologyBoundary;
+    /// <summary>World-scale tectonic identity derived from <see cref="WorldSeed"/>, if generated.</summary>
     public TectonicWorldContext? TectonicWorldContext { get; set; }
+    /// <summary>World-scale climate context derived from <see cref="WorldSeed"/>, if generated.</summary>
     public ClimateWorldContext? ClimateWorldContext { get; set; }
+    /// <summary>Active generation options adjusted for the working domain.</summary>
     public MapGenerationOptions Options { get; private set; }
+    /// <summary>NetTopologySuite geometry factory shared across vector-producing stages.</summary>
     public GeometryFactory GeometryFactory { get; }
     /// <summary>
     /// The legacy shared random stream. New generation stages should use
     /// <see cref="CreateStageRandom"/> with their stable stage id.
     /// </summary>
     public Random Random => _random;
+    /// <summary>Dimensions of the working domain in canonical grid map units.</summary>
     public MapBounds Bounds { get; private set; }
     /// <summary>Immutable spatial services shared by all generation stages.</summary>
     public MapSpatialContext SpatialContext { get; private set; }
+    /// <summary>Canonical spatial reference descriptor for the working domain.</summary>
     public MapSpatialReference SpatialReference => SpatialContext.SpatialReference;
+    /// <summary>Extracted or externally seeded landmass polygons in working-domain map units.</summary>
     public List<Landmass> Landmasses { get; } = [];
     /// <summary>Authoritative geometry supplied before pipeline execution.</summary>
     public IReadOnlyList<Landmass>? ExternalLandmasses { get; private set; }
+    /// <summary>Extracted water body polygons (oceans, seas, lakes) in working-domain map units.</summary>
     public List<WaterBody> WaterBodies { get; } = [];
+    /// <summary>Topological connectivity graph of extracted water bodies, if computed.</summary>
     public WaterBodyTopology? WaterBodyTopology { get; set; }
+    /// <summary>Segmented oceanic basins, seas, gulfs, and straits, if generated.</summary>
     public MaritimeZoneMap? MaritimeZones { get; set; }
+    /// <summary>Canonicalized pre-distortion region polygons covering <see cref="Landmasses"/>.</summary>
     public List<MapRegion> RawRegions { get; } = [];
+    /// <summary>Intermediate region partition draft awaiting canonicalization, if available.</summary>
     public RegionDraft? RegionDraft { get; set; }
+    /// <summary>Caller-supplied region draft overriding automatic region drafting, if set.</summary>
     public RegionDraft? ExternalRegionDraft { get; private set; }
+    /// <summary>Validation and canonicalization diagnostics emitted for the current region draft.</summary>
     public IReadOnlyList<RegionDiagnostic> RegionDiagnostics { get; set; } = [];
+    /// <summary>Final generated region polygons after boundary distortion.</summary>
     public List<MapRegion> Regions { get; } = [];
+    /// <summary>Simulated tectonic plate history and event timeline, if generated.</summary>
     public TectonicHistory? TectonicHistory { get; set; }
+    /// <summary>Continuous crustal thickness, age, and density fields, if generated.</summary>
     public CrustFieldMap? CrustFields { get; set; }
+    /// <summary>Partitioned tectonic plate domain grid, if generated.</summary>
     public PlateDomainMap? PlateDomains { get; set; }
+    /// <summary>Classified convergent, divergent, and transform plate boundaries, if generated.</summary>
     public TectonicBoundaryMap? TectonicBoundaries { get; set; }
+    /// <summary>Orogenic mountain belt provinces derived from convergent boundaries, if generated.</summary>
     public OrogenProvinceMap? OrogenProvinces { get; set; }
+    /// <summary>Continental and oceanic rift provinces derived from divergent boundaries, if generated.</summary>
     public RiftProvinceMap? RiftProvinces { get; set; }
+    /// <summary>Aggregated tectonic landforms and structural features, if generated.</summary>
     public TectonicFeatureMap? TectonicFeatures { get; set; }
+    /// <summary>Pre-hydrology base terrain elevation field, if generated.</summary>
     public ElevationMap? BaseTerrain { get; set; }
+    /// <summary>Endorheic and depression-filled lakes generated during terrain/hydrology stages, if any.</summary>
     public GeneratedLakeMap? GeneratedLakes { get; set; }
+    /// <summary>Final elevation field over the working domain, if generated.</summary>
     public ElevationMap? Elevation { get; set; }
     internal ElevationMap? PreHydrologyElevation { get; set; }
+    /// <summary>Water surface elevation map across oceans and lakes, if generated.</summary>
     public WaterSurfaceMap? WaterSurfaces { get; set; }
+    /// <summary>Flow direction, accumulation, drainage basins, and river network, if generated.</summary>
     public HydrologyMap? Hydrology { get; set; }
+    /// <summary>Temperature, precipitation, wind, and biome classification fields, if generated.</summary>
     public ClimateMap? Climate { get; set; }
+    /// <summary>Rasterized tectonic plate assignment map, if generated.</summary>
     public TectonicPlateMap? TectonicPlates { get; set; }
+    /// <summary>Rasterized region ID grid aligned with the working domain, if generated.</summary>
     public RegionRaster? RegionRaster { get; set; }
+    /// <summary>Data keys that have been populated at least once (including keys currently marked dirty).</summary>
     public IReadOnlySet<MapDataKey> AvailableData => _availableData;
+    /// <summary>Data keys whose values are stale due to option or upstream changes and must be regenerated.</summary>
     public IReadOnlySet<MapDataKey> DirtyData => _dirtyData;
 
+    /// <summary>Allocates the next monotonically increasing positive <see cref="RegionId"/>.</summary>
     public RegionId CreateRegionId() => new(_nextRegionId++);
 
     /// <summary>
@@ -263,22 +320,32 @@ public sealed class MapGenerationContext
         return new Random(CombineSeed(_randomSeed, stageId));
     }
 
+    /// <summary>Sets or clears the external region draft override.</summary>
     public void SetExternalRegionDraft(RegionDraft? draft) => ExternalRegionDraft = draft;
 
+    /// <summary>Crops the current working-domain artifacts to <see cref="RequestedDomain"/> as a <see cref="GeneratedMap"/> snapshot.</summary>
     public GeneratedMap ToGeneratedMap() => GeneratedMapCropper.Create(this);
 
+    /// <summary>Returns <see langword="true"/> when <paramref name="key"/> is available and not dirty.</summary>
     public bool Has(MapDataKey key) => _availableData.Contains(key) && !_dirtyData.Contains(key);
 
+    /// <summary>Returns <see langword="true"/> when <paramref name="key"/> has been populated, even if currently dirty.</summary>
     public bool IsAvailable(MapDataKey key) => _availableData.Contains(key);
 
+    /// <summary>Returns <see langword="true"/> when <paramref name="key"/> is marked stale and pending regeneration.</summary>
     public bool IsDirty(MapDataKey key) => _dirtyData.Contains(key);
 
+    /// <summary>Records <paramref name="key"/> as freshly produced and clears any dirty flag on it.</summary>
     public void MarkProduced(MapDataKey key)
     {
         _availableData.Add(key);
         _dirtyData.Remove(key);
     }
 
+    /// <summary>
+    /// Marks an already-available generated artifact <paramref name="key"/> as dirty.
+    /// Immutable input keys (such as spatial context, domains, world seed, and boundary contexts) are ignored.
+    /// </summary>
     public void MarkDirty(MapDataKey key)
     {
         // SpatialContext is an initial input, not a generated artifact.  A
@@ -297,6 +364,13 @@ public sealed class MapGenerationContext
             _dirtyData.Add(key);
     }
 
+    /// <summary>
+    /// Validates and applies updated generation options, rebuilding spatial context,
+    /// bounds, random streams (when <see cref="MapGenerationOptions.Seed"/> changes),
+    /// and default analytical climate boundary context as needed.
+    /// </summary>
+    /// <param name="options">New working-domain generation options.</param>
+    /// <param name="requestedSpatialOptions">Optional unexpanded spatial options originally requested by the caller.</param>
     public void UpdateOptions(MapGenerationOptions options, MapSpatialOptions? requestedSpatialOptions = null)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -338,6 +412,7 @@ public sealed class MapGenerationContext
         }
     }
 
+    /// <summary>Resets the stored artifact corresponding to <paramref name="key"/> before a producer stage re-executes.</summary>
     public void ClearData(MapDataKey key)
     {
         if (key == MapDataKeys.Landmasses)

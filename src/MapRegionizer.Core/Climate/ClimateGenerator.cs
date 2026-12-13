@@ -4,10 +4,13 @@ using MapRegionizer.Core.Spatial;
 
 namespace MapRegionizer.Core.Climate;
 
+/// <summary>Generates deterministic temperature, moisture, precipitation, biome, and habitability fields from terrain and hydrology inputs.</summary>
 public sealed class ClimateGenerator
 {
     private readonly Random _random;
 
+    /// <summary>Initializes a new <see cref="ClimateGenerator"/> with a deterministic random seed.</summary>
+    /// <param name="seed">Seed used for fine-scale precipitation noise.</param>
     public ClimateGenerator(int seed)
     {
         _random = new Random(seed);
@@ -144,6 +147,13 @@ public sealed class ClimateGenerator
     }
 
     /// <summary>Legacy overload using the default cylindrical/equirectangular spatial context.</summary>
+    /// <param name="mask">Source land mask whose dimensions must match <paramref name="elevation"/>.</param>
+    /// <param name="elevation">Elevation and terrain-class raster.</param>
+    /// <param name="waterBodyTopology">Water body classification and identifiers.</param>
+    /// <param name="waterSurfaces">Water body surface metadata used to distinguish large water bodies.</param>
+    /// <param name="hydrology">Hydrology raster providing river influence and river mouths.</param>
+    /// <param name="options">Climate physics and classification parameters.</param>
+    /// <returns>The generated <see cref="ClimateMap"/>.</returns>
     public ClimateMap Generate(
         MapMask mask,
         ElevationMap elevation,
@@ -163,6 +173,18 @@ public sealed class ClimateGenerator
             options);
     }
 
+    /// <summary>Generates full climate fields, biome classifications, and habitability/agriculture scores for the given spatial context.</summary>
+    /// <param name="mask">Source land mask whose dimensions must match <paramref name="elevation"/>.</param>
+    /// <param name="elevation">Elevation and terrain-class raster.</param>
+    /// <param name="waterBodyTopology">Water body classification and identifiers.</param>
+    /// <param name="waterSurfaces">Water body surface metadata used to distinguish large water bodies.</param>
+    /// <param name="hydrology">Hydrology raster providing river influence and river mouths.</param>
+    /// <param name="spatialContext">Spatial context supplying row latitudes and grid topology; dimensions must match <paramref name="elevation"/>.</param>
+    /// <param name="options">Climate physics and classification parameters.</param>
+    /// <param name="boundaryContext">Optional boundary provider supplying upwind moisture, elevation, and water influence for regional windows.</param>
+    /// <param name="worldOriginX">World-grid X origin of the window passed to <paramref name="boundaryContext"/>.</param>
+    /// <param name="worldOriginY">World-grid Y origin of the window passed to <paramref name="boundaryContext"/>.</param>
+    /// <returns>The generated <see cref="ClimateMap"/>.</returns>
     public ClimateMap Generate(
         MapMask mask,
         ElevationMap elevation,

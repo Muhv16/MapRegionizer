@@ -9,14 +9,41 @@ using MapRegionizer.Rendering;
 
 namespace MapRegionizer.Runner;
 
+/// <summary>
+/// Orchestrates end-to-end map generation from an input land/water mask image through the
+/// <see cref="MapGenerationPipeline"/> and writes all rendered images, GeoJSON/JSON exports, and run summaries to disk.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Generation is deterministic for a fixed mask, option set, and seed. When
+/// <see cref="MapGenerationRequestOptions.RegionDraftPath"/> is provided, the runner validates draft compatibility
+/// after landmass extraction and injects the imported draft before running the remaining pipeline stages.
+/// </para>
+/// </remarks>
 public sealed class MapGenerationRunner
 {
+    /// <summary>
+    /// Executes map generation and artifact export using legacy <see cref="MapGenerationRunOptions"/>.
+    /// </summary>
+    /// <param name="options">Run options specifying input mask, output directory, and generation/export settings.</param>
+    /// <returns>The generated map, written artifact paths, and structured run summary.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when required paths or option values are invalid.</exception>
+    /// <exception cref="FileNotFoundException">Thrown when the mask, world mask, or region draft file does not exist.</exception>
     public MapGenerationRunResult Run(MapGenerationRunOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         return Run(options.ToRequestOptions());
     }
 
+    /// <summary>
+    /// Executes map generation and artifact export using <see cref="MapGenerationRequestOptions"/>.
+    /// </summary>
+    /// <param name="options">Request options specifying input mask, optional world mask, spatial window, output directory, and export modes.</param>
+    /// <returns>The generated map, written artifact paths, and structured run summary.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when required paths or option values are invalid.</exception>
+    /// <exception cref="FileNotFoundException">Thrown when the mask, world mask, or region draft file does not exist.</exception>
     public MapGenerationRunResult Run(MapGenerationRequestOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);

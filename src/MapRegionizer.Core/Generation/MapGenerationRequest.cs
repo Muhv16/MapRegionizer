@@ -174,17 +174,28 @@ public sealed record MapGenerationRequest
     {
     }
 
+    /// <summary>Target output window within the world grid that the final <see cref="GeneratedMap"/> is cropped to.</summary>
     public RequestedDomain RequestedDomain { get; }
+    /// <summary>World-aligned execution window containing <see cref="RequestedDomain"/> plus any finite halo cells.</summary>
     public WorkingDomain WorkingDomain { get; }
+    /// <summary>Source providing the binary land/water mask for <see cref="WorkingDomain"/>.</summary>
     public IMapMaskSource? MaskSource { get; }
+    /// <summary>Validated generation options for the requested domain.</summary>
     public MapGenerationOptions Options { get; }
+    /// <summary>Policy governing world-scale and boundary context outside <see cref="WorkingDomain"/>.</summary>
     public WorldContextMode WorldContextMode { get; }
+    /// <summary>Alias for <see cref="WorldContextMode"/>.</summary>
     public WorldContextMode ContextMode => WorldContextMode;
     internal bool IsLegacyCompatibilityRequest { get; }
+    /// <summary>Optional climate boundary context; required when <see cref="WorldContextMode"/> is <see cref="WorldContextMode.Custom"/>.</summary>
     public IClimateBoundaryContext? ClimateBoundary { get; }
+    /// <summary>Optional hydrology boundary context; required when <see cref="WorldContextMode"/> is <see cref="WorldContextMode.Custom"/>.</summary>
     public IHydrologyBoundaryContext? HydrologyBoundary { get; }
+    /// <summary>Alias for <see cref="ClimateBoundary"/>.</summary>
     public IClimateBoundaryContext? ClimateBoundaryContext => ClimateBoundary;
+    /// <summary>Alias for <see cref="HydrologyBoundary"/>.</summary>
     public IHydrologyBoundaryContext? HydrologyBoundaryContext => HydrologyBoundary;
+    /// <summary>Effective deterministic world seed, resolving <see cref="MapGenerationOptions.WorldSeed"/> then <see cref="MapGenerationOptions.Seed"/>, defaulting to <c>0</c>.</summary>
     public int WorldSeed => Options.WorldSeed ?? Options.Seed ?? 0;
 
     /// <summary>Obsolete compatibility projection of the canonical mode.</summary>
@@ -193,14 +204,21 @@ public sealed record MapGenerationRequest
         ? RegionalGenerationMode.Legacy
         : WorldContextMode.ToRegionalGenerationMode();
 
+    /// <summary>Obsolete alias for <see cref="Mode"/>.</summary>
     [Obsolete("Use WorldContextMode.")]
     public RegionalGenerationMode RegionalMode => Mode;
 
+    /// <summary>Obsolete short-enum projection of <see cref="WorldContextMode"/>.</summary>
     [Obsolete("Use WorldContextMode.")]
     public GenerationMode GenerationMode => IsLegacyCompatibilityRequest
         ? GenerationMode.Legacy
         : WorldContextMode.ToGenerationMode();
 
+    /// <summary>
+    /// Verifies that <see cref="WorkingDomain"/> provides at least as many finite halo cells
+    /// around <see cref="RequestedDomain"/> as required by <paramref name="pipeline"/>.
+    /// </summary>
+    /// <param name="pipeline">Pipeline whose stage boundary contracts are checked.</param>
     public void ValidateFiniteHalo(MapGenerationPipeline pipeline)
     {
         ArgumentNullException.ThrowIfNull(pipeline);
@@ -227,6 +245,10 @@ public sealed record MapGenerationRequest
             legacyCompatibilityRequest: true);
     }
 
+    /// <summary>
+    /// Creates a self-contained <see cref="WorldContextMode.Isolated"/> request whose
+    /// working domain equals <paramref name="requestedDomain"/> and matches <paramref name="mask"/>.
+    /// </summary>
     public static MapGenerationRequest Isolated(
         RequestedDomain requestedDomain,
         MapMask mask,
@@ -249,6 +271,10 @@ public sealed record MapGenerationRequest
             hydrologyBoundary ?? IsolatedHydrologyBoundaryContext.Instance);
     }
 
+    /// <summary>
+    /// Creates a <see cref="WorldContextMode.Automatic"/> request where world-scale context
+    /// and default analytical boundary adapters are synthesized deterministically from the world seed.
+    /// </summary>
     public static MapGenerationRequest Automatic(
         RequestedDomain requestedDomain,
         WorkingDomain workingDomain,

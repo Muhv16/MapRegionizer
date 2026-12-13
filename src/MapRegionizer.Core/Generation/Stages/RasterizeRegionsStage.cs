@@ -3,12 +3,20 @@ using NetTopologySuite.Geometries;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
+/// <summary>
+/// Optional stage that rasterizes <see cref="MapDataKeys.Regions"/> onto the map grid, producing
+/// <see cref="MapDataKeys.RegionRaster"/>.
+/// </summary>
 public sealed class RasterizeRegionsStage : IMapGenerationStage
 {
+    /// <inheritdoc />
     public string Id => MapStageIds.RasterizeRegions;
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey> { MapDataKeys.Mask, MapDataKeys.Regions, MapDataKeys.SpatialContext };
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey> { MapDataKeys.RegionRaster };
 
+    /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
         var width = context.Mask.Width;

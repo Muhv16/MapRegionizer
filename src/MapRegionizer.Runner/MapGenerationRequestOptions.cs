@@ -8,14 +8,23 @@ using MapRegionizer.Rendering;
 
 namespace MapRegionizer.Runner;
 
+/// <summary>
+/// Structured request options for <see cref="MapGenerationRunner.Run(MapGenerationRequestOptions)"/> combining input
+/// mask paths, world-context settings, Core <see cref="MapGenerationOptions"/>, and output/rendering configuration.
+/// </summary>
 public sealed class MapGenerationRequestOptions
 {
+    /// <summary>Path to the input land/water mask image file.</summary>
     public string MaskPath { get; set; } = string.Empty;
     /// <summary>Optional wider world mask used by Automatic/Custom requests.</summary>
     public string? WorldMaskPath { get; set; }
+    /// <summary>World-grid X origin of the requested mask window (default: <c>0</c>).</summary>
     public int RequestedOriginX { get; set; }
+    /// <summary>World-grid Y origin of the requested mask window (default: <c>0</c>).</summary>
     public int RequestedOriginY { get; set; }
+    /// <summary>Directory where generated images, GeoJSON/JSON exports, and <c>summary.json</c> are written.</summary>
     public string OutputDirectory { get; set; } = string.Empty;
+    /// <summary>Core pipeline generation options.</summary>
     public MapGenerationOptions GenerationOptions { get; set; } = new();
     private WorldContextMode _worldContextMode = WorldContextMode.Isolated;
     private bool _legacyCompatibilityEnabled = true;
@@ -50,6 +59,7 @@ public sealed class MapGenerationRequestOptions
         }
     }
 
+    /// <summary>Legacy generation mode property; use <see cref="WorldContextMode"/> and <see cref="LegacyCompatibilityEnabled"/> instead.</summary>
     [Obsolete("Use WorldContextMode and LegacyCompatibilityEnabled.")]
     public RegionalGenerationMode GenerationMode
     {
@@ -64,19 +74,32 @@ public sealed class MapGenerationRequestOptions
         }
     }
 
+    /// <summary>Gets whether the request resolves through the legacy <see cref="MapMask"/> compatibility adapter.</summary>
     public bool UsesLegacyCompatibility => _legacyCompatibilityEnabled &&
         (_legacyCompatibilityExplicit || !SpatialConfigurationEnabled);
+    /// <summary>Number of extra halo cells around the requested domain included in the working domain (must be &gt;= 0).</summary>
     public int WorkingHaloCells { get; set; }
+    /// <summary>Whether explicit modern spatial configuration is enabled instead of legacy projection defaults.</summary>
     public bool SpatialConfigurationEnabled { get; set; }
+    /// <summary>Coordinate-system and projection options for exported vector GeoJSON files.</summary>
     public MapOutputOptions OutputOptions { get; set; } = new();
+    /// <summary>Whether to emit memory and stage diagnostics to standard error.</summary>
     public bool Debug { get; set; }
+    /// <summary>Whether to add the region rasterization stage (<c>regions.bin</c> and <c>regions.summary.json</c>).</summary>
     public bool RasterizeRegions { get; set; }
+    /// <summary>Optional path to an existing region draft GeoJSON file to import after landmass extraction.</summary>
     public string? RegionDraftPath { get; set; }
+    /// <summary>Optional destination path for exporting the generated/edited region draft GeoJSON.</summary>
     public string? RegionDraftOutputPath { get; set; }
+    /// <summary>Optional override controlling whether boundary distortion is applied to an imported region draft.</summary>
     public bool? RegionDraftDistortionEnabled { get; set; }
+    /// <summary>Export detail level for <c>tectonic-plates.json</c>.</summary>
     public TectonicPlateJsonExportMode TectonicJsonMode { get; set; } = TectonicPlateJsonExportMode.Summary;
+    /// <summary>Export detail level for <c>elevation.json</c>.</summary>
     public ElevationJsonExportMode ElevationJsonMode { get; set; } = ElevationJsonExportMode.Summary;
+    /// <summary>Export detail level for <c>climate.json</c>.</summary>
     public ClimateJsonExportMode ClimateJsonMode { get; set; } = ClimateJsonExportMode.Summary;
+    /// <summary>Image rendering options applied when exporting raster artifacts.</summary>
     public MapArtifactRenderOptions RenderOptions { get; set; } = new();
 
     /// <summary>

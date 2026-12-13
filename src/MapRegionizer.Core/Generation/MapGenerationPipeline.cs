@@ -2,19 +2,37 @@ namespace MapRegionizer.Core.Generation;
 
 using System.Threading;
 
+/// <summary>
+/// Dependency-driven execution engine for ordered <see cref="IMapGenerationStage"/> instances.
+/// </summary>
+/// <remarks>
+/// Each <see cref="MapDataKey"/> may be produced by at most one registered stage. The pipeline resolves prerequisites
+/// recursively, skips stages whose outputs are already up to date in <see cref="MapGenerationContext"/>, and
+/// transitively invalidates downstream dependents when a key is regenerated or marked dirty.
+/// </remarks>
 public sealed class MapGenerationPipeline
 {
     private readonly IReadOnlyList<IMapGenerationStage> _stages;
     private readonly Dictionary<MapDataKey, IMapGenerationStage> _producerByDataKey;
 
+    /// <summary>
+    /// Initializes a pipeline from an ordered sequence of generation stages.
+    /// </summary>
+    /// <param name="stages">Stages to register; no two stages may produce the same <see cref="MapDataKey"/>.</param>
+    /// <exception cref="InvalidOperationException">Thrown when multiple stages declare the same produced <see cref="MapDataKey"/>.</exception>
     public MapGenerationPipeline(IEnumerable<IMapGenerationStage> stages)
     {
         _stages = stages.ToList();
         _producerByDataKey = BuildProducerMap(_stages);
     }
 
+    /// <summary>Gets the ordered list of registered generation stages.</summary>
     public IReadOnlyList<IMapGenerationStage> Stages => _stages;
 
+    /// <summary>
+    /// Executes all registered stages in order, skipping any stage whose outputs are already present in <paramref name="context"/>.
+    /// </summary>
+    /// <param name="context">Pipeline execution context.</param>
     public void RunFull(MapGenerationContext context)
     {
         if (context.Options.Debug)
@@ -41,14 +59,32 @@ public sealed class MapGenerationPipeline
         }
     }
 
+    /// <summary>
+    /// Executes the minimal dependency closure needed to produce <paramref name="target"/> in <paramref name="context"/>.
+    /// </summary>
+    /// <param name="context">Pipeline execution context.</param>
+    /// <param name="target">Target data key to materialize.</param>
     public void RunUntil(MapGenerationContext context, MapDataKey target) =>
         RunUntil(context, target, CancellationToken.None);
 
+    /// <summary>
+    /// Executes the minimal dependency closure needed to produce <paramref name="target"/>, observing <paramref name="cancellationToken"/>.
+    /// </summary>
+    /// <param name="context">Pipeline execution context.</param>
+    /// <param name="target">Target data key to materialize.</param>
+    /// <param name="cancellationToken">Cancellation token checked between and within cancellable stages.</param>
     public void RunUntil(MapGenerationContext context, MapDataKey target, CancellationToken cancellationToken)
     {
         EnsureData(context, target, cancellationToken);
     }
 
+    /// <summary>
+    /// Forces re-execution of the stage producing <paramref name="target"/> (after ensuring its prerequisites) and
+    /// marks all transitively dependent downstream keys dirty.
+    /// </summary>
+    /// <param name="context">Pipeline execution context.</param>
+    /// <param name="target">Data key whose producing stage should be re-executed.</param>
+    /// <exception cref="InvalidOperationException">Thrown when no registered stage produces <paramref name="target"/>.</exception>
     public void Regenerate(MapGenerationContext context, MapDataKey target)
     {
         if (!_producerByDataKey.TryGetValue(target, out var stage))
@@ -61,6 +97,11 @@ public sealed class MapGenerationPipeline
         MarkDependentsDirty(context, stage.Produces);
     }
 
+    /// <summary>
+    /// Marks <paramref name="changedKeys"/> and all transitively dependent downstream keys dirty in <paramref name="context"/>.
+    /// </summary>
+    /// <param name="context">Pipeline execution context.</param>
+    /// <param name="changedKeys">Keys whose data or upstream options changed.</param>
     public void MarkDirty(MapGenerationContext context, IEnumerable<MapDataKey> changedKeys)
     {
         ArgumentNullException.ThrowIfNull(context);

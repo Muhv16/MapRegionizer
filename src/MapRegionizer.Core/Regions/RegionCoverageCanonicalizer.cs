@@ -18,11 +18,20 @@ public sealed class RegionCoverageCanonicalizer
         RemoveCollapsedComponents = true
     };
 
+    /// <summary>Snap-rounds, clips, inserts shared boundary nodes, merges microscopic slivers, and validates a <see cref="RegionDraft"/> against <paramref name="landmasses"/>.</summary>
+    /// <param name="landmasses">Authoritative landmass polygons that the draft must cover.</param>
+    /// <param name="draft">Editable region draft to canonicalize.</param>
+    /// <returns>The canonicalized regions and any informational, warning, or error diagnostics.</returns>
     public RegionCanonicalizationResult Canonicalize(
         IReadOnlyList<Landmass> landmasses,
         RegionDraft draft)
         => Canonicalize(landmasses, draft, CancellationToken.None);
 
+    /// <summary>Snap-rounds, clips, inserts shared boundary nodes, merges microscopic slivers, and validates a <see cref="RegionDraft"/> against <paramref name="landmasses"/>.</summary>
+    /// <param name="landmasses">Authoritative landmass polygons that the draft must cover.</param>
+    /// <param name="draft">Editable region draft to canonicalize.</param>
+    /// <param name="cancellationToken">Token used to cancel canonicalization.</param>
+    /// <returns>The canonicalized regions and any informational, warning, or error diagnostics.</returns>
     public RegionCanonicalizationResult Canonicalize(
         IReadOnlyList<Landmass> landmasses,
         RegionDraft draft,

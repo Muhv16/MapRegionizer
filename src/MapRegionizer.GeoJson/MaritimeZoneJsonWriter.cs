@@ -8,8 +8,28 @@ using Newtonsoft.Json.Linq;
 
 namespace MapRegionizer.GeoJson;
 
+/// <summary>
+/// Serializes <see cref="GeneratedMap.MaritimeZones"/> to a GeoJSON <c>FeatureCollection</c> with inter-zone
+/// connectivity graphs and spatial reference metadata.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Each zone feature carries <c>zoneId</c>, <c>layer</c> (<c>"OceanBasin"</c> or <c>"MaritimeFeature"</c>),
+/// <c>kind</c>, parent/connected ocean references, geometry metrics, transformed <c>labelPoint</c>, and
+/// <c>neighborIds</c>. Top-level <c>oceanConnections</c>, <c>connections</c>, and <c>spatialReference</c>
+/// properties describe maritime graph topology and the applied <see cref="MapOutputOptions"/> projection.
+/// </para>
+/// </remarks>
 public static class MaritimeZoneJsonWriter
 {
+    /// <summary>
+    /// Serializes the maritime zones of <paramref name="map"/> to a GeoJSON <c>FeatureCollection</c> string.
+    /// </summary>
+    /// <param name="map">The generated map with <see cref="GeneratedMap.MaritimeZones"/> populated.</param>
+    /// <param name="options">Optional output coordinate system, projection, and antimeridian settings.</param>
+    /// <returns>A compact GeoJSON string.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="map"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when <see cref="GeneratedMap.MaritimeZones"/> is <see langword="null"/>.</exception>
     public static string Write(GeneratedMap map, MapOutputOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(map);
@@ -73,6 +93,13 @@ public static class MaritimeZoneJsonWriter
         return document.ToString(Formatting.None);
     }
 
+    /// <summary>
+    /// Writes the serialized maritime zones GeoJSON of <paramref name="map"/> to <paramref name="filePath"/>.
+    /// </summary>
+    /// <param name="map">The generated map with <see cref="GeneratedMap.MaritimeZones"/> populated.</param>
+    /// <param name="filePath">Destination file path.</param>
+    /// <param name="options">Optional output coordinate system, projection, and antimeridian settings.</param>
+    /// <exception cref="InvalidOperationException">Thrown when <see cref="GeneratedMap.MaritimeZones"/> is <see langword="null"/>.</exception>
     public static void WriteToFile(GeneratedMap map, string filePath, MapOutputOptions? options = null) =>
         File.WriteAllText(filePath, Write(map, options));
 

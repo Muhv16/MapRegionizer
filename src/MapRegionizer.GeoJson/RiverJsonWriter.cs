@@ -10,11 +10,16 @@ using NetTopologySuite.Geometries;
 
 namespace MapRegionizer.GeoJson;
 
+/// <summary>
+/// Serializes <see cref="HydrologyMap"/> rivers, tributaries, basins, river mouths/deltas, and optional diagnostic
+/// rasters to JSON.
+/// </summary>
 public static class RiverJsonWriter
 {
     private const double GeometryEpsilon = 0.000001;
     private const double TouchTolerance = 0.15;
 
+    /// <summary>Serializes a <see cref="HydrologyMap"/> in canonical map coordinates to JSON.</summary>
     public static string Write(HydrologyMap hydrology, RiverJsonExportOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(hydrology);
@@ -22,6 +27,8 @@ public static class RiverJsonWriter
         return JsonSerializer.Serialize(ToDto(hydrology, options), CreateSerializerOptions(options));
     }
 
+    /// <summary>Serializes <see cref="GeneratedMap.Hydrology"/> in canonical map coordinates to JSON.</summary>
+    /// <exception cref="InvalidOperationException">Thrown when <see cref="GeneratedMap.Hydrology"/> is <see langword="null"/>.</exception>
     public static string Write(GeneratedMap map, RiverJsonExportOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(map);
@@ -84,12 +91,15 @@ public static class RiverJsonWriter
         return root.ToJsonString(new JsonSerializerOptions { WriteIndented = exportOptions.WriteIndented });
     }
 
+    /// <summary>Writes a serialized <see cref="HydrologyMap"/> JSON payload to <paramref name="filePath"/>.</summary>
     public static void WriteToFile(HydrologyMap hydrology, string filePath, RiverJsonExportOptions? options = null) =>
         File.WriteAllText(filePath, Write(hydrology, options));
 
+    /// <summary>Writes the serialized <see cref="GeneratedMap.Hydrology"/> JSON payload to <paramref name="filePath"/>.</summary>
     public static void WriteToFile(GeneratedMap map, string filePath, RiverJsonExportOptions? options = null) =>
         File.WriteAllText(filePath, Write(map, options));
 
+    /// <summary>Writes <see cref="GeneratedMap.Hydrology"/> transformed into <paramref name="outputOptions"/> coordinates to <paramref name="filePath"/>.</summary>
     public static void WriteToFile(GeneratedMap map, string filePath, MapOutputOptions outputOptions, RiverJsonExportOptions? options = null) =>
         File.WriteAllText(filePath, Write(map, outputOptions, options));
 
@@ -1001,10 +1011,17 @@ public static class RiverJsonWriter
     private sealed record RiverPolylineSegment(RiverSegment River, MapPoint A, MapPoint B, double Length);
 }
 
+/// <summary>
+/// Options controlling <see cref="RiverJsonWriter"/> detail level and formatting.
+/// </summary>
 public sealed class RiverJsonExportOptions
 {
+    /// <summary>Whether to format the JSON output with indentation (default: <see langword="true"/>).</summary>
     public bool WriteIndented { get; init; } = true;
+    /// <summary>Whether to include discrete grid-cell paths alongside smooth polylines (default: <see langword="true"/>).</summary>
     public bool IncludeCellPaths { get; init; } = true;
+    /// <summary>Whether to include run-length-encoded diagnostic hydrology rasters (default: <see langword="false"/>).</summary>
     public bool IncludeDiagnosticRasters { get; init; }
+    /// <summary>Discharge threshold used when summarizing major rivers (default: <c>220.0</c>).</summary>
     public double MajorRiverDischargeThreshold { get; init; } = 220.0;
 }

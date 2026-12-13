@@ -17,11 +17,18 @@ public sealed class ManualMapDraftSpatialIndex
     private readonly Dictionary<SpatialCell, List<int>> _verticesByCell = [];
     private readonly Dictionary<SpatialCell, List<IndexedEdge>> _edgesByCell = [];
 
+    /// <summary>Initializes the spatial index from the given draft using the specified uniform cell size in map units.</summary>
+    /// <param name="draft">Manual map draft whose vertices and edges are indexed.</param>
+    /// <param name="cellSize">Finite positive grid cell size in map units.</param>
     public ManualMapDraftSpatialIndex(ManualMapDraft draft, double cellSize)
         : this(draft, cellSize, CancellationToken.None)
     {
     }
 
+    /// <summary>Initializes the spatial index from the given draft with cancellation support.</summary>
+    /// <param name="draft">Manual map draft whose vertices and edges are indexed.</param>
+    /// <param name="cellSize">Finite positive grid cell size in map units.</param>
+    /// <param name="cancellationToken">Token used to cancel index construction.</param>
     public ManualMapDraftSpatialIndex(
         ManualMapDraft draft,
         double cellSize,
@@ -35,8 +42,13 @@ public sealed class ManualMapDraftSpatialIndex
         Rebuild(draft, cancellationToken);
     }
 
+    /// <summary>Clears and rebuilds the index from all finite vertices and unique region edges in <paramref name="draft"/>.</summary>
+    /// <param name="draft">Manual map draft to index.</param>
     public void Rebuild(ManualMapDraft draft) => Rebuild(draft, CancellationToken.None);
 
+    /// <summary>Clears and rebuilds the index from all finite vertices and unique region edges in <paramref name="draft"/>.</summary>
+    /// <param name="draft">Manual map draft to index.</param>
+    /// <param name="cancellationToken">Token used to cancel index rebuilding.</param>
     public void Rebuild(ManualMapDraft draft, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(draft);
@@ -96,6 +108,10 @@ public sealed class ManualMapDraftSpatialIndex
             vertex.Id);
     }
 
+    /// <summary>Finds the closest indexed vertex within <paramref name="tolerance"/> map units, breaking ties by lowest vertex ID.</summary>
+    /// <param name="point">Query point in map units.</param>
+    /// <param name="tolerance">Finite non-negative search radius in map units.</param>
+    /// <returns>The nearest vertex snap result, or <see langword="null"/> if no vertex lies within tolerance.</returns>
     public ManualMapVertexSnap? FindNearestVertex(MapPoint point, double tolerance)
     {
         ValidateQuery(tolerance);
@@ -128,6 +144,10 @@ public sealed class ManualMapDraftSpatialIndex
         return nearest;
     }
 
+    /// <summary>Finds the closest indexed edge within <paramref name="tolerance"/> map units, breaking ties by lowest canonical endpoint IDs.</summary>
+    /// <param name="point">Query point in map units.</param>
+    /// <param name="tolerance">Finite non-negative search radius in map units.</param>
+    /// <returns>The nearest edge snap result, or <see langword="null"/> if no edge lies within tolerance.</returns>
     public ManualMapEdgeSnap? FindNearestEdge(MapPoint point, double tolerance)
     {
         ValidateQuery(tolerance);
@@ -266,8 +286,17 @@ public sealed class ManualMapDraftSpatialIndex
     private readonly record struct IndexedEdge(EdgeKey Key, MapPoint Start, MapPoint End);
 }
 
+/// <summary>Result of snapping a query point to an indexed manual map vertex.</summary>
+/// <param name="VertexId">Identifier of the matched vertex.</param>
+/// <param name="Position">Position of the matched vertex in map units.</param>
+/// <param name="Distance">Euclidean distance from the query point to <paramref name="Position"/> in map units.</param>
 public readonly record struct ManualMapVertexSnap(int VertexId, MapPoint Position, double Distance);
 
+/// <summary>Result of snapping a query point to an indexed manual map edge.</summary>
+/// <param name="StartVertexId">Lower endpoint vertex ID of the matched edge.</param>
+/// <param name="EndVertexId">Higher endpoint vertex ID of the matched edge.</param>
+/// <param name="Position">Projected point on the edge in map units.</param>
+/// <param name="Distance">Euclidean distance from the query point to <paramref name="Position"/> in map units.</param>
 public readonly record struct ManualMapEdgeSnap(
     int StartVertexId,
     int EndVertexId,

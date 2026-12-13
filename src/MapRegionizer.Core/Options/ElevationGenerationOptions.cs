@@ -1,46 +1,89 @@
 namespace MapRegionizer.Core.Options;
 
+/// <summary>
+/// Options controlling land elevation, ocean bathymetry, terrain roughness, coastline preservation, and lake surface/depth modeling.
+/// </summary>
 public sealed class ElevationGenerationOptions
 {
+    /// <summary>Global vertical relief amplitude multiplier (&gt;= 0, default: <c>1.0</c>).</summary>
     public double ReliefScale { get; init; } = 1.0;
+    /// <summary>Mountain uplift intensity multiplier (&gt;= 0, default: <c>0.8</c>).</summary>
     public double Mountaininess { get; init; } = 0.8;
+    /// <summary>Terrain erosion smoothing strength in <c>[0, 1]</c> (default: <c>0.35</c>).</summary>
     public double Erosion { get; init; } = 0.35;
+    /// <summary>High-frequency terrain roughness amplitude in <c>[0, 1]</c> (default: <c>0.45</c>).</summary>
     public double Roughness { get; init; } = 0.45;
+    /// <summary>Ocean bathymetry depth multiplier (&gt;= 0, default: <c>1.0</c>).</summary>
     public double SeaDepthScale { get; init; } = 1.0;
+    /// <summary>Continental shelf width multiplier during bathymetry generation (&gt;= 0, default: <c>1.0</c>).</summary>
     public double ShelfWidthFactor { get; init; } = 1.0;
+    /// <summary>Strength of volcanic edifice uplift (&gt;= 0, default: <c>0.6</c>).</summary>
     public double VolcanismInfluence { get; init; } = 0.6;
+    /// <summary>Relief scaling factor applied to small islands (&gt;= 0, default: <c>0.55</c>).</summary>
     public double SmallIslandReliefFactor { get; init; } = 0.55;
+    /// <summary>Strength of rift graben subsidence and shoulder uplift (&gt;= 0, default: <c>0.5</c>).</summary>
     public double RiftInfluence { get; init; } = 0.5;
+    /// <summary>Whether to synthesize additional small inland lakes in depressions (default: <see langword="false"/>).</summary>
     public bool GenerateSmallLakes { get; init; } = false;
+    /// <summary>Multiplier controlling the count of generated small lakes (&gt;= 0, default: <c>0.3</c>).</summary>
     public double SmallLakeCountMultiplier { get; init; } = 0.3;
+    /// <summary>Multiplier controlling spatial scattering of generated small lakes (&gt;= 0, default: <c>1.0</c>).</summary>
     public double SmallLakeScatterMultiplier { get; init; } = 1.0;
+    /// <summary>Multiplier controlling the area of generated small lakes (&gt; 0, default: <c>0.5</c>).</summary>
     public double SmallLakeSizeMultiplier { get; init; } = 0.5;
+    /// <summary>Whether elevation generation strictly preserves the input land/water mask coastline (default: <see langword="true"/>).</summary>
     public bool PreserveMaskCoastline { get; init; } = true;
+    /// <summary>Whether ocean coastline cells are preserved above/below sea level according to the mask (default: <see langword="true"/>).</summary>
     public bool PreserveOceanCoastline { get; init; } = true;
+    /// <summary>Whether inland water bodies from the input mask are preserved (default: <see langword="true"/>).</summary>
     public bool PreserveInlandWaterMask { get; init; } = true;
+    /// <summary>Whether inland lakes may expand beyond their mask footprint (default: <see langword="false"/>).</summary>
     public bool AllowLakeExpansion { get; init; } = false;
+    /// <summary>Whether inland lakes may be drained during depression resolution (default: <see langword="false"/>).</summary>
     public bool AllowLakeDrainage { get; init; } = false;
+    /// <summary>Maximum allowed land elevation in meters (&gt; 0, default: <c>8500</c>).</summary>
     public double MaxElevationMeters { get; init; } = 8500;
+    /// <summary>Minimum allowed ocean depth in meters (&lt; 0, default: <c>-7000</c>).</summary>
     public double MinOceanDepthMeters { get; init; } = -7000;
+    /// <summary>Minimum allowed land elevation in meters (&gt;= 0 and &lt;= <see cref="MaxElevationMeters"/>, default: <c>1</c>).</summary>
     public double MinLandElevationMeters { get; init; } = 1;
+    /// <summary>Maximum allowed sea/ocean elevation in meters (&lt;= 0 and &gt;= <see cref="MinOceanDepthMeters"/>, default: <c>-1</c>).</summary>
     public double MaxSeaElevationMeters { get; init; } = -1;
+    /// <summary>Shoreline elevation percentile in <c>[0, 1]</c> used to compute a lake's water surface level (default: <c>0.05</c>).</summary>
     public double LakeSurfacePercentile { get; init; } = 0.05;
+    /// <summary>Minimum elevation margin in meters below shoreline spill level for a lake surface (&gt;= 0, default: <c>0.5</c>).</summary>
     public double MinLakeSurfaceMarginMeters { get; init; } = 0.5;
+    /// <summary>Maximum elevation margin in meters below shoreline spill level (&gt;= <see cref="MinLakeSurfaceMarginMeters"/>, default: <c>8.0</c>).</summary>
     public double MaxLakeSurfaceMarginMeters { get; init; } = 8.0;
+    /// <summary>Minimum bathymetric depth in meters for inland lakes (&gt; 0, default: <c>1.0</c>).</summary>
     public double MinLakeDepthMeters { get; init; } = 1.0;
+    /// <summary>Maximum bathymetric depth in meters for standard inland lakes (&gt;= <see cref="MinLakeDepthMeters"/>, default: <c>80.0</c>).</summary>
     public double MaxLakeDepthMeters { get; init; } = 80.0;
+    /// <summary>Maximum bathymetric depth in meters for tectonic rift lakes (&gt;= <see cref="MaxLakeDepthMeters"/>, default: <c>320.0</c>).</summary>
     public double MaxRiftLakeDepthMeters { get; init; } = 320.0;
+    /// <summary>Maximum bathymetric depth in meters for inland seas (&gt;= <see cref="MaxLakeDepthMeters"/>, default: <c>220.0</c>).</summary>
     public double MaxInlandSeaDepthMeters { get; init; } = 220.0;
+    /// <summary>Elevation threshold in meters (&gt;= 0) above which a lake is classified as a mountain lake (default: <c>900.0</c>).</summary>
     public double MountainLakeElevationMeters { get; init; } = 900.0;
+    /// <summary>Elevation threshold in meters (&gt;= <see cref="MountainLakeElevationMeters"/>) for plateau lakes (default: <c>1400.0</c>).</summary>
     public double PlateauLakeElevationMeters { get; init; } = 1400.0;
+    /// <summary>Shoreline relief threshold in meters (&gt;= 0) for classifying mountain lakes (default: <c>260.0</c>).</summary>
     public double MountainLakeReliefMeters { get; init; } = 260.0;
+    /// <summary>Tectonic influence threshold in <c>[0, 1]</c> for classifying a lake as tectonic in origin (default: <c>0.28</c>).</summary>
     public double LakeTectonicFaultThreshold { get; init; } = 0.28;
+    /// <summary>Volcanic influence threshold in <c>[0, 1]</c> for classifying a lake as volcanic in origin (default: <c>0.34</c>).</summary>
     public double LakeVolcanicInfluenceThreshold { get; init; } = 0.34;
+    /// <summary>Probability in <c>[0, 1]</c> of classifying a lowland plain lake as karst in origin (default: <c>0.12</c>).</summary>
     public double PlainLakeKarstChance { get; init; } = 0.12;
+    /// <summary>Lower bound (&gt; 0) of deterministic lake depth randomness multiplier (default: <c>0.8</c>).</summary>
     public double LakeDepthRandomnessMin { get; init; } = 0.8;
+    /// <summary>Upper bound (&gt;= <see cref="LakeDepthRandomnessMin"/>) of deterministic lake depth randomness multiplier (default: <c>1.2</c>).</summary>
     public double LakeDepthRandomnessMax { get; init; } = 1.2;
+    /// <summary>Minimum cell count (&gt;= 0) for a lake to receive a broad large-lake depression profile (default: <c>900</c>).</summary>
     public int LargeLakeDepressionMinCellCount { get; init; } = 900;
 
+    /// <summary>Validates all option bounds and cross-property invariants.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when any property is outside its valid range.</exception>
     public void Validate()
     {
         if (ReliefScale < 0) throw new ArgumentOutOfRangeException(nameof(ReliefScale), "Relief scale cannot be negative.");

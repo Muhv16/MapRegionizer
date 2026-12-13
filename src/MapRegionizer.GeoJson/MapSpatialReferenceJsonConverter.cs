@@ -7,6 +7,7 @@ namespace MapRegionizer.GeoJson;
 /// <summary>Serializes a complete spatial reference without relying on computed coverage aliases.</summary>
 public sealed class MapSpatialReferenceJsonConverter : JsonConverter<MapSpatialReference>
 {
+    /// <inheritdoc />
     public override MapSpatialReference Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
         var document = JsonSerializer.Deserialize<SpatialReferenceDocument>(ref reader, options)
@@ -16,6 +17,7 @@ public sealed class MapSpatialReferenceJsonConverter : JsonConverter<MapSpatialR
         return reference;
     }
 
+    /// <inheritdoc />
     public override void Write(Utf8JsonWriter writer, MapSpatialReference value, JsonSerializerOptions options)
     {
         ArgumentNullException.ThrowIfNull(value);

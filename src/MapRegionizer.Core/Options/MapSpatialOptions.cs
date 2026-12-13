@@ -8,18 +8,25 @@ namespace MapRegionizer.Core.Options;
 /// <summary>Generation-time spatial semantics. Output coordinate choices are separate.</summary>
 public sealed record MapSpatialOptions
 {
+    /// <summary>Planetary surface geometry model (spherical or planar). Defaults to <see cref="WorldModelDescriptor.Spherical"/>.</summary>
     public WorldModelDescriptor WorldModel { get; init; } = WorldModelDescriptor.Spherical();
+    /// <summary>Geographic extent (global or regional bounds) represented by the grid. Defaults to <see cref="MapCoverage.Global"/>.</summary>
     public MapCoverage Coverage { get; init; } = MapCoverage.Global();
+    /// <summary>Mapping between raster cell indices and geographic coordinates. Defaults to <see cref="GridMappingKind.Equirectangular"/>.</summary>
     public GridMappingKind GridMapping { get; init; } = GridMappingKind.Equirectangular;
+    /// <summary>Edge-wrapping topology of the raster grid. Defaults to <see cref="GridTopologyKind.CylindricalX"/>; regional coverage without legacy compatibility requires open X edges.</summary>
     public GridTopologyKind Topology { get; init; } = GridTopologyKind.CylindricalX;
+    /// <summary>Canonical map units per raster cell (must be finite and &gt; 0). Defaults to <c>1.0</c>.</summary>
     public double UnitsPerCell { get; init; } = 1.0;
     /// <summary>
     /// Requires Web Mercator sampling cells to have equal projected X/Y size.
     /// The check is applied when grid dimensions are known.
     /// </summary>
     public bool PreserveProjectedCellAspectRatio { get; init; } = true;
+    /// <summary>Historical behavior profile preserving pre-spatial-refactor semantics where requested. Defaults to <see cref="LegacyCompatibilityProfile.None"/>.</summary>
     public LegacyCompatibilityProfile LegacyCompatibility { get; init; } = LegacyCompatibilityProfile.None;
 
+    /// <summary>Obsolete alias for <see cref="UnitsPerCell"/>.</summary>
     [Obsolete("Use UnitsPerCell. This alias is retained for legacy configuration compatibility.")]
     public double PixelSize
     {
@@ -27,11 +34,13 @@ public sealed record MapSpatialOptions
         init => UnitsPerCell = value;
     }
 
+    /// <summary>Creates the historical default spatial configuration (<see cref="LegacyCompatibilityProfile.EquirectangularWorld"/>).</summary>
     public static MapSpatialOptions LegacyDefault() => new()
     {
         LegacyCompatibility = LegacyCompatibilityProfile.EquirectangularWorld
     };
 
+    /// <summary>Translates an obsolete <see cref="MapProjectionMode"/> and cell scale into explicit <see cref="MapSpatialOptions"/>.</summary>
     public static MapSpatialOptions FromLegacy(MapProjectionMode projectionMode, double unitsPerCell = 1.0) =>
         projectionMode switch
         {
@@ -62,6 +71,7 @@ public sealed record MapSpatialOptions
             _ => throw new ArgumentOutOfRangeException(nameof(projectionMode), projectionMode, "Unknown legacy projection mode.")
         };
 
+    /// <summary>Validates cell scale, descriptors, Web Mercator latitude bounds, and regional topology invariants.</summary>
     public void Validate()
     {
         if (!double.IsFinite(UnitsPerCell) || UnitsPerCell <= 0)

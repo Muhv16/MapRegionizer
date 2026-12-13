@@ -5,6 +5,11 @@ using MapRegionizer.Core.Regions;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
+/// <summary>
+/// Applies organic boundary distortion to shared interior borders of <see cref="MapDataKeys.RawRegions"/> when
+/// <see cref="Options.BoundaryDistortionOptions.Enabled"/> is <see langword="true"/>, producing
+/// <see cref="MapDataKeys.Regions"/> while preserving landmass coverage and topology.
+/// </summary>
 public sealed class DistortRegionBoundariesStage : IMapGenerationStage
 {
     private static readonly IReadOnlyList<DistortionAttempt> DistortionAttempts =
@@ -16,10 +21,14 @@ public sealed class DistortRegionBoundariesStage : IMapGenerationStage
         new(.0625, .25)
     ];
 
+    /// <inheritdoc />
     public string Id => MapStageIds.DistortRegionBoundaries;
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey> { MapDataKeys.Landmasses, MapDataKeys.RawRegions };
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey> { MapDataKeys.Regions };
 
+    /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
         RegionGeometryContract.EnsureSatisfied(context.Landmasses, context.RawRegions, "RawRegions before boundary distortion");

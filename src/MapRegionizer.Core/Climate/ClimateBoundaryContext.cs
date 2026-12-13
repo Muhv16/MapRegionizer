@@ -10,20 +10,35 @@ namespace MapRegionizer.Core.Climate;
 /// </summary>
 public interface IClimateBoundaryContext
 {
+    /// <summary>Returns the incoming atmospheric moisture advected across the upwind window boundary.</summary>
+    /// <param name="worldX">World-grid X coordinate of the exterior boundary cell.</param>
+    /// <param name="worldY">World-grid Y coordinate of the exterior boundary cell.</param>
+    /// <param name="latitudeDegrees">Geographic latitude of the row in degrees (<c>[-90, 90]</c>).</param>
+    /// <returns>Finite, non-negative incoming moisture value (typically in <c>[0, 1]</c>).</returns>
     double GetIncomingMoisture(int worldX, int worldY, double latitudeDegrees);
+    /// <summary>Returns the terrain elevation in meters for an exterior upwind cell used to compute boundary slope.</summary>
+    /// <param name="worldX">World-grid X coordinate outside the window.</param>
+    /// <param name="worldY">World-grid Y coordinate outside the window.</param>
+    /// <returns>External elevation in meters.</returns>
     double GetExternalElevation(int worldX, int worldY) => 0.0;
+    /// <summary>Returns whether an exterior upwind cell supplies oceanic or large-water evaporation influence.</summary>
+    /// <param name="worldX">World-grid X coordinate outside the window.</param>
+    /// <param name="worldY">World-grid Y coordinate outside the window.</param>
+    /// <returns><see langword="true"/> if exterior water contributes moisture at the boundary; otherwise <see langword="false"/>.</returns>
     bool GetExternalWaterInfluence(int worldX, int worldY) => false;
 }
 
 /// <summary>Explicit isolated policy: a local raster starts each upwind row dry.</summary>
 public sealed class IsolatedClimateBoundaryContext : IClimateBoundaryContext
 {
+    /// <summary>Gets the shared singleton instance of <see cref="IsolatedClimateBoundaryContext"/>.</summary>
     public static IsolatedClimateBoundaryContext Instance { get; } = new();
 
     private IsolatedClimateBoundaryContext()
     {
     }
 
+    /// <inheritdoc />
     public double GetIncomingMoisture(int worldX, int worldY, double latitudeDegrees) => 0.0;
 }
 
@@ -34,13 +49,17 @@ public sealed class IsolatedClimateBoundaryContext : IClimateBoundaryContext
 /// </summary>
 public sealed class AnalyticalClimateBoundaryContext : IClimateBoundaryContext
 {
+    /// <summary>Initializes an analytical climate boundary seeded by <paramref name="worldSeed"/>.</summary>
+    /// <param name="worldSeed">Deterministic world seed.</param>
     public AnalyticalClimateBoundaryContext(int worldSeed)
     {
         WorldSeed = worldSeed;
     }
 
+    /// <summary>Gets the deterministic world seed used to evaluate boundary fields.</summary>
     public int WorldSeed { get; }
 
+    /// <inheritdoc />
     public double GetIncomingMoisture(int worldX, int worldY, double latitudeDegrees)
     {
         var variation = StableHash.Unit(WorldSeed, worldX, worldY, 0xC11A);
@@ -48,9 +67,11 @@ public sealed class AnalyticalClimateBoundaryContext : IClimateBoundaryContext
         return Math.Clamp((0.34 + variation * 0.46) * latitudeFactor, 0.0, 1.0);
     }
 
+    /// <inheritdoc />
     public double GetExternalElevation(int worldX, int worldY) =>
         (StableHash.Unit(WorldSeed, worldX, worldY, 0xE1E) - 0.5) * 1200.0;
 
+    /// <inheritdoc />
     public bool GetExternalWaterInfluence(int worldX, int worldY) =>
         StableHash.Unit(WorldSeed, worldX / 8, worldY / 8, 0xA7E) > 0.58;
 }
@@ -58,15 +79,25 @@ public sealed class AnalyticalClimateBoundaryContext : IClimateBoundaryContext
 /// <summary>World-level climate identity and its boundary provider.</summary>
 public sealed record ClimateWorldContext
 {
+    /// <summary>Initializes a <see cref="ClimateWorldContext"/> with an optional explicit boundary provider.</summary>
+    /// <param name="worldSeed">Deterministic world seed.</param>
+    /// <param name="boundary">Optional boundary provider; defaults to <see cref="AnalyticalClimateBoundaryContext"/> when <see langword="null"/>.</param>
     public ClimateWorldContext(int worldSeed, IClimateBoundaryContext? boundary = null)
     {
         WorldSeed = worldSeed;
         Boundary = boundary ?? new AnalyticalClimateBoundaryContext(worldSeed);
     }
 
+    /// <summary>Gets the deterministic world seed.</summary>
     public int WorldSeed { get; }
+    /// <summary>Gets the boundary context supplying exterior climate conditions.</summary>
     public IClimateBoundaryContext Boundary { get; }
 
+    /// <summary>Creates a <see cref="ClimateWorldContext"/> matching the requested <see cref="WorldContextMode"/>.</summary>
+    /// <param name="worldSeed">Deterministic world seed.</param>
+    /// <param name="mode">World-context mode determining the default boundary when <paramref name="boundary"/> is <see langword="null"/>.</param>
+    /// <param name="boundary">Explicit boundary provider; required when <paramref name="mode"/> is <see cref="WorldContextMode.Custom"/>.</param>
+    /// <returns>A configured <see cref="ClimateWorldContext"/>.</returns>
     public static ClimateWorldContext Create(int worldSeed, WorldContextMode mode, IClimateBoundaryContext? boundary = null)
     {
         if (boundary is not null)
@@ -83,6 +114,11 @@ public sealed record ClimateWorldContext
         };
     }
 
+    /// <summary>Creates a <see cref="ClimateWorldContext"/> using the legacy <see cref="RegionalGenerationMode"/> enum.</summary>
+    /// <param name="worldSeed">Deterministic world seed.</param>
+    /// <param name="mode">Legacy regional generation mode.</param>
+    /// <param name="boundary">Optional explicit boundary provider.</param>
+    /// <returns>A configured <see cref="ClimateWorldContext"/>.</returns>
     [Obsolete("Use WorldContextMode.")]
     public static ClimateWorldContext Create(int worldSeed, RegionalGenerationMode mode, IClimateBoundaryContext? boundary = null)
     {

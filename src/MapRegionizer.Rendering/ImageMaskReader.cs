@@ -4,8 +4,18 @@ using SixLabors.ImageSharp.PixelFormats;
 
 namespace MapRegionizer.Rendering;
 
+/// <summary>
+/// Decodes raster images and raw RGBA32 buffers into <see cref="MapMask"/> instances.
+/// Pixels with <c>R &gt;= 250</c>, <c>G &gt;= 250</c>, <c>B &gt;= 250</c>, and <c>A &gt; 0</c> (near-white opaque
+/// pixels) are treated as land; all other pixels are treated as water.
+/// </summary>
 public static class ImageMaskReader
 {
+    /// <summary>
+    /// Reads an image file into a <see cref="MapMask"/> with origin <c>(0, 0)</c>.
+    /// </summary>
+    /// <param name="filePath">Path to the mask image file.</param>
+    /// <returns>The decoded land/water mask.</returns>
     public static MapMask Read(string filePath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
@@ -26,6 +36,11 @@ public static class ImageMaskReader
         return ReadImageSharpAt(image, originX, originY);
     }
 
+    /// <summary>
+    /// Reads an encoded image stream into a <see cref="MapMask"/> with origin <c>(0, 0)</c>.
+    /// </summary>
+    /// <param name="stream">Readable stream containing an encoded image (for example, PNG).</param>
+    /// <returns>The decoded land/water mask.</returns>
     public static MapMask Read(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -41,6 +56,14 @@ public static class ImageMaskReader
         return ReadImageSharpAt(image, originX, originY);
     }
 
+    /// <summary>
+    /// Reads a tightly packed RGBA32 pixel buffer (<c>width * height * 4</c> bytes) into a <see cref="MapMask"/>
+    /// with origin <c>(0, 0)</c>.
+    /// </summary>
+    /// <param name="width">Image width in pixels (must be &gt; 0).</param>
+    /// <param name="height">Image height in pixels (must be &gt; 0).</param>
+    /// <param name="rgba32Pixels">Tightly packed RGBA32 pixel bytes in row-major order.</param>
+    /// <returns>The decoded land/water mask.</returns>
     public static MapMask ReadRgba32(int width, int height, ReadOnlySpan<byte> rgba32Pixels)
     {
         ValidateRgba32Buffer(width, height, rgba32Pixels);

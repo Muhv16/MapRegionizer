@@ -3,12 +3,20 @@ using MapRegionizer.Core.Regions;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
+/// <summary>
+/// Partitions each valid landmass into initial Voronoi-based region polygons, producing
+/// <see cref="MapDataKeys.RegionDraft"/>.
+/// </summary>
 public sealed class GenerateRegionsStage : IMapGenerationStage
 {
+    /// <inheritdoc />
     public string Id => MapStageIds.GenerateRegions;
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey> { MapDataKeys.Landmasses };
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey> { MapDataKeys.RegionDraft };
 
+    /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
         if (context.ExternalRegionDraft is not null)

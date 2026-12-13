@@ -12,8 +12,11 @@ namespace MapRegionizer.GeoJson;
 /// </summary>
 public static class ManualMapJson
 {
+    /// <summary>Latest manual-map schema version (<c>"3.0"</c>), including spatial reference and georeferencing calibration data.</summary>
     public const string CurrentSchemaVersion = "3.0";
+    /// <summary>Schema version (<c>"2.0"</c>) that introduced the canonical spatial reference descriptor.</summary>
     public const string SpatialReferenceSchemaVersion = "2.0";
+    /// <summary>Legacy schema version (<c>"1.0"</c>) without a spatial reference descriptor.</summary>
     public const string LegacySchemaVersion = "1.0";
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
@@ -24,6 +27,7 @@ public static class ManualMapJson
         Converters = { new JsonStringEnumConverter(), new MapSpatialReferenceJsonConverter() }
     };
 
+    /// <summary>Serializes a <see cref="ManualMapDraft"/> using the legacy <see cref="LegacySchemaVersion"/> format without a spatial reference.</summary>
     public static string Write(ManualMapDraft draft)
     {
         ArgumentNullException.ThrowIfNull(draft);
@@ -32,9 +36,20 @@ public static class ManualMapJson
         return JsonSerializer.Serialize(CreateDocument(draft, LegacySchemaVersion, null), SerializerOptions);
     }
 
+    /// <summary>Serializes a <see cref="ManualMapDraft"/> and its <see cref="MapSpatialReference"/> using <see cref="CurrentSchemaVersion"/>.</summary>
     public static string Write(ManualMapDraft draft, MapSpatialReference spatialReference)
         => Write(draft, spatialReference, [], null);
 
+    /// <summary>
+    /// Serializes a <see cref="ManualMapDraft"/>, its <see cref="MapSpatialReference"/>, and optional georeferencing
+    /// control points and calibration data using <see cref="CurrentSchemaVersion"/>.
+    /// </summary>
+    /// <param name="draft">The manual-map draft geometry.</param>
+    /// <param name="spatialReference">Canonical spatial reference whose grid dimensions must match <paramref name="draft"/>.</param>
+    /// <param name="controlPoints">Geographic control points used for georeferencing calibration.</param>
+    /// <param name="calibrationParameters">Optional calibration solver parameters.</param>
+    /// <param name="calibrationReport">Optional last calibration result report.</param>
+    /// <returns>The indented JSON project payload.</returns>
     public static string Write(
         ManualMapDraft draft,
         MapSpatialReference spatialReference,
@@ -54,8 +69,16 @@ public static class ManualMapJson
             SerializerOptions);
     }
 
+    /// <summary>Deserializes a manual-map JSON document and returns only its <see cref="ManualMapDraft"/>.</summary>
     public static ManualMapDraft Read(string json) => ReadProject(json).Draft;
 
+    /// <summary>
+    /// Deserializes a versioned manual-map JSON document (<c>1.0</c>, <c>2.0</c>, or <c>3.0</c>) into a
+    /// <see cref="ManualMapProject"/>.
+    /// </summary>
+    /// <param name="json">JSON document contents.</param>
+    /// <returns>The parsed <see cref="ManualMapProject"/>.</returns>
+    /// <exception cref="ArgumentException">Thrown when the JSON is empty, uses an unsupported schema version, or has invalid grid/spatial metadata.</exception>
     public static ManualMapProject ReadProject(string json)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
@@ -102,15 +125,18 @@ public static class ManualMapJson
             document.CalibrationReport);
     }
 
+    /// <summary>Saves a <see cref="ManualMapDraft"/> to <paramref name="path"/> using the legacy <see cref="LegacySchemaVersion"/> format.</summary>
     public static void Save(string path, ManualMapDraft draft)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         File.WriteAllText(path, Write(draft));
     }
 
+    /// <summary>Saves a <see cref="ManualMapDraft"/> and its <see cref="MapSpatialReference"/> to <paramref name="path"/>.</summary>
     public static void Save(string path, ManualMapDraft draft, MapSpatialReference spatialReference)
         => Save(path, draft, spatialReference, [], null);
 
+    /// <summary>Saves a <see cref="ManualMapDraft"/>, its <see cref="MapSpatialReference"/>, and georeferencing calibration data to <paramref name="path"/>.</summary>
     public static void Save(
         string path,
         ManualMapDraft draft,
@@ -123,12 +149,14 @@ public static class ManualMapJson
         File.WriteAllText(path, Write(draft, spatialReference, controlPoints, calibrationParameters, calibrationReport));
     }
 
+    /// <summary>Loads a manual-map JSON file from <paramref name="path"/> and returns its <see cref="ManualMapDraft"/>.</summary>
     public static ManualMapDraft Load(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         return Read(File.ReadAllText(path));
     }
 
+    /// <summary>Loads a versioned manual-map JSON file from <paramref name="path"/> into a <see cref="ManualMapProject"/>.</summary>
     public static ManualMapProject LoadProject(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -267,6 +295,16 @@ public static class ManualMapJson
     }
 }
 
+/// <summary>
+/// Deserialized manual-map project containing draft geometry, optional spatial reference, schema version, and
+/// georeferencing calibration data.
+/// </summary>
+/// <param name="Draft">Editable vertex/face manual-map draft.</param>
+/// <param name="SpatialReference">Canonical spatial reference, or <see langword="null"/> for schema <c>1.0</c> files.</param>
+/// <param name="SchemaVersion">Schema version string read from the document.</param>
+/// <param name="ControlPoints">Optional geographic control points for calibration.</param>
+/// <param name="CalibrationParameters">Optional calibration solver parameters.</param>
+/// <param name="CalibrationReport">Optional last calibration solver result.</param>
 public sealed record ManualMapProject(
     ManualMapDraft Draft,
     MapSpatialReference? SpatialReference,
@@ -275,5 +313,6 @@ public sealed record ManualMapProject(
     GeographicCalibrationParameters? CalibrationParameters = null,
     GeographicCalibrationResult? CalibrationReport = null)
 {
+    /// <summary>Gets whether the project includes a <see cref="SpatialReference"/>.</summary>
     public bool HasSpatialReference => SpatialReference is not null;
 }

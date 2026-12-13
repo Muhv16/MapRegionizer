@@ -2,10 +2,16 @@ using MapRegionizer.Core.Terrain;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
+/// <summary>
+/// Synthesizes land elevation and ocean bathymetry from tectonic layers and water-body topology, producing
+/// <see cref="MapDataKeys.BaseTerrain"/> prior to lake-level and hydrology adjustments.
+/// </summary>
 public sealed class GenerateElevationStage : IMapGenerationStage
 {
+    /// <inheritdoc />
     public string Id => MapStageIds.GenerateElevation;
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Mask,
@@ -20,8 +26,10 @@ public sealed class GenerateElevationStage : IMapGenerationStage
         MapDataKeys.TectonicWorldContext
     };
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey> { MapDataKeys.BaseTerrain };
 
+    /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
         var crustFields = context.CrustFields ?? throw new InvalidOperationException("Crust fields are required.");

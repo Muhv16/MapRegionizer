@@ -3,10 +3,16 @@ using MapRegionizer.Core.Domain;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
+/// <summary>
+/// Partitions the grid into tectonic plate domains with velocities and physical properties, producing
+/// <see cref="MapDataKeys.PlateDomains"/>.
+/// </summary>
 public sealed class GeneratePlateDomainsStage : IMapGenerationStage, ISpatialBoundaryAwareStage
 {
+    /// <inheritdoc />
     public string Id => MapStageIds.GeneratePlateDomains;
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Mask,
@@ -16,10 +22,13 @@ public sealed class GeneratePlateDomainsStage : IMapGenerationStage, ISpatialBou
         MapDataKeys.TectonicWorldContext
     };
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey> { MapDataKeys.PlateDomains };
 
+    /// <inheritdoc />
     public StageBoundaryMetadata BoundaryMetadata => StageBoundaryMetadata.Global();
 
+    /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
         var history = context.TectonicHistory ?? throw new InvalidOperationException("Tectonic history is required.");

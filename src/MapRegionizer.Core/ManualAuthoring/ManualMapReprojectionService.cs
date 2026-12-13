@@ -6,12 +6,26 @@ namespace MapRegionizer.Core.ManualAuthoring;
 /// <summary>Transforms an authoring coordinate directly to geographic coordinates.</summary>
 public interface IManualMapGeoreferenceTransform
 {
+    /// <summary>Transforms a point in authoring map units to normalized geographic coordinates in degrees.</summary>
+    /// <param name="sourceMapPoint">Point in authoring map units.</param>
+    /// <returns>Geographic coordinate with normalized longitude and latitude in degrees.</returns>
     GeoCoordinate ToGeographic(MapPoint sourceMapPoint);
 
     /// <summary>Preserves longitude continuity, including the two sides of a full-world cut.</summary>
+    /// <param name="sourceMapPoint">Point in authoring map units.</param>
+    /// <returns>Geographic coordinate in degrees without wrapping across the full-world cut.</returns>
     GeoCoordinate ToUnwrappedGeographic(MapPoint sourceMapPoint) => ToGeographic(sourceMapPoint);
 }
 
+/// <summary>Input specification for reprojecting a <see cref="ManualMapDraft"/> between spatial references.</summary>
+/// <param name="Draft">Source manual draft to reproject without mutation; its grid dimensions must match <paramref name="SourceReference"/>.</param>
+/// <param name="SourceReference">Spatial reference describing the source draft's coordinate space.</param>
+/// <param name="TargetReference">Destination spatial reference for the reprojected draft.</param>
+/// <param name="SourceLongitudeOffsetDegrees">Finite longitude shift in degrees added to source geographic coordinates before projecting into the target.</param>
+/// <param name="MaxEdgeDeviationInTargetCells">Maximum allowed chord-to-curve deviation in target grid cells before an edge is subdivided.</param>
+/// <param name="MaximumAddedVertices">Upper bound on total vertices inserted by adaptive edge subdivision.</param>
+/// <param name="MaximumSubdivisionDepth">Maximum recursion depth per edge (between 1 and 30 inclusive).</param>
+/// <param name="GeoreferenceTransform">Optional calibrated georeference transform overriding the default source grid-to-geographic mapping.</param>
 public sealed record ManualMapReprojectionRequest(
     ManualMapDraft Draft,
     MapSpatialReference SourceReference,
@@ -22,6 +36,12 @@ public sealed record ManualMapReprojectionRequest(
     int MaximumSubdivisionDepth = 24,
     IManualMapGeoreferenceTransform? GeoreferenceTransform = null);
 
+/// <summary>Diagnostic emitted during manual draft reprojection.</summary>
+/// <param name="Code">Stable machine-readable diagnostic code.</param>
+/// <param name="Message">Human-readable diagnostic description.</param>
+/// <param name="RegionId">Optional identifier of the affected region face.</param>
+/// <param name="VertexId">Optional identifier of the affected vertex.</param>
+/// <param name="IsError">True when the diagnostic caused reprojection to fail.</param>
 public sealed record ManualMapReprojectionDiagnostic(
     string Code,
     string Message,
@@ -29,6 +49,13 @@ public sealed record ManualMapReprojectionDiagnostic(
     int? VertexId = null,
     bool IsError = true);
 
+/// <summary>Outcome of reprojecting a <see cref="ManualMapDraft"/> into a target spatial reference.</summary>
+/// <param name="Draft">Reprojected immutable draft, or <see langword="null"/> when reprojection failed.</param>
+/// <param name="TargetReference">Target spatial reference used for reprojection.</param>
+/// <param name="Diagnostics">Diagnostics collected during validation, coordinate transformation, and finalization.</param>
+/// <param name="AddedVertices">Number of vertices inserted by adaptive edge subdivision.</param>
+/// <param name="IsSuccessful">True when reprojection, target validation, and finalization all succeeded.</param>
+/// <param name="Finalization">Finalized pipeline outputs for the reprojected draft, or <see langword="null"/> on failure.</param>
 public sealed record ManualMapReprojectionResult(
     ManualMapDraft? Draft,
     MapSpatialReference TargetReference,
@@ -49,6 +76,9 @@ public sealed class ManualMapReprojectionService
     private readonly ManualMapDraftValidator _validator;
     private readonly ManualMapDraftFinalizer _finalizer;
 
+    /// <summary>Initializes a reprojection service with optional custom validator and finalizer instances.</summary>
+    /// <param name="validator">Optional draft validator; defaults to a new <see cref="ManualMapDraftValidator"/>.</param>
+    /// <param name="finalizer">Optional draft finalizer; defaults to a new <see cref="ManualMapDraftFinalizer"/>.</param>
     public ManualMapReprojectionService(
         ManualMapDraftValidator? validator = null,
         ManualMapDraftFinalizer? finalizer = null)
@@ -93,6 +123,10 @@ public sealed class ManualMapReprojectionService
         return longitude - LongitudeInterval.Normalize(longitude);
     }
 
+    /// <summary>Reprojects the source draft into the target spatial reference, adaptively subdividing shared edges and validating/finalizing the output.</summary>
+    /// <param name="request">Reprojection parameters and source draft.</param>
+    /// <param name="cancellationToken">Token used to cancel long-running reprojection work.</param>
+    /// <returns>The reprojection result containing the transformed draft and finalization outputs on success, or diagnostics on failure.</returns>
     public ManualMapReprojectionResult Reproject(
         ManualMapReprojectionRequest request,
         CancellationToken cancellationToken = default)

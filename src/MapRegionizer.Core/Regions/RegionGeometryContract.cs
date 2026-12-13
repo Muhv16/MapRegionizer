@@ -11,9 +11,18 @@ namespace MapRegionizer.Core.Regions;
 /// </summary>
 public static class RegionGeometryContract
 {
+    /// <summary>Validates that <paramref name="regions"/> form a valid, non-overlapping, gap-free planar coverage of <paramref name="landmasses"/>.</summary>
+    /// <param name="landmasses">Landmasses that must be covered.</param>
+    /// <param name="regions">Regions to validate against the geometry contract.</param>
+    /// <returns>A list of contract violation messages; empty when the coverage is valid.</returns>
     public static IReadOnlyList<string> Validate(IReadOnlyList<Landmass> landmasses, IReadOnlyList<MapRegion> regions)
         => Validate(landmasses, regions, CancellationToken.None);
 
+    /// <summary>Validates that <paramref name="regions"/> form a valid, non-overlapping, gap-free planar coverage of <paramref name="landmasses"/>.</summary>
+    /// <param name="landmasses">Landmasses that must be covered.</param>
+    /// <param name="regions">Regions to validate against the geometry contract.</param>
+    /// <param name="cancellationToken">Token used to cancel validation.</param>
+    /// <returns>A list of contract violation messages; empty when the coverage is valid.</returns>
     public static IReadOnlyList<string> Validate(
         IReadOnlyList<Landmass> landmasses,
         IReadOnlyList<MapRegion> regions,
@@ -66,6 +75,10 @@ public static class RegionGeometryContract
         return violations;
     }
 
+    /// <summary>Validates the region geometry contract and throws an <see cref="InvalidOperationException"/> if any violation is found.</summary>
+    /// <param name="landmasses">Landmasses that must be covered.</param>
+    /// <param name="regions">Regions to validate.</param>
+    /// <param name="dataName">Descriptive label for the dataset included in the exception message.</param>
     public static void EnsureSatisfied(IReadOnlyList<Landmass> landmasses, IReadOnlyList<MapRegion> regions, string dataName)
     {
         var violations = Validate(landmasses, regions);
@@ -77,6 +90,9 @@ public static class RegionGeometryContract
     /// Returns true only when two regions share a boundary with non-zero length.
     /// A vertex-only touch is not adjacency.
     /// </summary>
+    /// <param name="first">First region geometry.</param>
+    /// <param name="second">Second region geometry.</param>
+    /// <returns><see langword="true"/> if both boundaries share at least one undirected segment; otherwise <see langword="false"/>.</returns>
     public static bool ShareBoundary(Geometry first, Geometry second)
     {
         ArgumentNullException.ThrowIfNull(first);

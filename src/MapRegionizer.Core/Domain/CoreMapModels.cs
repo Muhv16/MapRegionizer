@@ -4,8 +4,13 @@ using NetTopologySuite.Geometries;
 
 namespace MapRegionizer.Core.Domain;
 
+/// <summary>Binary land/water raster mask over a world-aligned <see cref="GridWindow"/> using local cell coordinates.</summary>
 public sealed record MapMask
 {
+    /// <summary>Creates a mask over the origin window <c>[0,0 .. Width,Height)</c>.</summary>
+    /// <param name="Width">Mask width in cells.</param>
+    /// <param name="Height">Mask height in cells.</param>
+    /// <param name="LandPoints">Set of local land cell coordinates within <c>[0, Width) x [0, Height)</c>.</param>
     public MapMask(int Width, int Height, IReadOnlySet<GridPoint> LandPoints)
         : this(GridWindow.FromSize(Width, Height), LandPoints)
     {
@@ -15,6 +20,8 @@ public sealed record MapMask
     /// Creates a mask for a world-aligned window.  Land points are local cell
     /// coordinates in the window (the same convention as the legacy mask).
     /// </summary>
+    /// <param name="Window">World-aligned integer grid window covered by this mask.</param>
+    /// <param name="LandPoints">Set of local land cell coordinates within <c>[0, Window.Width) x [0, Window.Height)</c>.</param>
     public MapMask(GridWindow Window, IReadOnlySet<GridPoint> LandPoints)
     {
         ArgumentNullException.ThrowIfNull(LandPoints);
@@ -27,15 +34,27 @@ public sealed record MapMask
             throw new ArgumentException("Land points must use local coordinates inside the mask window.", nameof(LandPoints));
     }
 
+    /// <summary>Gets the mask width in cells.</summary>
     public int Width { get; init; }
+    /// <summary>Gets the mask height in cells.</summary>
     public int Height { get; init; }
+    /// <summary>Gets the world-aligned integer window represented by this mask.</summary>
     public GridWindow Window { get; }
+    /// <summary>Gets the world-grid X origin of <see cref="Window"/>.</summary>
     public int OriginX => Window.X;
+    /// <summary>Gets the world-grid Y origin of <see cref="Window"/>.</summary>
     public int OriginY => Window.Y;
+    /// <summary>Gets the set of land cells in window-local coordinates.</summary>
     public IReadOnlySet<GridPoint> LandPoints { get; init; }
 
+    /// <summary>Returns whether the given window-local cell coordinate is land.</summary>
+    /// <param name="point">Window-local cell coordinate.</param>
     public bool IsLand(GridPoint point) => LandPoints.Contains(point);
 
+    /// <summary>Deconstructs the mask into its width, height, and local land-point set.</summary>
+    /// <param name="width">Mask width in cells.</param>
+    /// <param name="height">Mask height in cells.</param>
+    /// <param name="landPoints">Window-local land cell coordinates.</param>
     public void Deconstruct(out int width, out int height, out IReadOnlySet<GridPoint> landPoints)
     {
         width = Width;
@@ -43,6 +62,8 @@ public sealed record MapMask
         landPoints = LandPoints;
     }
 
+    /// <summary>Crops this mask to a sub-window contained within <see cref="Window"/>, re-indexing land points locally.</summary>
+    /// <param name="requestedWindow">Target world-aligned sub-window contained by <see cref="Window"/>.</param>
     public MapMask Crop(GridWindow requestedWindow)
     {
         if (!Window.Contains(requestedWindow))
@@ -59,10 +80,31 @@ public sealed record MapMask
     }
 }
 
+/// <summary>Discrete integer cell coordinate in a raster grid.</summary>
+/// <param name="X">Zero-based horizontal cell index.</param>
+/// <param name="Y">Zero-based vertical cell index.</param>
 public readonly record struct GridPoint(int X, int Y);
 
+/// <summary>Immutable aggregate output of the procedural map generation pipeline in canonical <see cref="CoordinateSpaceKind.GridMapUnits"/>.</summary>
 public sealed record GeneratedMap
 {
+    /// <summary>Creates a generated map result with the specified vector layers, optional raster/stage layers, and world context mode.</summary>
+    /// <param name="Bounds">Map extents in canonical map units.</param>
+    /// <param name="Landmasses">Generated landmass polygons and metadata.</param>
+    /// <param name="WaterBodies">Generated water body polygons and metadata.</param>
+    /// <param name="Regions">Generated strategic regions.</param>
+    /// <param name="WorldContextMode">World-context mode used during generation.</param>
+    /// <param name="TectonicPlates">Optional tectonic plate stage output.</param>
+    /// <param name="Elevation">Optional elevation and terrain stage output.</param>
+    /// <param name="WaterBodyTopology">Optional water body topology stage output.</param>
+    /// <param name="WaterSurfaces">Optional water surface elevation/classification stage output.</param>
+    /// <param name="Hydrology">Optional hydrology (rivers/basins) stage output.</param>
+    /// <param name="Climate">Optional climate stage output.</param>
+    /// <param name="RegionRaster">Optional per-cell region ID raster.</param>
+    /// <param name="SpatialReference">Optional canonical spatial reference metadata.</param>
+    /// <param name="RequestedDomain">Optional requested output grid domain.</param>
+    /// <param name="WorkingDomain">Optional working grid domain used during generation.</param>
+    /// <param name="MaritimeZones">Optional hierarchical maritime zone segmentation.</param>
     public GeneratedMap(
         MapBounds Bounds,
         IReadOnlyList<Landmass> Landmasses,
@@ -223,21 +265,37 @@ public sealed record GeneratedMap
     {
     }
 
+    /// <summary>Gets the map extents in canonical map units.</summary>
     public MapBounds Bounds { get; init; }
+    /// <summary>Gets the generated landmass features.</summary>
     public IReadOnlyList<Landmass> Landmasses { get; init; }
+    /// <summary>Gets the generated water body features.</summary>
     public IReadOnlyList<WaterBody> WaterBodies { get; init; }
+    /// <summary>Gets the generated strategic map regions.</summary>
     public IReadOnlyList<MapRegion> Regions { get; init; }
+    /// <summary>Gets the optional tectonic plate map layer.</summary>
     public TectonicPlateMap? TectonicPlates { get; init; }
+    /// <summary>Gets the optional elevation map layer.</summary>
     public ElevationMap? Elevation { get; init; }
+    /// <summary>Gets the optional water body topology layer.</summary>
     public WaterBodyTopology? WaterBodyTopology { get; init; }
+    /// <summary>Gets the optional hierarchical maritime zone map layer.</summary>
     public MaritimeZoneMap? MaritimeZones { get; init; }
+    /// <summary>Gets the optional water surface map layer.</summary>
     public WaterSurfaceMap? WaterSurfaces { get; init; }
+    /// <summary>Gets the optional hydrology map layer.</summary>
     public HydrologyMap? Hydrology { get; init; }
+    /// <summary>Gets the optional climate map layer.</summary>
     public ClimateMap? Climate { get; init; }
+    /// <summary>Gets the optional per-cell region ID raster.</summary>
     public RegionRaster? RegionRaster { get; init; }
+    /// <summary>Gets the optional spatial reference describing the canonical grid and world surface.</summary>
     public MapSpatialReference? SpatialReference { get; init; }
+    /// <summary>Gets the optional requested output domain.</summary>
     public RequestedDomain? RequestedDomain { get; init; }
+    /// <summary>Gets the optional working domain on which spatial stages executed.</summary>
     public WorkingDomain? WorkingDomain { get; init; }
+    /// <summary>Gets the canonical world-context mode used to generate the map.</summary>
     public WorldContextMode WorldContextMode { get; init; }
     internal bool IsLegacyCompatibilityRequest { get; init; }
 
@@ -250,6 +308,7 @@ public sealed record GeneratedMap
     public RegionalGenerationMode GenerationMode => IsLegacyCompatibilityRequest
         ? RegionalGenerationMode.Legacy
         : WorldContextMode.ToRegionalGenerationMode();
+    /// <summary>Alias for <see cref="WorldContextMode"/>.</summary>
     public WorldContextMode ContextMode => WorldContextMode;
 
     /// <summary>Compatibility deconstruction retaining the former mode value.</summary>
@@ -296,6 +355,10 @@ public sealed record GeneratedMap
 /// </summary>
 public sealed record MapBounds
 {
+    /// <summary>Creates map bounds in canonical map units.</summary>
+    /// <param name="Width">Total map width in canonical map units.</param>
+    /// <param name="Height">Total map height in canonical map units.</param>
+    /// <param name="PixelSize">Map units per raster cell (stored in <see cref="UnitsPerCell"/>).</param>
     public MapBounds(double Width, double Height, double PixelSize)
     {
         this.Width = Width;
@@ -303,10 +366,14 @@ public sealed record MapBounds
         UnitsPerCell = PixelSize;
     }
 
+    /// <summary>Gets the total map width in canonical map units.</summary>
     public double Width { get; init; }
+    /// <summary>Gets the total map height in canonical map units.</summary>
     public double Height { get; init; }
+    /// <summary>Gets the canonical map-unit size of a single raster cell.</summary>
     public double UnitsPerCell { get; init; }
 
+    /// <summary>Obsolete alias for <see cref="UnitsPerCell"/>.</summary>
     [Obsolete("Use UnitsPerCell. This alias is retained for compatibility.")]
     public double PixelSize
     {
@@ -314,6 +381,10 @@ public sealed record MapBounds
         init => UnitsPerCell = value;
     }
 
+    /// <summary>Deconstructs the bounds into width, height, and units per cell.</summary>
+    /// <param name="width">Total map width in canonical map units.</param>
+    /// <param name="height">Total map height in canonical map units.</param>
+    /// <param name="unitsPerCell">Map units per raster cell.</param>
     public void Deconstruct(out double width, out double height, out double unitsPerCell)
     {
         width = Width;
@@ -322,14 +393,26 @@ public sealed record MapBounds
     }
 }
 
+/// <summary>Continuous 2D point in canonical map units or a transformed output coordinate space.</summary>
+/// <param name="X">Horizontal coordinate.</param>
+/// <param name="Y">Vertical coordinate.</param>
 public readonly record struct MapPoint(double X, double Y);
 
+/// <summary>A strategic land region belonging to a landmass, with its polygon geometry in canonical map units.</summary>
+/// <param name="Id">Unique region identifier.</param>
+/// <param name="LandmassId">Identifier of the owning landmass.</param>
+/// <param name="Shape">Region polygon geometry in canonical map units.</param>
 public sealed record MapRegion(RegionId Id, LandmassId LandmassId, Polygon Shape);
 
+/// <summary>Row-major raster storing per-cell region IDs (non-positive values indicate non-region cells).</summary>
 public sealed class RegionRaster
 {
     private readonly int[] _regionIds;
 
+    /// <summary>Creates a region raster backed by a row-major array of length <c>width * height</c>.</summary>
+    /// <param name="width">Raster width in cells.</param>
+    /// <param name="height">Raster height in cells.</param>
+    /// <param name="regionIds">Row-major array of region IDs with length <c>width * height</c>.</param>
     public RegionRaster(int width, int height, int[] regionIds)
     {
         var expectedLength = width * height;
@@ -341,18 +424,32 @@ public sealed class RegionRaster
         _regionIds = regionIds;
     }
 
+    /// <summary>Gets the raster width in cells.</summary>
     public int Width { get; }
+    /// <summary>Gets the raster height in cells.</summary>
     public int Height { get; }
 
+    /// <summary>Returns the raw region ID at cell (<paramref name="x"/>, <paramref name="y"/>).</summary>
+    /// <param name="x">Zero-based column index.</param>
+    /// <param name="y">Zero-based row index.</param>
     public int GetRegionId(int x, int y) => _regionIds[y * Width + x];
 
+    /// <summary>Returns the raw region ID at the specified grid cell.</summary>
+    /// <param name="point">Zero-based grid cell coordinate.</param>
     public int GetRegionId(GridPoint point) => GetRegionId(point.X, point.Y);
 
+    /// <summary>Gets a read-only row-major span over all region IDs.</summary>
     public ReadOnlySpan<int> RegionIdsSpan => _regionIds;
 }
 
+/// <summary>Strongly typed identifier for a <see cref="Landmass"/>.</summary>
+/// <param name="Value">Underlying integer identifier.</param>
 public readonly record struct LandmassId(int Value);
 
+/// <summary>Strongly typed identifier for a <see cref="WaterBody"/>.</summary>
+/// <param name="Value">Underlying integer identifier.</param>
 public readonly record struct WaterBodyId(int Value);
 
+/// <summary>Strongly typed identifier for a <see cref="MapRegion"/>.</summary>
+/// <param name="Value">Underlying integer identifier.</param>
 public readonly record struct RegionId(int Value);

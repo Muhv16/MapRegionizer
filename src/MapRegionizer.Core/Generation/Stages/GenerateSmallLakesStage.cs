@@ -5,12 +5,19 @@ using static MapRegionizer.Core.Terrain.HydrologyGridMath;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
+/// <summary>
+/// Synthesizes additional small inland lakes in terrain depressions when
+/// <see cref="Options.ElevationGenerationOptions.GenerateSmallLakes"/> is enabled, producing
+/// <see cref="MapDataKeys.GeneratedLakes"/>.
+/// </summary>
 public sealed class GenerateSmallLakesStage : IMapGenerationStage
 {
     private const int StageSeed = 0x4D524C4B;
 
+    /// <inheritdoc />
     public string Id => MapStageIds.GenerateSmallLakes;
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Mask,
@@ -19,8 +26,10 @@ public sealed class GenerateSmallLakesStage : IMapGenerationStage
         MapDataKeys.SpatialContext
     };
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey> { MapDataKeys.GeneratedLakes };
 
+    /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
         var baseTerrain = context.BaseTerrain ?? throw new InvalidOperationException("Base terrain is required.");

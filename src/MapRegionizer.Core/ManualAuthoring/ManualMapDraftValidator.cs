@@ -15,17 +15,31 @@ public sealed class ManualMapDraftValidator
 {
     private readonly GeometryFactory _geometryFactory;
 
+    /// <summary>Initializes a validator with an optional NetTopologySuite geometry factory.</summary>
+    /// <param name="geometryFactory">Optional geometry factory used to build region polygons.</param>
     public ManualMapDraftValidator(GeometryFactory? geometryFactory = null)
     {
         _geometryFactory = geometryFactory ?? new GeometryFactory();
     }
 
+    /// <summary>Validates <paramref name="draft"/> using a unit-scale planar spatial reference matching the draft grid dimensions.</summary>
+    /// <param name="draft">Manual map draft to validate.</param>
+    /// <returns>Validation diagnostics and constructed polygons for valid region faces.</returns>
     public ManualMapValidationResult Validate(ManualMapDraft draft) =>
         Validate(draft, CreateUnitSpatialReference(draft), CancellationToken.None);
 
+    /// <summary>Validates vertices, rings, bounds, and pairwise overlaps in <paramref name="draft"/> against <paramref name="spatialReference"/>.</summary>
+    /// <param name="draft">Manual map draft to validate.</param>
+    /// <param name="spatialReference">Spatial reference defining the valid map-unit bounds.</param>
+    /// <returns>Validation diagnostics and constructed polygons for valid region faces.</returns>
     public ManualMapValidationResult Validate(ManualMapDraft draft, MapSpatialReference spatialReference)
         => Validate(draft, spatialReference, CancellationToken.None);
 
+    /// <summary>Validates vertices, rings, bounds, and pairwise overlaps in <paramref name="draft"/> against <paramref name="spatialReference"/>.</summary>
+    /// <param name="draft">Manual map draft to validate.</param>
+    /// <param name="spatialReference">Spatial reference defining the valid map-unit bounds.</param>
+    /// <param name="cancellationToken">Token used to cancel validation.</param>
+    /// <returns>Validation diagnostics and constructed polygons for valid region faces.</returns>
     public ManualMapValidationResult Validate(
         ManualMapDraft draft,
         MapSpatialReference spatialReference,

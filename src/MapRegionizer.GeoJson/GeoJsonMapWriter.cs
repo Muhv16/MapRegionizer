@@ -10,6 +10,10 @@ using Newtonsoft.Json.Linq;
 
 namespace MapRegionizer.GeoJson;
 
+/// <summary>
+/// Exports vector layers of a <see cref="GeneratedMap"/> (regions, landmasses, water bodies, and maritime zones)
+/// to GeoJSON strings or files, transforming geometries according to <see cref="MapOutputOptions"/>.
+/// </summary>
 public static class GeoJsonMapWriter
 {
     /// <summary>
@@ -20,6 +24,13 @@ public static class GeoJsonMapWriter
     [Obsolete("Use the overload accepting MapOutputOptions to select and label an output coordinate system.")]
     public static string WriteRegions(GeneratedMap map) => Serialize(map.Regions.Select(r => r.Shape));
 
+    /// <summary>
+    /// Serializes <see cref="GeneratedMap.Regions"/> as a CRS-labelled GeoJSON <c>FeatureCollection</c> transformed
+    /// using <paramref name="options"/>.
+    /// </summary>
+    /// <param name="map">The generated map containing regions.</param>
+    /// <param name="options">Output coordinate system, projection, and antimeridian policy.</param>
+    /// <returns>The serialized GeoJSON string.</returns>
     public static string WriteRegions(GeneratedMap map, MapOutputOptions options) =>
         SerializeWithSpatialReference(map, map.Regions.Select(r => r.Shape), options);
 
@@ -27,6 +38,13 @@ public static class GeoJsonMapWriter
     [Obsolete("Use the overload accepting MapOutputOptions to select and label an output coordinate system.")]
     public static string WriteLandmasses(GeneratedMap map) => Serialize(map.Landmasses.Select(l => l.Shape));
 
+    /// <summary>
+    /// Serializes <see cref="GeneratedMap.Landmasses"/> as a CRS-labelled GeoJSON <c>FeatureCollection</c> transformed
+    /// using <paramref name="options"/>.
+    /// </summary>
+    /// <param name="map">The generated map containing landmasses.</param>
+    /// <param name="options">Output coordinate system, projection, and antimeridian policy.</param>
+    /// <returns>The serialized GeoJSON string.</returns>
     public static string WriteLandmasses(GeneratedMap map, MapOutputOptions options) =>
         SerializeWithSpatialReference(map, map.Landmasses.Select(l => l.Shape), options);
 
@@ -34,30 +52,51 @@ public static class GeoJsonMapWriter
     [Obsolete("Use the overload accepting MapOutputOptions to select and label an output coordinate system.")]
     public static string WriteWaterBodies(GeneratedMap map) => Serialize(map.WaterBodies.Select(w => w.Shape));
 
+    /// <summary>
+    /// Serializes <see cref="GeneratedMap.WaterBodies"/> as a CRS-labelled GeoJSON <c>FeatureCollection</c>
+    /// transformed using <paramref name="options"/>.
+    /// </summary>
+    /// <param name="map">The generated map containing water bodies.</param>
+    /// <param name="options">Output coordinate system, projection, and antimeridian policy.</param>
+    /// <returns>The serialized GeoJSON string.</returns>
     public static string WriteWaterBodies(GeneratedMap map, MapOutputOptions options) =>
         SerializeWithSpatialReference(map, map.WaterBodies.Select(w => w.Shape), options);
 
+    /// <summary>
+    /// Serializes <see cref="GeneratedMap.MaritimeZones"/> as a GeoJSON <c>FeatureCollection</c> via
+    /// <see cref="MaritimeZoneJsonWriter"/>.
+    /// </summary>
+    /// <param name="map">The generated map with maritime zones populated.</param>
+    /// <param name="options">Optional output coordinate system and projection settings.</param>
+    /// <returns>The serialized GeoJSON string.</returns>
     public static string WriteMaritimeZones(GeneratedMap map, MapOutputOptions? options = null) =>
         MaritimeZoneJsonWriter.Write(map, options);
 
+    /// <summary>Legacy canonical GridMapUnits export of regions to <paramref name="filePath"/>.</summary>
     [Obsolete("Use the overload accepting MapOutputOptions to select and label an output coordinate system.")]
     public static void WriteRegionsToFile(GeneratedMap map, string filePath) => File.WriteAllText(filePath, WriteRegions(map));
 
+    /// <summary>Writes <see cref="GeneratedMap.Regions"/> as a CRS-labelled GeoJSON file.</summary>
     public static void WriteRegionsToFile(GeneratedMap map, string filePath, MapOutputOptions options) =>
         File.WriteAllText(filePath, WriteRegions(map, options));
 
+    /// <summary>Legacy canonical GridMapUnits export of landmasses to <paramref name="filePath"/>.</summary>
     [Obsolete("Use the overload accepting MapOutputOptions to select and label an output coordinate system.")]
     public static void WriteLandmassesToFile(GeneratedMap map, string filePath) => File.WriteAllText(filePath, WriteLandmasses(map));
 
+    /// <summary>Writes <see cref="GeneratedMap.Landmasses"/> as a CRS-labelled GeoJSON file.</summary>
     public static void WriteLandmassesToFile(GeneratedMap map, string filePath, MapOutputOptions options) =>
         File.WriteAllText(filePath, WriteLandmasses(map, options));
 
+    /// <summary>Legacy canonical GridMapUnits export of water bodies to <paramref name="filePath"/>.</summary>
     [Obsolete("Use the overload accepting MapOutputOptions to select and label an output coordinate system.")]
     public static void WriteWaterBodiesToFile(GeneratedMap map, string filePath) => File.WriteAllText(filePath, WriteWaterBodies(map));
 
+    /// <summary>Writes <see cref="GeneratedMap.WaterBodies"/> as a CRS-labelled GeoJSON file.</summary>
     public static void WriteWaterBodiesToFile(GeneratedMap map, string filePath, MapOutputOptions options) =>
         File.WriteAllText(filePath, WriteWaterBodies(map, options));
 
+    /// <summary>Writes <see cref="GeneratedMap.MaritimeZones"/> as a GeoJSON file.</summary>
     public static void WriteMaritimeZonesToFile(GeneratedMap map, string filePath, MapOutputOptions? options = null) =>
         MaritimeZoneJsonWriter.WriteToFile(map, filePath, options);
 

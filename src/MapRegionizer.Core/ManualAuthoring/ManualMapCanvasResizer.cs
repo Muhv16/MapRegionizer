@@ -6,6 +6,10 @@ using System.Threading;
 namespace MapRegionizer.Core.ManualAuthoring;
 
 /// <summary>Cell offsets applied to the four edges of a manual map canvas.</summary>
+/// <param name="TopCells">Cells added to (positive) or removed from (negative) the top/north edge.</param>
+/// <param name="BottomCells">Cells added to (positive) or removed from (negative) the bottom/south edge.</param>
+/// <param name="LeftCells">Cells added to (positive) or removed from (negative) the left/west edge.</param>
+/// <param name="RightCells">Cells added to (positive) or removed from (negative) the right/east edge.</param>
 public sealed record ManualCanvasResizeRequest(
     int TopCells,
     int BottomCells,
@@ -13,29 +17,45 @@ public sealed record ManualCanvasResizeRequest(
     int RightCells);
 
 /// <summary>The immutable result of resizing a manual draft and its geography.</summary>
+/// <param name="Draft">New draft with updated grid dimensions and translated vertex coordinates.</param>
+/// <param name="SpatialReference">Updated spatial reference preserving the geographic location of existing vertices.</param>
+/// <param name="Request">Resize request that produced this result.</param>
 public sealed record ManualCanvasResizeResult(
     ManualMapDraft Draft,
     MapSpatialReference SpatialReference,
     ManualCanvasResizeRequest Request);
 
+/// <summary>Stable error codes explaining why a <see cref="ManualCanvasResizeRequest"/> was rejected.</summary>
 public enum ManualCanvasResizeErrorCode
 {
+    /// <summary>The current or resulting spatial reference failed validation.</summary>
     InvalidSpatialReference,
+    /// <summary>The draft grid dimensions do not match the spatial reference grid dimensions.</summary>
     GridSizeMismatch,
+    /// <summary>The resulting canvas width or height is non-positive or exceeds <see cref="int.MaxValue"/>.</summary>
     InvalidDimensions,
+    /// <summary>The resulting canvas exceeds <see cref="ManualMapCanvasResizer.MaximumGridDimension"/> or <see cref="ManualMapCanvasResizer.MaximumGridCellCount"/>.</summary>
     GridSizeLimitExceeded,
+    /// <summary>Horizontal resizing was requested on a global 360-degree map.</summary>
     GlobalLongitudeResizeUnsupported,
+    /// <summary>The resulting regional longitude span is non-positive, non-finite, or exceeds 360 degrees.</summary>
     LongitudeCoverageOutOfRange,
+    /// <summary>The resulting latitude bounds exceed the valid range for the configured grid projection.</summary>
     LatitudeCoverageOutOfRange,
+    /// <summary>Shrinking the canvas would place an existing vertex outside the new canvas bounds.</summary>
     VertexOutsideNewCanvas
 }
 
 /// <summary>A rejected resize with a stable diagnostic code and user-readable message.</summary>
 public sealed class ManualCanvasResizeException : InvalidOperationException
 {
+    /// <summary>Initializes the exception with a stable resize error code and descriptive message.</summary>
+    /// <param name="code">Stable reason the resize request was rejected.</param>
+    /// <param name="message">User-readable explanation of the rejection.</param>
     public ManualCanvasResizeException(ManualCanvasResizeErrorCode code, string message)
         : base(message) => Code = code;
 
+    /// <summary>Stable error code identifying why the canvas resize was rejected.</summary>
     public ManualCanvasResizeErrorCode Code { get; }
 }
 
@@ -49,15 +69,28 @@ public sealed class ManualMapCanvasResizer
     // Keep dimensions below the sizes at which editor geometry and the
     // downstream raster stages become impractical. The product is checked in
     // 64-bit arithmetic before any new state is allocated.
+    /// <summary>Maximum allowed canvas width or height in grid cells.</summary>
     public const int MaximumGridDimension = 100_000;
+    /// <summary>Maximum allowed total grid cell count (<c>width * height</c>).</summary>
     public const long MaximumGridCellCount = 100_000_000;
 
+    /// <summary>Resizes the canvas and translates existing vertices so their geographic positions remain unchanged.</summary>
+    /// <param name="draft">Source manual draft to resize without mutation.</param>
+    /// <param name="spatialReference">Spatial reference matching <paramref name="draft"/>.</param>
+    /// <param name="request">Per-edge cell offsets to apply.</param>
+    /// <returns>The resized draft and updated spatial reference.</returns>
     public ManualCanvasResizeResult Resize(
         ManualMapDraft draft,
         MapSpatialReference spatialReference,
         ManualCanvasResizeRequest request) =>
         Resize(draft, spatialReference, request, CancellationToken.None);
 
+    /// <summary>Resizes the canvas and translates existing vertices so their geographic positions remain unchanged.</summary>
+    /// <param name="draft">Source manual draft to resize without mutation.</param>
+    /// <param name="spatialReference">Spatial reference matching <paramref name="draft"/>.</param>
+    /// <param name="request">Per-edge cell offsets to apply.</param>
+    /// <param name="cancellationToken">Token used to cancel vertex translation.</param>
+    /// <returns>The resized draft and updated spatial reference.</returns>
     public ManualCanvasResizeResult Resize(
         ManualMapDraft draft,
         MapSpatialReference spatialReference,

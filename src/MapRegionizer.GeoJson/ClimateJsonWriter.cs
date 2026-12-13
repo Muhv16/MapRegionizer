@@ -6,8 +6,30 @@ using MapRegionizer.Core.Domain;
 
 namespace MapRegionizer.GeoJson;
 
+/// <summary>
+/// Serializes <see cref="ClimateMap"/> raster fields and aggregate statistics to a compact run-length-encoded JSON format.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Each raster layer is serialized as an array of row strings (<c>Height</c> rows from top to bottom) using
+/// comma-separated <c>&lt;code&gt;x&lt;count&gt;</c> runs. Normalized <c>[0, 1]</c> fields are quantized to integers in
+/// <c>[0, 1000]</c>, while temperatures are rounded to integer degrees Celsius.
+/// </para>
+/// <para>
+/// <see cref="ClimateJsonExportMode.Summary"/> emits core classification, temperature, moisture, habitability, and
+/// agricultural fields; <see cref="ClimateJsonExportMode.Diagnostic"/> additionally includes seasonal temperatures,
+/// precipitation, rain shadow, monsoon, river-valley, wetland, snow, mountain, and ice fields.
+/// </para>
+/// </remarks>
 public static class ClimateJsonWriter
 {
+    /// <summary>
+    /// Serializes a <see cref="ClimateMap"/> to JSON.
+    /// </summary>
+    /// <param name="climate">The climate map to serialize.</param>
+    /// <param name="options">Optional export mode and formatting settings. Defaults to <see cref="ClimateJsonExportMode.Summary"/>.</param>
+    /// <returns>The serialized JSON payload.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="climate"/> is <see langword="null"/>.</exception>
     public static string Write(ClimateMap climate, ClimateJsonExportOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(climate);
@@ -15,6 +37,14 @@ public static class ClimateJsonWriter
         return JsonSerializer.Serialize(ToDto(climate, options), CreateSerializerOptions(options));
     }
 
+    /// <summary>
+    /// Serializes the <see cref="GeneratedMap.Climate"/> layer of <paramref name="map"/> to JSON.
+    /// </summary>
+    /// <param name="map">The generated map containing climate data.</param>
+    /// <param name="options">Optional export mode and formatting settings.</param>
+    /// <returns>The serialized JSON payload.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="map"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when <see cref="GeneratedMap.Climate"/> is <see langword="null"/>.</exception>
     public static string Write(GeneratedMap map, ClimateJsonExportOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(map);
@@ -24,9 +54,22 @@ public static class ClimateJsonWriter
         return Write(map.Climate, options);
     }
 
+    /// <summary>
+    /// Writes a serialized <see cref="ClimateMap"/> JSON payload to <paramref name="filePath"/>.
+    /// </summary>
+    /// <param name="climate">The climate map to serialize.</param>
+    /// <param name="filePath">Destination file path.</param>
+    /// <param name="options">Optional export mode and formatting settings.</param>
     public static void WriteToFile(ClimateMap climate, string filePath, ClimateJsonExportOptions? options = null) =>
         File.WriteAllText(filePath, Write(climate, options));
 
+    /// <summary>
+    /// Writes the serialized <see cref="GeneratedMap.Climate"/> JSON payload of <paramref name="map"/> to <paramref name="filePath"/>.
+    /// </summary>
+    /// <param name="map">The generated map containing climate data.</param>
+    /// <param name="filePath">Destination file path.</param>
+    /// <param name="options">Optional export mode and formatting settings.</param>
+    /// <exception cref="InvalidOperationException">Thrown when <see cref="GeneratedMap.Climate"/> is <see langword="null"/>.</exception>
     public static void WriteToFile(GeneratedMap map, string filePath, ClimateJsonExportOptions? options = null) =>
         File.WriteAllText(filePath, Write(map, options));
 
@@ -321,14 +364,24 @@ public static class ClimateJsonWriter
         IReadOnlyDictionary<string, int> ClimateClassCounts);
 }
 
+/// <summary>
+/// Options controlling <see cref="ClimateJsonWriter"/> output detail and formatting.
+/// </summary>
 public sealed class ClimateJsonExportOptions
 {
+    /// <summary>Controls whether only summary fields or all diagnostic climate fields are exported (default: <see cref="ClimateJsonExportMode.Summary"/>).</summary>
     public ClimateJsonExportMode Mode { get; init; } = ClimateJsonExportMode.Summary;
+    /// <summary>Overrides JSON indentation; when <see langword="null"/>, output is indented only in <see cref="ClimateJsonExportMode.Diagnostic"/> mode.</summary>
     public bool? WriteIndented { get; init; }
 }
 
+/// <summary>
+/// Detail level for <see cref="ClimateJsonWriter"/> exports.
+/// </summary>
 public enum ClimateJsonExportMode
 {
+    /// <summary>Compact export containing summary statistics and primary climate/biome rasters.</summary>
     Summary,
+    /// <summary>Full diagnostic export including all intermediate seasonal, moisture, and overlay rasters.</summary>
     Diagnostic
 }

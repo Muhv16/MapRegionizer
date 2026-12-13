@@ -6,6 +6,16 @@ using MapRegionizer.Core.Spatial;
 namespace MapRegionizer.Core.Tectonics;
 
 /// <summary>Stable latent identity of one automatic tectonic world.</summary>
+/// <param name="Id">Positive 1-based tectonic plate identifier.</param>
+/// <param name="ObjectSeed">Deterministic per-plate seed derived from the world seed.</param>
+/// <param name="WorldSeedPoint">Seed coordinate of the plate on the latent <see cref="TectonicWorldContext.WorldWidth"/> × <see cref="TectonicWorldContext.WorldHeight"/> lattice.</param>
+/// <param name="Motion">Plate drift velocity vector in latent grid units.</param>
+/// <param name="Kind">Crustal classification (continental, oceanic, or mixed).</param>
+/// <param name="Activity">Relative tectonic activity factor.</param>
+/// <param name="Density">Relative lithospheric density factor.</param>
+/// <param name="Thickness">Relative crustal thickness factor.</param>
+/// <param name="MeanOceanicAge">Mean oceanic crust age in millions of years, or <see langword="null"/> for continental plates.</param>
+/// <param name="IsMicroplate"><see langword="true"/> if this plate represents a microplate.</param>
 public sealed record TectonicWorldPlate(
     TectonicPlateId Id,
     int ObjectSeed,
@@ -18,6 +28,12 @@ public sealed record TectonicWorldPlate(
     double? MeanOceanicAge,
     bool IsMicroplate = false);
 
+/// <summary>A world-scale tectonic linear feature (such as a ridge or rift) defined in latent world coordinates.</summary>
+/// <param name="Id">Deterministic identifier of the lineament.</param>
+/// <param name="Kind">Tectonic feature classification.</param>
+/// <param name="WorldPoints">Ordered lattice coordinates tracing the lineament in latent world space.</param>
+/// <param name="Age">Feature age in millions of years.</param>
+/// <param name="Intensity">Normalized tectonic intensity factor.</param>
 public sealed record TectonicWorldLineament(
     int Id,
     TectonicFeatureKind Kind,
@@ -32,7 +48,9 @@ public sealed record TectonicWorldLineament(
 /// </summary>
 public sealed class TectonicWorldContext
 {
+    /// <summary>Width of the fixed cylindrical latent world lattice in cells.</summary>
     public const int WorldWidth = 4096;
+    /// <summary>Height of the fixed cylindrical latent world lattice in cells.</summary>
     public const int WorldHeight = 2048;
 
     // The latent tectonic world has one explicit cylindrical topology. All
@@ -55,6 +73,9 @@ public sealed class TectonicWorldContext
         RiftSystems = riftSystems;
     }
 
+    /// <summary>Initializes a deterministic latent tectonic world from <paramref name="worldSeed"/> and <paramref name="options"/>.</summary>
+    /// <param name="worldSeed">Seed controlling all latent plate, hotspot, and lineament generation.</param>
+    /// <param name="options">Tectonic generation options supplying plate and hotspot counts.</param>
     public TectonicWorldContext(int worldSeed, TectonicPlateGenerationOptions options)
     {
         var generated = Create(worldSeed, options);
@@ -65,13 +86,23 @@ public sealed class TectonicWorldContext
         RiftSystems = generated.RiftSystems;
     }
 
+    /// <summary>Gets the seed used to generate this latent tectonic world.</summary>
     public int WorldSeed { get; }
+    /// <summary>Gets the latent tectonic plates in deterministic identifier order.</summary>
     public IReadOnlyList<TectonicWorldPlate> Plates => _plates;
+    /// <summary>Gets the mantle hotspot coordinates in latent world space.</summary>
     public IReadOnlyList<GridPoint> Hotspots { get; }
+    /// <summary>Gets the macro-scale ridge lineaments in latent world space.</summary>
     public IReadOnlyList<TectonicWorldLineament> MacroLineaments { get; }
+    /// <summary>Gets the continental rift lineaments in latent world space.</summary>
     public IReadOnlyList<TectonicWorldLineament> RiftSystems { get; }
+    /// <summary>Gets the number of latent plates in this world.</summary>
     public int PlateCount => _plates.Count;
 
+    /// <summary>Creates a deterministic <see cref="TectonicWorldContext"/> for the specified seed and options.</summary>
+    /// <param name="worldSeed">Seed controlling latent world generation.</param>
+    /// <param name="options">Tectonic generation options supplying plate and hotspot counts.</param>
+    /// <returns>A newly created <see cref="TectonicWorldContext"/>.</returns>
     public static TectonicWorldContext Create(int worldSeed, TectonicPlateGenerationOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -109,6 +140,10 @@ public sealed class TectonicWorldContext
         return new TectonicWorldContext(worldSeed, plates, hotspots, lineaments, rifts);
     }
 
+    /// <summary>Samples the nearest latent plate at the given world lattice coordinate using cylindrical X wrapping.</summary>
+    /// <param name="worldX">Latent world X coordinate (wrapped modulo <see cref="WorldWidth"/>).</param>
+    /// <param name="worldY">Latent world Y coordinate (clamped to <c>[0, WorldHeight - 1]</c>).</param>
+    /// <returns>The identifier of the nearest <see cref="TectonicWorldPlate"/> (ties broken by lowest ID).</returns>
     public TectonicPlateId SamplePlateId(int worldX, int worldY)
     {
         var x = GridTopologyMath.NormalizeX(WorldTopology, worldX);
@@ -131,8 +166,14 @@ public sealed class TectonicWorldContext
         return best.Id;
     }
 
+    /// <summary>Samples the nearest latent plate at the given world lattice point.</summary>
+    /// <param name="worldPoint">Latent world lattice point.</param>
+    /// <returns>The identifier of the nearest <see cref="TectonicWorldPlate"/>.</returns>
     public TectonicPlateId SamplePlateId(GridPoint worldPoint) => SamplePlateId(worldPoint.X, worldPoint.Y);
 
+    /// <summary>Projects latent world lineaments, hotspots, cratons, and derived events into the local coordinates of <paramref name="window"/>.</summary>
+    /// <param name="window">Latent world grid window to project into.</param>
+    /// <returns>A <see cref="TectonicHistory"/> in window-local coordinates.</returns>
     public TectonicHistory CreateHistory(GridWindow window)
     {
         var lineaments = MacroLineaments.Concat(RiftSystems)

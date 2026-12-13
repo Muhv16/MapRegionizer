@@ -11,6 +11,8 @@ namespace MapRegionizer.Core.ManualAuthoring;
 /// </summary>
 public sealed class ManualMapRasterizer
 {
+    /// <summary>Initializes a rasterizer; <paramref name="geometryFactory"/> is accepted for source compatibility.</summary>
+    /// <param name="geometryFactory">Unused optional geometry factory retained for source compatibility.</param>
     public ManualMapRasterizer(GeometryFactory? geometryFactory = null)
     {
         // Retained for source compatibility; indexed coordinate lookup does
@@ -18,9 +20,18 @@ public sealed class ManualMapRasterizer
         _ = geometryFactory;
     }
 
+    /// <summary>Rasterizes <paramref name="landmasses"/> into a grid <see cref="MapMask"/> by testing whether each cell center is covered by a landmass polygon.</summary>
+    /// <param name="landmasses">Authoritative vector landmasses in map units.</param>
+    /// <param name="spatialReference">Spatial reference defining grid dimensions and units per cell.</param>
+    /// <returns>A <see cref="MapMask"/> whose land cells have centers inside or on the boundary of a landmass.</returns>
     public MapMask Rasterize(IReadOnlyList<Landmass> landmasses, MapSpatialReference spatialReference)
         => Rasterize(landmasses, spatialReference, CancellationToken.None);
 
+    /// <summary>Rasterizes <paramref name="landmasses"/> into a grid <see cref="MapMask"/> by testing whether each cell center is covered by a landmass polygon.</summary>
+    /// <param name="landmasses">Authoritative vector landmasses in map units.</param>
+    /// <param name="spatialReference">Spatial reference defining grid dimensions and units per cell.</param>
+    /// <param name="cancellationToken">Token used to cancel rasterization.</param>
+    /// <returns>A <see cref="MapMask"/> whose land cells have centers inside or on the boundary of a landmass.</returns>
     public MapMask Rasterize(
         IReadOnlyList<Landmass> landmasses,
         MapSpatialReference spatialReference,

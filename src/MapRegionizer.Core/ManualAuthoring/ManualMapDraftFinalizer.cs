@@ -17,6 +17,8 @@ public sealed class ManualMapDraftFinalizer
     private readonly ManualLandmassBuilder _landmassBuilder;
     private readonly ManualMapRasterizer _rasterizer;
 
+    /// <summary>Initializes a finalizer with an optional NetTopologySuite geometry factory.</summary>
+    /// <param name="geometryFactory">Optional geometry factory; defaults to a standard <see cref="GeometryFactory"/>.</param>
     public ManualMapDraftFinalizer(GeometryFactory? geometryFactory = null)
     {
         _geometryFactory = geometryFactory ?? new GeometryFactory();
@@ -25,9 +27,18 @@ public sealed class ManualMapDraftFinalizer
         _rasterizer = new ManualMapRasterizer(_geometryFactory);
     }
 
+    /// <summary>Validates the draft, builds vector landmasses, verifies the region geometry contract, and rasterizes the derived land mask.</summary>
+    /// <param name="draft">Manual draft whose grid dimensions must match <paramref name="spatialReference"/>.</param>
+    /// <param name="spatialReference">Spatial reference defining the map grid and map-unit scale.</param>
+    /// <returns>The finalization result containing derived mask, landmasses, region draft, and diagnostics.</returns>
     public ManualMapFinalizationResult FinalizeDraft(ManualMapDraft draft, MapSpatialReference spatialReference)
         => FinalizeDraft(draft, spatialReference, CancellationToken.None);
 
+    /// <summary>Validates the draft, builds vector landmasses, verifies the region geometry contract, and rasterizes the derived land mask.</summary>
+    /// <param name="draft">Manual draft whose grid dimensions must match <paramref name="spatialReference"/>.</param>
+    /// <param name="spatialReference">Spatial reference defining the map grid and map-unit scale.</param>
+    /// <param name="cancellationToken">Token used to cancel finalization.</param>
+    /// <returns>The finalization result containing derived mask, landmasses, region draft, and diagnostics.</returns>
     public ManualMapFinalizationResult FinalizeDraft(
         ManualMapDraft draft,
         MapSpatialReference spatialReference,
@@ -168,11 +179,17 @@ public sealed class ManualMapFinalizer
 {
     private readonly ManualMapDraftFinalizer _inner;
 
+    /// <summary>Initializes a finalizer alias with an optional NetTopologySuite geometry factory.</summary>
+    /// <param name="geometryFactory">Optional geometry factory forwarded to <see cref="ManualMapDraftFinalizer"/>.</param>
     public ManualMapFinalizer(GeometryFactory? geometryFactory = null)
     {
         _inner = new ManualMapDraftFinalizer(geometryFactory);
     }
 
+    /// <summary>Finalizes <paramref name="draft"/> against <paramref name="spatialReference"/> by delegating to <see cref="ManualMapDraftFinalizer.FinalizeDraft(ManualMapDraft, MapSpatialReference)"/>.</summary>
+    /// <param name="draft">Manual draft whose grid dimensions must match <paramref name="spatialReference"/>.</param>
+    /// <param name="spatialReference">Spatial reference defining the map grid and map-unit scale.</param>
+    /// <returns>The finalization result containing derived mask, landmasses, region draft, and diagnostics.</returns>
     public ManualMapFinalizationResult FinalizeDraft(ManualMapDraft draft, MapSpatialReference spatialReference) =>
         _inner.FinalizeDraft(draft, spatialReference);
 }

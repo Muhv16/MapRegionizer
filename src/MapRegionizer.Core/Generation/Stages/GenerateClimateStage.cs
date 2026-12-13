@@ -2,10 +2,16 @@ using MapRegionizer.Core.Climate;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
+/// <summary>
+/// Generates temperature, moisture, precipitation, habitability, agricultural potential, ice score, and biome
+/// classifications, producing <see cref="MapDataKeys.Climate"/>.
+/// </summary>
 public sealed class GenerateClimateStage : IMapGenerationStage, ISpatialBoundaryAwareStage
 {
+    /// <inheritdoc />
     public string Id => MapStageIds.GenerateClimate;
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Mask,
@@ -18,13 +24,16 @@ public sealed class GenerateClimateStage : IMapGenerationStage, ISpatialBoundary
         MapDataKeys.ClimateBoundaryContext
     };
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Climate
     };
 
+    /// <inheritdoc />
     public StageBoundaryMetadata BoundaryMetadata => StageBoundaryMetadata.Propagating();
 
+    /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
         var elevation = context.Elevation ?? throw new InvalidOperationException("Elevation is required.");

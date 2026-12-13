@@ -11,6 +11,13 @@ namespace MapRegionizer.Core.Regions;
 /// <summary>Creates and verifies the compatibility identity of a portable draft.</summary>
 public static class RegionDraftCompatibility
 {
+    /// <summary>Wraps a <see cref="RegionDraft"/> in a schema v2.0 <see cref="RegionDraftDocument"/> with compatibility fingerprints and spatial metadata.</summary>
+    /// <param name="mask">Source land mask.</param>
+    /// <param name="options">Generation options providing canonical spatial and projection settings.</param>
+    /// <param name="landmasses">Landmasses extracted from <paramref name="mask"/>.</param>
+    /// <param name="draft">Editable region draft to package.</param>
+    /// <param name="applyBoundaryDistortion">Whether boundary distortion should be applied after canonicalization.</param>
+    /// <returns>A new <see cref="RegionDraftDocument"/> bound to the current mask and landmass geometry.</returns>
     public static RegionDraftDocument CreateDocument(
         MapMask mask,
         MapGenerationOptions options,
@@ -35,6 +42,11 @@ public static class RegionDraftCompatibility
             spatial);
     }
 
+    /// <summary>Verifies that a portable draft document matches the current mask, spatial reference, bounds, and landmass geometry.</summary>
+    /// <param name="document">Draft document to validate (schema v1.0 or v2.0).</param>
+    /// <param name="mask">Current source land mask.</param>
+    /// <param name="options">Current generation options.</param>
+    /// <param name="landmasses">Current landmasses extracted from <paramref name="mask"/>.</param>
     public static void EnsureCompatible(
         RegionDraftDocument document,
         MapMask mask,
@@ -73,6 +85,9 @@ public static class RegionDraftCompatibility
     /// coordinate system and output densification policy are not fields of a
     /// <see cref="MapSpatialReference"/> and cannot make a draft incompatible.
     /// </summary>
+    /// <param name="left">First canonical spatial reference to compare.</param>
+    /// <param name="right">Second canonical spatial reference to compare.</param>
+    /// <returns><see langword="true"/> if both references share the same canonical grid, world model, coverage, mapping, and topology.</returns>
     public static bool AreSpatiallyCompatible(MapSpatialReference left, MapSpatialReference right)
     {
         ArgumentNullException.ThrowIfNull(left);
@@ -97,6 +112,9 @@ public static class RegionDraftCompatibility
                left.LegacyCompatibility == right.LegacyCompatibility;
     }
 
+    /// <summary>Computes a deterministic lowercase SHA-256 hex digest of a mask's dimensions and land cells.</summary>
+    /// <param name="mask">Land mask to fingerprint.</param>
+    /// <returns>Lowercase hex-encoded SHA-256 hash.</returns>
     public static string CreateMaskFingerprint(MapMask mask)
     {
         ArgumentNullException.ThrowIfNull(mask);
@@ -115,6 +133,9 @@ public static class RegionDraftCompatibility
         return Hash(builder.ToString());
     }
 
+    /// <summary>Computes a deterministic lowercase SHA-256 hex digest of landmass IDs and polygon vertex coordinates.</summary>
+    /// <param name="landmasses">Landmasses to fingerprint.</param>
+    /// <returns>Lowercase hex-encoded SHA-256 hash.</returns>
     public static string CreateLandmassFingerprint(IEnumerable<Landmass> landmasses)
     {
         ArgumentNullException.ThrowIfNull(landmasses);

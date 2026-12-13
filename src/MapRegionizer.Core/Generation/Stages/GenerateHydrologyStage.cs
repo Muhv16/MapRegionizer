@@ -3,10 +3,16 @@ using MapRegionizer.Core.Terrain;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
+/// <summary>
+/// Generates river networks, tributaries, drainage basins, lake outlets, and deltas over the elevation grid,
+/// producing <see cref="MapDataKeys.Hydrology"/>.
+/// </summary>
 public sealed class GenerateHydrologyStage : IMapGenerationStage, ISpatialBoundaryAwareStage
 {
+    /// <inheritdoc />
     public string Id => MapStageIds.GenerateHydrology;
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Mask,
@@ -19,13 +25,16 @@ public sealed class GenerateHydrologyStage : IMapGenerationStage, ISpatialBounda
         MapDataKeys.HydrologyBoundaryContext
     };
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Hydrology
     };
 
+    /// <inheritdoc />
     public StageBoundaryMetadata BoundaryMetadata => StageBoundaryMetadata.Propagating();
 
+    /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
         var baseElevation = context.PreHydrologyElevation

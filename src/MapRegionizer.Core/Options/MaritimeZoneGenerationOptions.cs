@@ -1,5 +1,9 @@
 namespace MapRegionizer.Core.Options;
 
+/// <summary>
+/// Configuration parameters for two-layer maritime zone segmentation: macro ocean basins
+/// (Layer 1) and nested marginal seas, gulfs, sheltered bays, and straits (Layer 2).
+/// </summary>
 public sealed class MaritimeZoneGenerationOptions
 {
     // --- Layer 1: Macro Ocean Basins (100% oceanic partition) ---
@@ -113,6 +117,7 @@ public sealed class MaritimeZoneGenerationOptions
     /// </summary>
     public int InternalBoundarySmoothingIterations { get; init; } = 2;
 
+    /// <summary>Validates all ratio, enclosure, dimension, and smoothing bounds, throwing <see cref="ArgumentOutOfRangeException"/> on invalid values.</summary>
     public void Validate()
     {
         if (OceanMinContinentAreaRatio < 0 || OceanMinContinentAreaRatio > 0.5)

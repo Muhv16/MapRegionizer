@@ -2,10 +2,16 @@ using MapRegionizer.Core.Tectonics;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
+/// <summary>
+/// Synthesizes tectonic features (ridges, trenches, arcs, rifts, hotspots, islands) and uplift/subsidence/volcanism
+/// scalar fields, producing <see cref="MapDataKeys.TectonicFeatures"/>.
+/// </summary>
 public sealed class GenerateTectonicFeaturesStage : IMapGenerationStage
 {
+    /// <inheritdoc />
     public string Id => MapStageIds.GenerateTectonicFeatures;
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Mask,
@@ -20,8 +26,10 @@ public sealed class GenerateTectonicFeaturesStage : IMapGenerationStage
         MapDataKeys.TectonicWorldContext
     };
 
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey> { MapDataKeys.TectonicFeatures };
 
+    /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
         var history = context.TectonicHistory ?? throw new InvalidOperationException("Tectonic history is required.");

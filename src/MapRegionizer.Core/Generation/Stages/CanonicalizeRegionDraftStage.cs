@@ -5,14 +5,18 @@ namespace MapRegionizer.Core.Generation.Stages;
 /// <summary>Converts the sole selected draft source into the canonical RawRegions branch.</summary>
 public sealed class CanonicalizeRegionDraftStage : IMapGenerationStage
 {
+    /// <inheritdoc />
     public string Id => MapStageIds.CanonicalizeRegionDraft;
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Landmasses,
         MapDataKeys.RegionDraft
     };
+    /// <inheritdoc />
     public IReadOnlySet<MapDataKey> Produces { get; } = new HashSet<MapDataKey> { MapDataKeys.RawRegions };
 
+    /// <inheritdoc />
     public void Execute(MapGenerationContext context)
     {
         if (context.RegionDraft is null)
