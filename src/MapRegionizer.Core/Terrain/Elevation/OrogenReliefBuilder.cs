@@ -213,8 +213,9 @@ internal sealed class OrogenReliefBuilder
         // Foothills and branching spurs extend broadly beyond the main structural spine.
         var maxReachKm = baseHalfWidthKm * 1.85;
 
-        // Build local smoothed tangents, consistent oriented normals, cumulative arclengths, and endpoint tapers.
-        var axisMeta = BuildAxisKinematics(province, metrics, topology, meanCellKm);
+        // Build local smoothed tangents, consistent oriented normals, cumulative arclengths, and physical
+        // water-aware endpoint plunges so belts smoothly descend toward straits and coastlines.
+        var axisMeta = BuildAxisKinematics(province, metrics, topology, isLandLike, context.DistanceToWaterKm, meanCellKm);
 
         queue.Clear();
         visitedCells.Clear();
@@ -498,26 +499,42 @@ internal sealed class OrogenReliefBuilder
                 structuralShape = coreEnvelope * (0.24 + 0.76 * crestBody + summitBoost);
             }
 
-            // Modulate by along-strike massif segmentation, endpoint taper, and transverse mountain pass cuts.
-            var coreRelief = beltAmplitude * structuralShape * massifPresence * (0.52 + 0.48 * meta.Taper) * passAttenuation;
+            // Modulate by along-strike massif segmentation, physical endpoint plunge, and transverse mountain pass cuts.
+            var coreRelief = beltAmplitude * structuralShape * massifPresence * Lerp(0.26, 1.0, meta.Taper) * passAttenuation;
 
             // 6. Cascading foothill & piedmont belt extending broadly beyond the core mountain front.
             var foothillFalloff = SmoothStep(1.0 - uFoot);
             var piedmontNoise = noise.Fbm(x, y, Math.Max(meanCellKm * 3.0, 260.0), unchecked(saltBase ^ 0x2741), octaves: 2);
-            var foothillBelt = foothillFalloff * (0.56 + 0.44 * piedmontNoise) * (0.45 + 0.55 * massifPresence) * (0.55 + 0.45 * meta.Taper);
+            var foothillBelt = foothillFalloff * (0.56 + 0.44 * piedmontNoise) * (0.45 + 0.55 * massifPresence) * Lerp(0.38, 1.0, meta.Taper);
             var foothillRelief = profile.FoothillMeters * activityFactor * reliefMultiplier * foothillBelt * (0.42 + 0.58 * (foldFabric * 0.45 + ridged3D * 0.55));
+
+            // 7. Physical shoreline & strait damping (cell-center offset by 0.5*step so shoreline cells taper
+            //    consistently across 400x200..2048x1024; active Andean arcs climb rapidly over ~115 km while
+            //    collisional belts plunge over ~205 km into coastal foothills instead of ending as sheer strait walls).
+            var distToWaterKm = context.DistanceToWaterKm[idx];
+            var localStepKm = 0.5 * (rows[y].StepXKm + rows[y].StepYKm);
+            var effectiveCoastDistKm = EffectiveCoastDistanceKm(distToWaterKm, localStepKm);
+            var coastRamp = 1.0;
+            if (double.IsFinite(effectiveCoastDistKm))
+            {
+                var (coastWindowKm, coastFloor) = province.Style switch
+                {
+                    OrogenStyle.SubductionArc => (115.0, 0.14),
+                    OrogenStyle.Transpressional => (125.0, 0.12),
+                    OrogenStyle.Collisional when province.Epoch == OrogenicEpoch.Alpine => (205.0, 0.06),
+                    _ => (155.0, 0.08)
+                };
+
+                if (effectiveCoastDistKm < coastWindowKm)
+                {
+                    coastRamp = Lerp(coastFloor, 1.0, SmoothStep(Math.Clamp(effectiveCoastDistKm / coastWindowKm, 0.0, 1.0)));
+                    coreRelief *= coastRamp;
+                    foothillRelief *= Math.Max(coastRamp, Lerp(0.24, 1.0, coastRamp));
+                }
+            }
 
             // Keep foothills subordinate inside the core crest while smoothly carpeting the outer piedmont.
             var totalCellRelief = Math.Max(coreRelief, foothillRelief) + Math.Min(coreRelief, foothillRelief) * 0.22;
-
-            // 7. Gentle shoreline damping on coastal passive edges while letting active Andean coasts climb rapidly.
-            var distToWaterKm = context.DistanceToWaterKm[idx];
-            if (double.IsFinite(distToWaterKm) && distToWaterKm < 110.0)
-            {
-                var coastWindowKm = province.Style == OrogenStyle.SubductionArc ? 45.0 : 90.0;
-                var coastRamp = Lerp(0.28, 1.0, SmoothStep(Math.Clamp(distToWaterKm / coastWindowKm, 0.0, 1.0)));
-                totalCellRelief *= coastRamp;
-            }
 
             // Combine overlapping belts cleanly (smooth dominant + 14% secondary reinforcement avoids spikes at junctions).
             var existingRelief = reliefMeters[idx];
@@ -527,52 +544,73 @@ internal sealed class OrogenReliefBuilder
             }
 
             // 8. High Orogenic Plateaus (Tibet behind wide Alpine collisions; Altiplano behind flat-slab Andean arcs).
+            //    High plateaus require genuine continental interior confinement behind marginal cordilleras and
+            //    never terminate as sheer 3500..4200 m walls directly on a coastline or narrow strait.
             if (hasCollisionalPlateau || hasSubductionPlateau)
             {
                 var localCrustKm = context.CrustFields.GetCrustThicknessKm(x, y);
                 var onOverriding = !province.OverridingPlate.HasValue ||
                                    context.PlateDomains.GetPlate(x, y) == province.OverridingPlate.Value;
+                var landEnclosure = context.LandEnclosure[idx];
 
                 if (hasCollisionalPlateau && isPlateauSide && onOverriding && uRaw <= 1.08)
                 {
-                    var crustScore = localCrustKm > 1.0
-                        ? SmoothStep(Math.Clamp((localCrustKm - 51.0) / 14.0, 0.0, 1.0))
-                        : SmoothStep(Math.Clamp((province.PeakCrustThicknessKm - 56.0) / 14.0, 0.0, 1.0));
+                    var interiorCoastGate = double.IsFinite(effectiveCoastDistKm)
+                        ? SmoothStep(Math.Clamp((effectiveCoastDistKm - 120.0) / 160.0, 0.0, 1.0))
+                        : 1.0;
+                    var interiorEnclosureGate = SmoothStep(Math.Clamp((landEnclosure - 0.50) / 0.25, 0.0, 1.0));
+                    var plateauInteriorGate = interiorCoastGate * interiorEnclosureGate;
 
-                    var plateauFootprint = SmoothStep(Math.Clamp((1.05 - uRaw) / 0.34, 0.0, 1.0)) *
-                                           SmoothStep(Math.Clamp(meta.Taper / 0.55, 0.0, 1.0));
-                    var blend = Math.Clamp(crustScore * plateauFootprint * 0.82 * Math.Min(1.25, plateauScale), 0.0, 0.88);
-                    if (blend > 0.04)
+                    if (plateauInteriorGate > 0.02)
                     {
-                        var undulation = (noise.DomainWarpedFbm(x, y, 560.0, 320.0, 110.0, plateauSalt, octaves: 3) - 0.5) * 2.0;
-                        var targetMeters = Lerp(2750.0, 4200.0, crustScore) + undulation * 240.0;
-                        targetMeters *= Math.Clamp(0.65 + 0.35 * reliefMultiplier, 0.4, 1.45);
-                        if (blend > plateauBlend[idx])
+                        var crustScore = localCrustKm > 1.0
+                            ? SmoothStep(Math.Clamp((localCrustKm - 51.0) / 14.0, 0.0, 1.0))
+                            : SmoothStep(Math.Clamp((province.PeakCrustThicknessKm - 56.0) / 14.0, 0.0, 1.0));
+
+                        var plateauFootprint = SmoothStep(Math.Clamp((1.05 - uRaw) / 0.34, 0.0, 1.0)) *
+                                               SmoothStep(Math.Clamp(meta.Taper / 0.55, 0.0, 1.0));
+                        var blend = Math.Clamp(crustScore * plateauFootprint * plateauInteriorGate * 0.82 * Math.Min(1.25, plateauScale), 0.0, 0.88);
+                        if (blend > 0.04)
                         {
-                            plateauBlend[idx] = blend;
-                            plateauTargetMeters[idx] = targetMeters;
+                            var undulation = (noise.DomainWarpedFbm(x, y, 560.0, 320.0, 110.0, plateauSalt, octaves: 3) - 0.5) * 2.0;
+                            var targetMeters = Lerp(2750.0, 4200.0, crustScore) + undulation * 240.0;
+                            targetMeters *= Math.Clamp(0.65 + 0.35 * reliefMultiplier, 0.4, 1.45);
+                            if (blend > plateauBlend[idx])
+                            {
+                                plateauBlend[idx] = blend;
+                                plateauTargetMeters[idx] = targetMeters;
+                            }
                         }
                     }
                 }
                 else if (hasSubductionPlateau && isPlateauSide && onOverriding && uRaw <= 1.00)
                 {
-                    var shallowSlabScore = Math.Clamp((42.0 - slabDipDegrees) / 22.0, 0.0, 1.0);
-                    var crustScore = localCrustKm > 1.0
-                        ? SmoothStep(Math.Clamp((localCrustKm - 50.0) / 12.0, 0.0, 1.0))
-                        : SmoothStep(Math.Clamp((province.PeakCrustThicknessKm - 55.0) / 10.0, 0.0, 1.0));
-                    var altiplanoScore = Math.Max(shallowSlabScore * 0.85, crustScore * 0.78);
-                    var plateauFootprint = SmoothStep(Math.Clamp((0.98 - uRaw) / 0.32, 0.0, 1.0)) *
-                                           SmoothStep(Math.Clamp(meta.Taper / 0.55, 0.0, 1.0));
-                    var blend = Math.Clamp(altiplanoScore * plateauFootprint * 0.76 * Math.Min(1.25, plateauScale), 0.0, 0.84);
-                    if (blend > 0.04)
+                    var interiorCoastGate = double.IsFinite(effectiveCoastDistKm)
+                        ? SmoothStep(Math.Clamp((effectiveCoastDistKm - 95.0) / 135.0, 0.0, 1.0))
+                        : 1.0;
+                    var interiorEnclosureGate = SmoothStep(Math.Clamp((landEnclosure - 0.45) / 0.25, 0.0, 1.0));
+                    var plateauInteriorGate = interiorCoastGate * interiorEnclosureGate;
+
+                    if (plateauInteriorGate > 0.02)
                     {
-                        var undulation = (noise.DomainWarpedFbm(x, y, 480.0, 280.0, 95.0, plateauSalt, octaves: 3) - 0.5) * 2.0;
-                        var targetMeters = Lerp(2650.0, 3850.0, altiplanoScore) + undulation * 220.0;
-                        targetMeters *= Math.Clamp(0.65 + 0.35 * reliefMultiplier, 0.4, 1.45);
-                        if (blend > plateauBlend[idx])
+                        var shallowSlabScore = Math.Clamp((42.0 - slabDipDegrees) / 22.0, 0.0, 1.0);
+                        var crustScore = localCrustKm > 1.0
+                            ? SmoothStep(Math.Clamp((localCrustKm - 50.0) / 12.0, 0.0, 1.0))
+                            : SmoothStep(Math.Clamp((province.PeakCrustThicknessKm - 55.0) / 10.0, 0.0, 1.0));
+                        var altiplanoScore = Math.Max(shallowSlabScore * 0.85, crustScore * 0.78);
+                        var plateauFootprint = SmoothStep(Math.Clamp((0.98 - uRaw) / 0.32, 0.0, 1.0)) *
+                                               SmoothStep(Math.Clamp(meta.Taper / 0.55, 0.0, 1.0));
+                        var blend = Math.Clamp(altiplanoScore * plateauFootprint * plateauInteriorGate * 0.76 * Math.Min(1.25, plateauScale), 0.0, 0.84);
+                        if (blend > 0.04)
                         {
-                            plateauBlend[idx] = blend;
-                            plateauTargetMeters[idx] = targetMeters;
+                            var undulation = (noise.DomainWarpedFbm(x, y, 480.0, 280.0, 95.0, plateauSalt, octaves: 3) - 0.5) * 2.0;
+                            var targetMeters = Lerp(2650.0, 3850.0, altiplanoScore) + undulation * 220.0;
+                            targetMeters *= Math.Clamp(0.65 + 0.35 * reliefMultiplier, 0.4, 1.45);
+                            if (blend > plateauBlend[idx])
+                            {
+                                plateauBlend[idx] = blend;
+                                plateauTargetMeters[idx] = targetMeters;
+                            }
                         }
                     }
                 }
@@ -580,10 +618,12 @@ internal sealed class OrogenReliefBuilder
 
             // 9. Honest RidgeContinuity, MountainPassPotential, FoothillInfluence, Roughness, and Erosion Protection
             //    spanning ALL orogenic epochs (eliminates the old <= 0.42 cap!).
+            var coastRidgeScale = Lerp(0.30, 1.0, coastRamp);
             var localRidgeSignal = coreEnvelope *
                                    massifPresence *
                                    Math.Clamp(foldFabric * 0.46 + ridged3D * 0.44 + axialBackbone * 0.24, 0.0, 1.0) *
-                                   (0.58 + 0.42 * meta.Taper) *
+                                   Lerp(0.34, 1.0, meta.Taper) *
+                                   coastRidgeScale *
                                    (1.0 - passGate * 0.45);
             var cellRidge = Math.Clamp(localRidgeSignal * profile.MaxRidgeContinuity * Math.Clamp(activityFactor, 0.65, 1.15), 0.0, 1.0);
             if (cellRidge > ridgeContinuity[idx])
@@ -702,15 +742,21 @@ internal sealed class OrogenReliefBuilder
                         if (dKm > localR)
                             continue;
 
-                        // Steep concave-flank stratovolcano profile.
+                        // Steep concave-flank stratovolcano profile with gentle attenuation right at the beach edge
+                        // (preserves tall coastal volcanoes like Kamchatka/Andes/Etna while preventing raw shoreline cliffs).
                         var norm = 1.0 - dKm / localR;
                         var coneProfile = Math.Pow(SmoothStep(norm), 1.65);
-                        var uplift = coneHeightMeters * coneProfile;
+                        var targetStepKm = 0.5 * (rows[target.Y].StepXKm + rows[target.Y].StepYKm);
+                        var targetCoastKm = EffectiveCoastDistanceKm(context.DistanceToWaterKm[tIdx], targetStepKm);
+                        var coneCoastRamp = double.IsFinite(targetCoastKm) && targetCoastKm < 70.0
+                            ? Lerp(0.32, 1.0, SmoothStep(Math.Clamp(targetCoastKm / 70.0, 0.0, 1.0)))
+                            : 1.0;
+                        var uplift = coneHeightMeters * coneProfile * coneCoastRamp;
 
                         reliefMeters[tIdx] += uplift * (0.72 + 0.28 * coneProfile);
-                        ridgeContinuity[tIdx] = Math.Max(ridgeContinuity[tIdx], Math.Clamp(coneProfile * 0.85, 0.0, 1.0));
-                        structuralRoughness[tIdx] = Math.Max(structuralRoughness[tIdx], Math.Clamp(coneProfile * 0.78, 0.0, 1.0));
-                        ridgeProtection[tIdx] = Math.Max(ridgeProtection[tIdx], Math.Clamp(coneProfile * 0.92, 0.0, 0.95));
+                        ridgeContinuity[tIdx] = Math.Max(ridgeContinuity[tIdx], Math.Clamp(coneProfile * coneCoastRamp * 0.85, 0.0, 1.0));
+                        structuralRoughness[tIdx] = Math.Max(structuralRoughness[tIdx], Math.Clamp(coneProfile * coneCoastRamp * 0.78, 0.0, 1.0));
+                        ridgeProtection[tIdx] = Math.Max(ridgeProtection[tIdx], Math.Clamp(coneProfile * coneCoastRamp * 0.92, 0.0, 0.95));
                     }
                 }
             }
@@ -775,18 +821,23 @@ internal sealed class OrogenReliefBuilder
 
     /// <summary>
     /// Computes smoothed physical tangent/normal vectors, cumulative along-strike arclength in km, and
-    /// sub-run endpoint tapers for every point in <see cref="OrogenProvince.AxisPoints"/> without assuming
-    /// the polyline is free of spatial jumps or multiple branches.
+    /// physical-kilometer water-aware endpoint plunges for every point in <see cref="OrogenProvince.AxisPoints"/>.
+    /// Splits contiguous land runs across open-water straits and bays so mountain chains naturally plunge
+    /// toward sea level instead of terminating as abrupt vertical walls on narrow straits or small islands.
     /// </summary>
     private static AxisPointKinematics[] BuildAxisKinematics(
         OrogenProvince province,
         TerrainSpatialMetrics metrics,
         IGridTopology topology,
+        bool[] isLandLike,
+        double[] distanceToWaterKm,
         double meanCellKm)
     {
         var points = province.AxisPoints;
         var count = points.Count;
         var result = new AxisPointKinematics[count];
+        var width = metrics.Width;
+        var height = metrics.Height;
         var rows = metrics.Rows;
         var jumpThresholdKm = Math.Max(meanCellKm * 3.5, 220.0);
 
@@ -795,23 +846,67 @@ internal sealed class OrogenReliefBuilder
         var foreX = province.ForelandDirection?.X ?? 0.0;
         var foreY = province.ForelandDirection?.Y ?? 1.0;
 
-        // Partition AxisPoints into continuous runs so jumps/branches never distort tangent vectors or arclengths.
+        bool IsValidLand(GridPoint p) =>
+            (uint)p.X < (uint)width && (uint)p.Y < (uint)height && isLandLike[p.Y * width + p.X];
+
+        var waterPlungeKm = province.Style == OrogenStyle.SubductionArc ? 155.0 : 250.0;
+        const double interiorTaperKm = 180.0;
+        const double waterEndpointProximityKm = 135.0;
+
+        // Partition AxisPoints into continuous land-only runs split at spatial jumps and water/strait crossings.
         var runStart = 0;
         var runIndex = 0;
         while (runStart < count)
         {
+            while (runStart < count && !IsValidLand(points[runStart]))
+                runStart++;
+            if (runStart >= count)
+                break;
+
             var runEnd = runStart;
-            while (runEnd + 1 < count && metrics.DistanceKm(points[runEnd], points[runEnd + 1]) <= jumpThresholdKm)
+            while (runEnd + 1 < count &&
+                   IsValidLand(points[runEnd + 1]) &&
+                   metrics.DistanceKm(points[runEnd], points[runEnd + 1]) <= jumpThresholdKm &&
+                   !SegmentCrossesWater(points[runEnd], points[runEnd + 1], isLandLike, width, height, topology))
+            {
                 runEnd++;
+            }
 
             var runLen = runEnd - runStart + 1;
-            var arcKm = runIndex * 1150.0; // Deterministic phase offset between separate runs of the same belt.
-            var taperSpan = Math.Max(2.0, Math.Min(10.0, runLen * 0.22));
+            var localArcKm = new double[runLen];
+            for (var k = 1; k < runLen; k++)
+                localArcKm[k] = localArcKm[k - 1] + metrics.DistanceKm(points[runStart + k - 1], points[runStart + k]);
+            var runLengthKm = localArcKm[runLen - 1];
+
+            var startPt = points[runStart];
+            var endPt = points[runEnd];
+            var startStepKm = 0.5 * (rows[startPt.Y].StepXKm + rows[startPt.Y].StepYKm);
+            var endStepKm = 0.5 * (rows[endPt.Y].StepXKm + rows[endPt.Y].StepYKm);
+            var startEffCoastKm = EffectiveCoastDistanceKm(distanceToWaterKm[startPt.Y * width + startPt.X], startStepKm);
+            var endEffCoastKm = EffectiveCoastDistanceKm(distanceToWaterKm[endPt.Y * width + endPt.X], endStepKm);
+
+            var startAtWater =
+                (runStart > 0 && (!IsValidLand(points[runStart - 1]) || SegmentCrossesWater(points[runStart - 1], startPt, isLandLike, width, height, topology))) ||
+                (double.IsFinite(startEffCoastKm) && startEffCoastKm < waterEndpointProximityKm);
+            var endAtWater =
+                (runEnd + 1 < count && (!IsValidLand(points[runEnd + 1]) || SegmentCrossesWater(endPt, points[runEnd + 1], isLandLike, width, height, topology))) ||
+                (double.IsFinite(endEffCoastKm) && endEffCoastKm < waterEndpointProximityKm);
+
+            var startSpanKm = startAtWater
+                ? Math.Max(meanCellKm * 1.4, waterPlungeKm)
+                : Math.Max(meanCellKm * 1.2, Math.Min(interiorTaperKm, Math.Max(meanCellKm * 1.2, runLengthKm * 0.35)));
+            var endSpanKm = endAtWater
+                ? Math.Max(meanCellKm * 1.4, waterPlungeKm)
+                : Math.Max(meanCellKm * 1.2, Math.Min(interiorTaperKm, Math.Max(meanCellKm * 1.2, runLengthKm * 0.35)));
+            var startFloor = startAtWater ? 0.12 : 0.32;
+            var endFloor = endAtWater ? 0.12 : 0.32;
+
+            var baseArcOffsetKm = runIndex * 1150.0; // Deterministic phase offset between separate runs of the same belt.
 
             for (var i = runStart; i <= runEnd; i++)
             {
-                if (i > runStart)
-                    arcKm += metrics.DistanceKm(points[i - 1], points[i]);
+                var k = i - runStart;
+                var arcKm = baseArcOffsetKm + localArcKm[k];
 
                 // Compute smooth local chord tangent across window +-3 points inside the current run.
                 var prevIdx = Math.Max(runStart, i - 3);
@@ -867,10 +962,19 @@ internal sealed class OrogenReliefBuilder
                     ty = -ty;
                 }
 
-                var endDist = Math.Min(i - runStart, runEnd - i);
-                var taper = runLen <= 3
-                    ? 0.85
-                    : 0.32 + 0.68 * SmoothStep(Math.Clamp((endDist + 0.5) / taperSpan, 0.0, 1.0));
+                double taper;
+                if (runLen == 1 && !startAtWater && !endAtWater)
+                {
+                    taper = 0.85;
+                }
+                else
+                {
+                    var distFromStartKm = localArcKm[k];
+                    var distFromEndKm = runLengthKm - distFromStartKm;
+                    var tStart = Lerp(startFloor, 1.0, SmoothStep(Math.Clamp((distFromStartKm + 0.5 * meanCellKm) / startSpanKm, 0.0, 1.0)));
+                    var tEnd = Lerp(endFloor, 1.0, SmoothStep(Math.Clamp((distFromEndKm + 0.5 * meanCellKm) / endSpanKm, 0.0, 1.0)));
+                    taper = Math.Min(tStart, tEnd);
+                }
 
                 result[i] = new AxisPointKinematics(arcKm, tx, ty, nx, ny, taper);
             }
@@ -881,6 +985,41 @@ internal sealed class OrogenReliefBuilder
 
         return result;
     }
+
+    private static bool SegmentCrossesWater(
+        GridPoint a,
+        GridPoint b,
+        bool[] isLandLike,
+        int width,
+        int height,
+        IGridTopology topology)
+    {
+        var dx = GridTopologyMath.WrappedDeltaX(topology, b.X - a.X);
+        var dy = b.Y - a.Y;
+        var steps = Math.Max(Math.Abs(dx), Math.Abs(dy));
+        if (steps <= 1)
+            return false;
+
+        for (var s = 1; s < steps; s++)
+        {
+            var sx = (int)Math.Round(dx * (s / (double)steps));
+            var sy = (int)Math.Round(dy * (s / (double)steps));
+            if (!topology.TryResolve(a, sx, sy, out var mid) ||
+                (uint)mid.X >= (uint)width ||
+                (uint)mid.Y >= (uint)height ||
+                !isLandLike[mid.Y * width + mid.X])
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static double EffectiveCoastDistanceKm(double distToWaterKm, double localStepKm) =>
+        double.IsFinite(distToWaterKm)
+            ? Math.Max(0.0, distToWaterKm - 0.5 * localStepKm)
+            : double.PositiveInfinity;
 
     private static EpochStyleProfile ResolveEpochStyleProfile(OrogenProvince province)
     {

@@ -1041,6 +1041,199 @@ public sealed class ElevationGenerationContractTests
     }
 
     [Fact]
+    public void OrogenReliefBuilderPlungesAcrossStraitsAndGatesHighPlateausInland()
+    {
+        const int width = 320;
+        const int height = 160;
+        var length = width * height;
+
+        // Build two large continents separated by a narrow strait hosting a small island, plus a straight active
+        // western subduction coast:
+        //   Continent A: x in [24..119], y in [24..135]
+        //   Strait 1:    x = 120 (125 km wide, narrower than jumpThresholdKm so water-aware splitting is exercised)
+        //   Island:      x in [121..122], y in [76..84]
+        //   Strait 2:    x = 123
+        //   Continent B: x in [124..220], y in [24..135]
+        var land = new HashSet<GridPoint>();
+        for (var y = 24; y < 136; y++)
+        {
+            for (var x = 24; x < 120; x++)
+                land.Add(new GridPoint(x, y));
+            for (var x = 124; x < 220; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        for (var y = 76; y <= 84; y++)
+        {
+            land.Add(new GridPoint(121, y));
+            land.Add(new GridPoint(122, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var spatial = MapSpatialContext.Create(
+            width,
+            height,
+            new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.SphericalKilometers(6371.0),
+                Topology = GridTopologyKind.CylindricalX
+            });
+
+        var crust = new byte[length];
+        var coastal = new byte[length];
+        var nanField = Enumerable.Repeat(double.NaN, length).ToArray();
+        var crustThickness = new double[length];
+        var lithThickness = new double[length];
+        var plates = new short[length];
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var idx = y * width + x;
+                var isLand = mask.IsLand(new GridPoint(x, y));
+                plates[idx] = x <= 21 ? (short)3 : (y <= 80 ? (short)1 : (short)2);
+                crust[idx] = (byte)(isLand ? CrustKind.Continental : CrustKind.Oceanic);
+
+                if (isLand)
+                {
+                    if (x <= 28)
+                    {
+                        coastal[idx] = (byte)CoastalZoneKind.ActiveMargin;
+                        crustThickness[idx] = 56.0;
+                    }
+                    else if (y is >= 70 and <= 84 && x is >= 50 and <= 190)
+                    {
+                        crustThickness[idx] = 66.0;
+                    }
+                    else
+                    {
+                        crustThickness[idx] = 38.0;
+                    }
+
+                    lithThickness[idx] = 120.0;
+                }
+                else
+                {
+                    crustThickness[idx] = 7.0;
+                    lithThickness[idx] = 75.0;
+                }
+            }
+        }
+
+        // Collisional Alpine belt cutting straight east-west across Continent A -> Strait -> Island -> Strait -> Continent B.
+        var collAxis = Enumerable.Range(56, 128).Select(x => new GridPoint(x, 80)).ToArray();
+        var collProvince = new OrogenProvince(
+            Id: 1,
+            AxisPoints: collAxis,
+            Age: 18.0,
+            Activity: 1.0,
+            MeanScore: 0.95,
+            BaseWidth: 3.0,
+            Style: OrogenStyle.Collisional,
+            Epoch: OrogenicEpoch.Alpine,
+            ExhumationLevel: 0.10,
+            PeakCrustThicknessKm: 68.0,
+            OverridingPlate: new TectonicPlateId(1),
+            ForelandDirection: new GridVector(0.0, 1.0));
+
+        // Active Andean subduction arc hugging the western coast of Continent A (x=25, 1 cell inland from shore x=24).
+        var arcAxis = Enumerable.Range(34, 92).Select(y => new GridPoint(25, y)).ToArray();
+        var arcProvince = new OrogenProvince(
+            Id: 2,
+            AxisPoints: arcAxis,
+            Age: 12.0,
+            Activity: 1.0,
+            MeanScore: 0.92,
+            BaseWidth: 2.5,
+            SourceBoundarySegmentId: 11,
+            Style: OrogenStyle.SubductionArc,
+            Epoch: OrogenicEpoch.Alpine,
+            ExhumationLevel: 0.08,
+            PeakCrustThicknessKm: 58.0,
+            OverridingPlate: new TectonicPlateId(1),
+            ForelandDirection: new GridVector(1.0, 0.0));
+
+        var subSeg = new PlateBoundarySegment(
+            Id: 11,
+            PlateA: new TectonicPlateId(3),
+            PlateB: new TectonicPlateId(1),
+            Points: Enumerable.Range(34, 92).Select(y => new GridPoint(21, y)).ToArray(),
+            Kind: BoundarySegmentKind.Subduction,
+            BoundaryMode: BoundaryMode.OceanContinentSubduction,
+            Convergence: 1.0,
+            Divergence: 0.0,
+            Shear: 0.1,
+            Activity: 1.0,
+            MeanOceanicAge: 80.0,
+            SubductingOceanicAge: 80.0,
+            SubductingPlate: new TectonicPlateId(3),
+            OverridingPlate: new TectonicPlateId(1),
+            SlabDipDegrees: 32.0,
+            VolcanicArcPoints: arcAxis);
+
+        var boundaries = new TectonicBoundaryMap(width, height, [subSeg]);
+        var orogens = new OrogenProvinceMap(width, height, [collProvince, arcProvince], new double[length], new double[length], new double[length]);
+        var crustFields = new CrustFieldMap(width, height, crust, coastal, nanField, nanField, nanField, nanField, nanField, crustThicknessKm: crustThickness, lithosphereThicknessKm: lithThickness);
+        var plateDomains = new PlateDomainMap(
+            width,
+            height,
+            plates,
+            [
+                new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Continental, length / 2, new GridPoint(110, 50), new GridVector(0, 0.5), 0.9, 0.5, 1.0, null, IsMicroplate: false),
+                new PlateDomain(new TectonicPlateId(2), TectonicPlateKind.Continental, length / 3, new GridPoint(110, 110), new GridVector(0, -0.5), 0.9, 0.5, 1.0, null, IsMicroplate: false),
+                new PlateDomain(new TectonicPlateId(3), TectonicPlateKind.Oceanic, length / 6, new GridPoint(10, 80), new GridVector(0.8, 0), 0.9, 1.0, 0.6, 80.0, IsMicroplate: false)
+            ]);
+        var emptyRifts = new RiftProvinceMap(width, height, [], new double[length], new double[length], new double[length], new double[length], new double[length], new double[length]);
+        var emptyFeatures = new TectonicFeatureMap(width, height, [], [], new double[length], new double[length], new double[length], new double[length], new double[length], new double[length]);
+
+        var input = ElevationInput.Prepare(mask, crustFields, plateDomains, boundaries, orogens, emptyRifts, emptyFeatures, null, new ElevationGenerationOptions(), spatial.GridTopology, null, null, null, spatial, seed: 42);
+        var iso = new IsostaticBaseFieldBuilder().Build(input, new CoastalFieldBuilder().Build(input));
+        var orogenRelief = new OrogenReliefBuilder().Build(input, iso);
+        var elevation = new ElevationGenerator(42).Generate(
+            mask,
+            crustFields,
+            plateDomains,
+            boundaries,
+            orogens,
+            emptyRifts,
+            emptyFeatures,
+            null,
+            new ElevationGenerationOptions(),
+            spatial.GridTopology,
+            null,
+            null,
+            null,
+            spatial);
+
+        // 1. Deep continental interior retains full collisional Alpine crest and high hinterland plateau.
+        var interiorCrest = elevation.GetElevation(84, 80);
+        var interiorPlateauBlend = orogenRelief.PlateauBlend[78 * width + 84];
+        Assert.True(interiorCrest > 3500.0, $"Expected continental collisional interior crest > 3500 m, got {interiorCrest:F1} m.");
+        Assert.True(interiorPlateauBlend > 0.35, $"Expected deep interior collisional plateau blend > 0.35, got {interiorPlateauBlend:F3}.");
+
+        // 2. Strait shorelines plunge steeply down from the continental spine and NEVER spawn sheer plateau cliffs.
+        var westStraitShore = elevation.GetElevation(119, 80);
+        var eastStraitShore = elevation.GetElevation(124, 80);
+        Assert.True(westStraitShore < interiorCrest - 1800.0, $"Expected west strait shore ({westStraitShore:F1} m) to plunge >> below interior ({interiorCrest:F1} m).");
+        Assert.True(eastStraitShore < interiorCrest - 1800.0, $"Expected east strait shore ({eastStraitShore:F1} m) to plunge >> below interior ({interiorCrest:F1} m).");
+        Assert.True(westStraitShore < 1900.0 && eastStraitShore < 1900.0, $"Expected strait shoreline cells < 1900 m, got west={westStraitShore:F1} m, east={eastStraitShore:F1} m.");
+        Assert.Equal(0.0, orogenRelief.PlateauBlend[78 * width + 119]);
+        Assert.Equal(0.0, orogenRelief.PlateauBlend[78 * width + 124]);
+
+        // 3. Small island inside the strait stays mountainous/hilly without becoming a 4500+ m Himalayan snow wall.
+        var islandPeak = Math.Max(elevation.GetElevation(121, 80), elevation.GetElevation(122, 80));
+        Assert.InRange(islandPeak, 300.0, 2500.0);
+        Assert.Equal(0.0, orogenRelief.PlateauBlend[79 * width + 121]);
+
+        // 4. Active subduction coast rises rapidly inland (~125..250 km) while damping the outermost shoreline cell.
+        var activeShore = elevation.GetElevation(24, 52);
+        var activeInlandCrest = Math.Max(elevation.GetElevation(25, 52), elevation.GetElevation(26, 52));
+        Assert.True(activeInlandCrest > 2800.0, $"Expected active subduction arc to reach > 2800 m near coast, got {activeInlandCrest:F1} m.");
+        Assert.True(activeShore < activeInlandCrest - 900.0, $"Expected outermost active shoreline ({activeShore:F1} m) distinctly below inland arc crest ({activeInlandCrest:F1} m).");
+    }
+
+    [Fact]
     public void EndToEndMultiAgeOrogenHierarchyHoldsOnGlobalContinentMask()
     {
         const int width = 200;

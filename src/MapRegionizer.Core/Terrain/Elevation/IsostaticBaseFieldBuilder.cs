@@ -83,7 +83,7 @@ internal sealed class IsostaticBaseFieldBuilder
         var trenchDepthFactor = new double[length];
 
         var passiveTaperKm = ClampPhysicalKm(225.0, meanCellKm * 1.35, extentKm * 0.11);
-        var activeTaperKm = ClampPhysicalKm(64.0, meanCellKm * 0.85, extentKm * 0.045);
+        var activeTaperKm = ClampPhysicalKm(95.0, meanCellKm * 0.95, extentKm * 0.055);
         var passiveShelfKm = coastalFields.PassiveShelfWidthKm;
         var activeShelfKm = coastalFields.ActiveShelfWidthKm;
         var passiveSlopeKm = ClampPhysicalKm(185.0, meanCellKm * 1.2, extentKm * 0.09);
@@ -189,8 +189,15 @@ internal sealed class IsostaticBaseFieldBuilder
         var provinceKind = context.CrustFields.GetProvinceKind(x, y);
         var orogenEpoch = context.OrogenProvinces.GetEpoch(x, y);
 
+        var distToWaterKm = context.DistanceToWaterKm[idx];
+        var effectiveCoastDistKm = double.IsFinite(distToWaterKm)
+            ? Math.Max(0.0, distToWaterKm - 0.5 * localStepKm)
+            : double.PositiveInfinity;
+
         // 1. Airy isostatic crustal-root buoyancy (concave above 46.5 km so thickened Alpine roots
         //    form realistic 1.5..3.0 km mountain pedestals without over-clipping structural ridges/passes).
+        //    Deep orogenic roots (> 42 km) are flexurally attenuated near thin oceanic/strait margins and on
+        //    narrow islands/peninsulas where lateral continental confinement is absent.
         var deltaT = crustKm - ReferenceContinentCrustKm;
         double airyMeters;
         if (deltaT >= 0.0)
@@ -209,10 +216,16 @@ internal sealed class IsostaticBaseFieldBuilder
             }
             else
             {
-                // Scale deep Alpine roots (> 44 km) gently with Mountaininess while keeping platforms unaffected.
-                var normalPart = Math.Min(moderateExcess, Math.Max(0.0, 44.0 - ReferenceContinentCrustKm));
+                // Scale deep Alpine roots (> 42 km) gently with Mountaininess and lithospheric coastal confinement
+                // while keeping platforms and normal cratons unaffected.
+                var normalPart = Math.Min(moderateExcess, Math.Max(0.0, 42.0 - ReferenceContinentCrustKm));
                 var upperModerate = Math.Max(0.0, moderateExcess - normalPart);
-                airyMeters = normalPart * 102.0 + (upperModerate * 102.0 + deepRootExcess * 72.0) * mountainRootScale;
+                var rootCoastFactor = double.IsFinite(effectiveCoastDistKm)
+                    ? Lerp(0.28, 1.0, SmoothStep(Math.Clamp(effectiveCoastDistKm / 145.0, 0.0, 1.0)))
+                    : 1.0;
+                var rootEnclosureFactor = Lerp(0.45, 1.0, SmoothStep(Math.Clamp((context.LandEnclosure[idx] - 0.28) / 0.34, 0.0, 1.0)));
+                var deepRootConfinement = Math.Min(rootCoastFactor, Lerp(rootCoastFactor, rootEnclosureFactor, 0.55));
+                airyMeters = normalPart * 102.0 + (upperModerate * 102.0 + deepRootExcess * 72.0) * mountainRootScale * deepRootConfinement;
             }
         }
         else
@@ -329,13 +342,12 @@ internal sealed class IsostaticBaseFieldBuilder
 
         // 6. Multiplicative positive coastal taper (passive: wide gentle coastal plains;
         //    active: steep rapid rise for Andean/Cordilleran margins; zero negative base on passive coasts!).
-        var distToWaterKm = context.DistanceToWaterKm[idx];
         var widthNoise = noise.DomainWarpedFbm(x, y, 680.0, 360.0, 140.0, salt: 0x4C31, octaves: 2);
         var localTaperKm = Lerp(passiveTaperKm, activeTaperKm, activeMargin) * Math.Clamp(0.72 + widthNoise * 0.56, 0.65, 1.35);
 
         var coastFloorNoise = noise.Fbm(x, y, 260.0, salt: 0x4C39, octaves: 2);
         var passiveCoastFloor = 16.0 + coastFloorNoise * 22.0; // 16..38 m natural beach/coastal lowland transition
-        var activeCoastFloor = 42.0 + coastFloorNoise * 68.0;  // 42..110 m steeper active margin cliffs/forearc
+        var activeCoastFloor = 38.0 + coastFloorNoise * 62.0;  // 38..100 m steeper active margin cliffs/forearc
         var coastFloor = Lerp(passiveCoastFloor, activeCoastFloor, activeMargin);
 
         double coastalTaper;
@@ -347,10 +359,10 @@ internal sealed class IsostaticBaseFieldBuilder
         {
             // Offset by half a cell so the outermost land ring sits right at the coastal transition
             // consistently across coarse (400x200) and high-resolution (1024x512+) grids.
-            var effectiveDistKm = Math.Max(0.0, distToWaterKm - 0.45 * localStepKm);
+            var effectiveDistKm = Math.Max(0.0, distToWaterKm - 0.50 * localStepKm);
             var normalized = Math.Clamp(effectiveDistKm / Math.Max(1.0, localTaperKm), 0.0, 1.0);
             var smooth = SmoothStep(normalized);
-            var exponent = Lerp(0.86, 0.56, activeMargin);
+            var exponent = Lerp(0.86, 0.68, activeMargin);
             coastalTaper = Math.Pow(smooth, exponent);
         }
 

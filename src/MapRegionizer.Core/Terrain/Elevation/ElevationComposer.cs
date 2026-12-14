@@ -708,10 +708,10 @@ internal sealed class ElevationComposer
         };
         var peakAllowance = kind switch
         {
-            IslandKind.VolcanicArc => 4600.0,
-            IslandKind.Hotspot => 3300.0,
-            IslandKind.Microcontinent => 2950.0,
-            IslandKind.UpliftedRidge => 1500.0,
+            IslandKind.VolcanicArc => 2900.0,
+            IslandKind.Hotspot => 2700.0,
+            IslandKind.Microcontinent => 2200.0,
+            IslandKind.UpliftedRidge => 1400.0,
             _ => 0.0
         };
         var ceiling = broadCeiling + peakAllowance * Math.Clamp(peakPotential, 0, 1);
