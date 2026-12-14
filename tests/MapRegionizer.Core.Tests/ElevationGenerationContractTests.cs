@@ -1110,4 +1110,569 @@ public sealed class ElevationGenerationContractTests
         Assert.True(maxRidge > 0.50, $"Expected RidgeContinuity > 0.50 on generated ranges, got {maxRidge:F3}.");
         Assert.True(maxElevation < 8400.0, $"Expected soft summit compression to avoid flat 8500 m clipping, got max={maxElevation:F1} m.");
     }
+
+    [Fact]
+    public void ExtensionalAndIntraplateBuilderSculptsContinentalRiftsDiffuseExtensionAulacogensAndGreenstoneShields()
+    {
+        const int width = 160;
+        const int height = 80;
+        var length = width * height;
+
+        var land = new HashSet<GridPoint>();
+        for (var y = 8; y < 72; y++)
+        {
+            for (var x = 10; x < 150; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var spatial = MapSpatialContext.Create(
+            width,
+            height,
+            new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.SphericalKilometers(6371.0),
+                Topology = GridTopologyKind.CylindricalX
+            });
+
+        var crust = new byte[length];
+        var coastal = new byte[length];
+        var nanField = Enumerable.Repeat(double.NaN, length).ToArray();
+        var crustThickness = new double[length];
+        var lithThickness = new double[length];
+        var plates = new short[length];
+        var baseDomain = new byte[length];
+        var landCompId = new int[length];
+        var cratonId = new int[length];
+        var blockId = new int[length];
+        var shieldExposure = new double[length];
+        var distLandKm = new double[length];
+        var distWaterKm = new double[length];
+        var medialAxis = new double[length];
+
+        var metrics = TerrainSpatialMetrics.Create(width, height, spatial);
+        var computedDistWater = metrics.ComputeDistanceKm(mask, sourceIsLand: false);
+        var computedDistLand = metrics.ComputeDistanceKm(mask, sourceIsLand: true);
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var idx = y * width + x;
+                var isLand = mask.IsLand(new GridPoint(x, y));
+                plates[idx] = 1;
+                crust[idx] = (byte)(isLand ? CrustKind.Continental : CrustKind.Oceanic);
+                crustThickness[idx] = isLand ? 37.5 : 7.0;
+                lithThickness[idx] = isLand ? 130.0 : 70.0;
+                distWaterKm[idx] = computedDistWater[idx];
+                distLandKm[idx] = computedDistLand[idx];
+                baseDomain[idx] = (byte)(isLand ? BaseCrustalDomainKind.ContinentalMargin : BaseCrustalDomainKind.DeepOcean);
+                landCompId[idx] = isLand ? 1 : 0;
+                blockId[idx] = isLand ? 1 : 0;
+
+                // Exposed crystalline shield on the eastern interior (x in [122..144]).
+                if (isLand && x is >= 122 and <= 144)
+                {
+                    baseDomain[idx] = (byte)BaseCrustalDomainKind.Craton;
+                    cratonId[idx] = 1;
+                    shieldExposure[idx] = 0.88;
+                }
+            }
+        }
+
+        var architecture = new CrustalArchitectureMap(
+            width,
+            height,
+            [new ContinentalComponent(1, new GridPoint(80, 40), land.Count, land.Count * metrics.MeanCellKm * metrics.MeanCellKm, IsMajorContinent: true)],
+            [new CratonCore(1, 1, new GridPoint(132, 40), 4_000_000.0, 500, 2900.0, 210.0, IsShieldDominant: true)],
+            [],
+            distLandKm,
+            distWaterKm,
+            medialAxis,
+            baseDomain,
+            landCompId,
+            cratonId,
+            blockId,
+            shieldExposure);
+
+        // 1. Active ContinentalRift at x=34 (half-width ~1.4 cells ≈ 350 km -> graben at x=34, shoulder peaks near x=33/35).
+        var contRiftAxis = Enumerable.Range(22, 36).Select(y => new GridPoint(34, y)).ToArray();
+        var contRiftSeg = new RiftProvinceSegment(new GridPoint(34, 40), new GridVector(0.0, 1.0), Length: 24.0, Width: 1.8, Strength: 1.0, IsFailedArm: false);
+        var contRift = new RiftProvince(1, RiftProvinceKind.ContinentalRift, contRiftAxis, [contRiftSeg], Age: 6.0, Activity: 1.0, MeanScore: 0.9, BaseWidth: 1.8);
+
+        // 2. DiffuseExtension (Basin & Range) at x=76.
+        var diffAxis = Enumerable.Range(22, 36).Select(y => new GridPoint(76, y)).ToArray();
+        var diffSeg = new RiftProvinceSegment(new GridPoint(76, 40), new GridVector(0.0, 1.0), Length: 24.0, Width: 2.6, Strength: 0.95, IsFailedArm: false);
+        var diffRift = new RiftProvince(2, RiftProvinceKind.DiffuseExtension, diffAxis, [diffSeg], Age: 14.0, Activity: 0.9, MeanScore: 0.8, BaseWidth: 2.6);
+
+        // 3. Ancient buried Aulacogen at x=106.
+        var aulAxis = Enumerable.Range(24, 32).Select(y => new GridPoint(106, y)).ToArray();
+        var aulSeg = new RiftProvinceSegment(new GridPoint(106, 40), new GridVector(0.0, 1.0), Length: 20.0, Width: 1.4, Strength: 0.75, IsFailedArm: false);
+        var aulRift = new RiftProvince(3, RiftProvinceKind.Aulacogen, aulAxis, [aulSeg], Age: 680.0, Activity: 0.55, MeanScore: 0.65, BaseWidth: 1.4);
+
+        var rifts = new RiftProvinceMap(
+            width,
+            height,
+            [contRift, diffRift, aulRift],
+            new double[length],
+            new double[length],
+            new double[length],
+            new double[length],
+            new double[length],
+            new double[length]);
+
+        // 4. Archean greenstone belt inside exposed shield at x=132 + active continental plume at (56, 40).
+        var greenstonePts = Enumerable.Range(24, 32).Select(y => new GridPoint(132, y)).ToArray();
+        var history = new TectonicHistory(
+            width,
+            height,
+            [],
+            [],
+            [new GridPoint(132, 40)],
+            [new GridPoint(56, 40)],
+            PlumeTracks: [new MantlePlumeTrack(1, new GridPoint(56, 40), new TectonicPlateId(1), [new GridPoint(56, 40), new GridPoint(54, 40)], [0.0, 12.0], Intensity: 1.0)],
+            GreenstoneBelts: [new GreenstoneBeltTrace(1, 1, greenstonePts, AgeMa: 2800.0, Intensity: 1.0)]);
+
+        var crustFields = new CrustFieldMap(width, height, crust, coastal, nanField, nanField, nanField, nanField, nanField, crustThicknessKm: crustThickness, lithosphereThicknessKm: lithThickness, cratonId: cratonId);
+        var plateDomains = new PlateDomainMap(width, height, plates, [new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Continental, length, new GridPoint(80, 40), new GridVector(0.4, 0.0), 0.8, 0.5, 1.0, null, IsMicroplate: false)]);
+        var emptyBoundaries = new TectonicBoundaryMap(width, height, []);
+        var emptyOrogens = new OrogenProvinceMap(width, height, [], new double[length], new double[length], new double[length]);
+        var emptyFeatures = new TectonicFeatureMap(width, height, [], [], new double[length], new double[length], new double[length], new double[length], new double[length], new double[length]);
+
+        var inputA = ElevationInput.Prepare(mask, crustFields, plateDomains, emptyBoundaries, emptyOrogens, rifts, emptyFeatures, null, new ElevationGenerationOptions(), spatial.GridTopology, architecture, history, null, spatial, seed: 42);
+        var inputB = ElevationInput.Prepare(mask, crustFields, plateDomains, emptyBoundaries, emptyOrogens, rifts, emptyFeatures, null, new ElevationGenerationOptions(), spatial.GridTopology, architecture, history, null, spatial, seed: 42);
+
+        var isoA = new IsostaticBaseFieldBuilder().Build(inputA, new CoastalFieldBuilder().Build(inputA));
+        var orogenA = new OrogenReliefBuilder().Build(inputA, isoA);
+        var extA = new ExtensionalAndIntraplateBuilder().Build(inputA, isoA, orogenA);
+
+        var isoB = new IsostaticBaseFieldBuilder().Build(inputB, new CoastalFieldBuilder().Build(inputB));
+        var orogenB = new OrogenReliefBuilder().Build(inputB, isoB);
+        var extB = new ExtensionalAndIntraplateBuilder().Build(inputB, isoB, orogenB);
+
+        // Strict determinism and finiteness.
+        Assert.True(extA.ReliefMeters.SequenceEqual(extB.ReliefMeters));
+        Assert.All(extA.ReliefMeters, v => Assert.True(double.IsFinite(v)));
+
+        // Continental rift: flanking border-fault shoulder rises substantially above central graben floor and is protected from erosion.
+        var grabenElev = isoA.BaseElevation[40 * width + 34] + extA.ReliefMeters[40 * width + 34];
+        var shoulderPeak = Math.Max(
+            isoA.BaseElevation[40 * width + 32] + extA.ReliefMeters[40 * width + 32],
+            isoA.BaseElevation[40 * width + 36] + extA.ReliefMeters[40 * width + 36]);
+        var maxShoulderProtect = Math.Max(extA.EscarpmentProtection[40 * width + 32], extA.EscarpmentProtection[40 * width + 36]);
+        Assert.True(shoulderPeak > grabenElev + 550.0, $"Expected continental rift shoulder ({shoulderPeak:F1} m) > graben ({grabenElev:F1} m) + 550 m.");
+        Assert.True(maxShoulderProtect > 0.35, $"Expected rift shoulder escarpment protection > 0.35, got {maxShoulderProtect:F3}.");
+
+        // DiffuseExtension: elevated horst-and-graben contrast across the extended province.
+        var diffValues = new List<double>();
+        for (var x = 72; x <= 80; x++)
+            diffValues.Add(extA.ReliefMeters[40 * width + x]);
+        var diffSpread = diffValues.Max() - diffValues.Min();
+        Assert.True(diffSpread > 300.0, $"Expected DiffuseExtension horst-and-graben contrast > 300 m, got {diffSpread:F1} m.");
+
+        // Ancient Aulacogen: gentle negative continental trough along axis with negligible shoulders.
+        var aulacogenOffset = extA.ReliefMeters[40 * width + 106];
+        Assert.InRange(aulacogenOffset, -260.0, -45.0);
+
+        // Exposed CratonShield & GreenstoneBelt: greenstone axis rises distinctly above adjacent shield cells.
+        var greenstoneLift = extA.ReliefMeters[40 * width + 132];
+        var shieldFlankLift = extA.ReliefMeters[40 * width + 139];
+        Assert.True(greenstoneLift > shieldFlankLift + 80.0, $"Expected Archean greenstone ridge ({greenstoneLift:F1} m) > surrounding shield ({shieldFlankLift:F1} m) + 80 m.");
+
+        // Active continental plume volcanic edifice builds a sharp protected volcanic cone when VolcanismInfluence > 0.
+        var noVolcInput = ElevationInput.Prepare(mask, crustFields, plateDomains, emptyBoundaries, emptyOrogens, rifts, emptyFeatures, null, new ElevationGenerationOptions { VolcanismInfluence = 0.0 }, spatial.GridTopology, architecture, history, null, spatial, seed: 42);
+        var noVolcIso = new IsostaticBaseFieldBuilder().Build(noVolcInput, new CoastalFieldBuilder().Build(noVolcInput));
+        var noVolcExt = new ExtensionalAndIntraplateBuilder().Build(noVolcInput, noVolcIso, new OrogenReliefBuilder().Build(noVolcInput, noVolcIso));
+        var plumeConeDelta = extA.ReliefMeters[40 * width + 56] - noVolcExt.ReliefMeters[40 * width + 56];
+        Assert.True(plumeConeDelta > 280.0, $"Expected active continental plume volcanic edifice boost > 280 m, got {plumeConeDelta:F1} m.");
+        Assert.True(extA.EscarpmentProtection[40 * width + 56] > 0.50);
+
+        // RiftInfluence = 0 cleanly disables all extensional rift relief.
+        var noRiftInput = ElevationInput.Prepare(mask, crustFields, plateDomains, emptyBoundaries, emptyOrogens, rifts, emptyFeatures, null, new ElevationGenerationOptions { RiftInfluence = 0.0 }, spatial.GridTopology, architecture, history, null, spatial, seed: 42);
+        var noRiftIso = new IsostaticBaseFieldBuilder().Build(noRiftInput, new CoastalFieldBuilder().Build(noRiftInput));
+        var noRiftExt = new ExtensionalAndIntraplateBuilder().Build(noRiftInput, noRiftIso, new OrogenReliefBuilder().Build(noRiftInput, noRiftIso));
+        Assert.Equal(0.0, noRiftExt.ReliefMeters[40 * width + 34]);
+        Assert.Equal(0.0, noRiftExt.ReliefMeters[40 * width + 106]);
+    }
+
+    [Fact]
+    public void AuthoritativeBasinFieldBuilderPopulatesBasinInfluenceAndPreservesHighIntermontaneBasins()
+    {
+        const int width = 160;
+        const int height = 80;
+        var length = width * height;
+
+        var land = new HashSet<GridPoint>();
+        for (var y = 8; y < 72; y++)
+        {
+            for (var x = 10; x < 150; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var spatial = MapSpatialContext.Create(
+            width,
+            height,
+            new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.SphericalKilometers(6371.0),
+                Topology = GridTopologyKind.CylindricalX
+            });
+
+        var crust = new byte[length];
+        var coastal = new byte[length];
+        var nanField = Enumerable.Repeat(double.NaN, length).ToArray();
+        var crustThickness = new double[length];
+        var lithThickness = new double[length];
+        var plates = new short[length];
+
+        var basinId = new int[length];
+        var basinKind = new byte[length];
+        var sedThickness = new double[length];
+        var basinAge = Enumerable.Repeat(double.NaN, length).ToArray();
+        var maturity = new double[length];
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var idx = y * width + x;
+                var isLand = mask.IsLand(new GridPoint(x, y));
+                plates[idx] = 1;
+                crust[idx] = (byte)(isLand ? CrustKind.Continental : CrustKind.Oceanic);
+                // Thick Alpine crustal root around x in [102..130] to host a high intermontane basin at x in [112..120].
+                crustThickness[idx] = isLand
+                    ? (x is >= 102 and <= 130 ? 60.0 : 37.5)
+                    : 7.0;
+                lithThickness[idx] = isLand ? 130.0 : 70.0;
+
+                if (!isLand)
+                    continue;
+
+                // 1. IntracratonicSag lowland basin at x in [28..52], y in [26..54].
+                if (x is >= 28 and <= 52 && y is >= 26 and <= 54)
+                {
+                    basinId[idx] = 1;
+                    basinKind[idx] = (byte)SedimentaryBasinKind.IntracratonicSag;
+                    sedThickness[idx] = 4.0;
+                    basinAge[idx] = 420.0;
+                    maturity[idx] = 0.45;
+                }
+                // 2. Foreland basin at x in [74..92], y in [24..56].
+                else if (x is >= 74 and <= 92 && y is >= 24 and <= 56)
+                {
+                    basinId[idx] = 2;
+                    basinKind[idx] = (byte)SedimentaryBasinKind.Foreland;
+                    sedThickness[idx] = 5.4;
+                    basinAge[idx] = 45.0;
+                    maturity[idx] = 0.55;
+                }
+                // 3. Elevated Intermontane basin inside thickened Alpine fold belt at x in [113..119], y in [30..50].
+                else if (x is >= 113 and <= 119 && y is >= 30 and <= 50)
+                {
+                    basinId[idx] = 3;
+                    basinKind[idx] = (byte)SedimentaryBasinKind.Intermontane;
+                    sedThickness[idx] = 2.6;
+                    basinAge[idx] = 25.0;
+                    maturity[idx] = 0.35;
+                }
+            }
+        }
+
+        var sedBasins = new SedimentaryBasinMap(
+            width,
+            height,
+            [
+                new SedimentaryBasin(1, SedimentaryBasinKind.IntracratonicSag, 420.0, 4.0, 0.45, 725, new GridPoint(40, 40)),
+                new SedimentaryBasin(2, SedimentaryBasinKind.Foreland, 45.0, 5.4, 0.55, 627, new GridPoint(83, 40), RelatedOrogenId: 1),
+                new SedimentaryBasin(3, SedimentaryBasinKind.Intermontane, 25.0, 2.6, 0.35, 147, new GridPoint(116, 40), RelatedOrogenId: 1)
+            ],
+            basinId,
+            basinKind,
+            sedThickness,
+            basinAge,
+            maturity);
+
+        // Two flanking Alpine ridges at x=106 and x=126 framing the intermontane basin at x=116.
+        var westRidge = new OrogenProvince(1, Enumerable.Range(16, 48).Select(y => new GridPoint(106, y)).ToArray(), 18.0, 1.0, 0.9, 2.4, Style: OrogenStyle.Collisional, Epoch: OrogenicEpoch.Alpine, ExhumationLevel: 0.10, PeakCrustThicknessKm: 62.0);
+        var eastRidge = new OrogenProvince(2, Enumerable.Range(16, 48).Select(y => new GridPoint(126, y)).ToArray(), 18.0, 1.0, 0.9, 2.4, Style: OrogenStyle.Collisional, Epoch: OrogenicEpoch.Alpine, ExhumationLevel: 0.10, PeakCrustThicknessKm: 62.0);
+        var orogens = new OrogenProvinceMap(width, height, [westRidge, eastRidge], new double[length], new double[length], new double[length]);
+
+        var crustFields = new CrustFieldMap(width, height, crust, coastal, nanField, nanField, nanField, nanField, nanField, crustThicknessKm: crustThickness, lithosphereThicknessKm: lithThickness);
+        var plateDomains = new PlateDomainMap(width, height, plates, [new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Continental, length, new GridPoint(80, 40), new GridVector(0.3, 0.0), 0.8, 0.5, 1.0, null, IsMicroplate: false)]);
+        var emptyBoundaries = new TectonicBoundaryMap(width, height, []);
+        var emptyRifts = new RiftProvinceMap(width, height, [], new double[length], new double[length], new double[length], new double[length], new double[length], new double[length]);
+        var emptyFeatures = new TectonicFeatureMap(width, height, [], [], new double[length], new double[length], new double[length], new double[length], new double[length], new double[length]);
+
+        var elevation = new ElevationGenerator(42).Generate(
+            mask,
+            crustFields,
+            plateDomains,
+            emptyBoundaries,
+            orogens,
+            emptyRifts,
+            emptyFeatures,
+            null,
+            new ElevationGenerationOptions(),
+            spatial.GridTopology,
+            null,
+            null,
+            sedBasins,
+            spatial);
+
+        // Live BasinInfluence across all authoritative basins and zero in ocean.
+        Assert.True(elevation.GetBasinInfluence(40, 40) > 0.70, $"Expected high IntracratonicSag BasinInfluence, got {elevation.GetBasinInfluence(40, 40):F3}.");
+        Assert.True(elevation.GetBasinInfluence(83, 40) > 0.70, $"Expected high Foreland BasinInfluence, got {elevation.GetBasinInfluence(83, 40):F3}.");
+        Assert.True(elevation.GetBasinInfluence(116, 40) > 0.55, $"Expected live Intermontane BasinInfluence, got {elevation.GetBasinInfluence(116, 40):F3}.");
+        Assert.Equal(0.0, elevation.GetBasinInfluence(2, 2));
+
+        // IntracratonicSag is leveled into a smooth lowland.
+        var sagElev = elevation.GetElevation(40, 40);
+        Assert.InRange(sagElev, 80.0, 380.0);
+
+        // High Intermontane basin stays genuinely elevated inside the mountain belt (> 950 m, NEVER pulled down to 150 m)
+        // while sitting clearly lower and smoother than the flanking Alpine ridges!
+        var intermontaneElev = elevation.GetElevation(116, 40);
+        var westCrestElev = elevation.GetElevation(106, 40);
+        var eastCrestElev = elevation.GetElevation(126, 40);
+        Assert.True(intermontaneElev > 950.0, $"Expected elevated Intermontane basin > 950 m, got {intermontaneElev:F1} m.");
+        Assert.True(intermontaneElev < Math.Min(westCrestElev, eastCrestElev) - 500.0, $"Expected Intermontane basin ({intermontaneElev:F1} m) lower than flanking Alpine crests ({westCrestElev:F1}, {eastCrestElev:F1} m).");
+        Assert.True(elevation.GetRoughness(116, 40) < elevation.GetRoughness(106, 40), "Expected Intermontane floor smoother than flanking Alpine ridge.");
+    }
+
+    [Fact]
+    public void IslandProfilesScalePhysicallyByAreaKm2AndRespectLandComponentBoundaries()
+    {
+        static (double VolcanicPeak, double ShelfCenter, double NearbyContinentBefore, double NearbyContinentWithIslands) RunIslandScenario(
+            int width,
+            int height,
+            double smallIslandReliefFactor)
+        {
+            var length = width * height;
+            var scale = width / 160;
+            var land = new HashSet<GridPoint>();
+
+            void AddDisk(int cx, int cy, int r)
+            {
+                for (var dy = -r; dy <= r; dy++)
+                {
+                    for (var dx = -r; dx <= r; dx++)
+                    {
+                        if (dx * dx + dy * dy <= r * r)
+                            land.Add(new GridPoint(cx + dx, cy + dy));
+                    }
+                }
+            }
+
+            // Two physically comparable small islands (~62..78k km^2) across 2x grid resolutions + a nearby continent.
+            var volcCenter = new GridPoint(36 * scale, 40 * scale);
+            var shelfCenter = new GridPoint(84 * scale, 40 * scale);
+            var islandRadius = scale == 1 ? 0 : 1;
+            AddDisk(volcCenter.X, volcCenter.Y, islandRadius);
+            AddDisk(shelfCenter.X, shelfCenter.Y, islandRadius);
+
+            for (var y = 20 * scale; y < 60 * scale; y++)
+            {
+                for (var x = 40 * scale; x < 64 * scale; x++)
+                    land.Add(new GridPoint(x, y));
+            }
+
+            var mask = new MapMask(width, height, land);
+            var spatial = MapSpatialContext.Create(
+                width,
+                height,
+                new MapSpatialOptions
+                {
+                    WorldModel = WorldModelDescriptor.SphericalKilometers(6371.0),
+                    Topology = GridTopologyKind.CylindricalX
+                });
+            var metrics = TerrainSpatialMetrics.Create(width, height, spatial);
+
+            var crust = new byte[length];
+            var coastal = new byte[length];
+            var nanField = Enumerable.Repeat(double.NaN, length).ToArray();
+            var crustThickness = new double[length];
+            var lithThickness = new double[length];
+            var plates = new short[length];
+            var baseDomain = new byte[length];
+            var landCompId = new int[length];
+            var cratonId = new int[length];
+            var blockId = new int[length];
+            var distWaterKm = metrics.ComputeDistanceKm(mask, sourceIsLand: false);
+            var distLandKm = metrics.ComputeDistanceKm(mask, sourceIsLand: true);
+
+            double volcAreaKm2 = 0.0, shelfAreaKm2 = 0.0, contAreaKm2 = 0.0;
+            int volcCells = 0, shelfCells = 0, contCells = 0;
+
+            for (var y = 0; y < height; y++)
+            {
+                var cellArea = metrics.Rows[y].AreaKm2;
+                for (var x = 0; x < width; x++)
+                {
+                    var idx = y * width + x;
+                    var isLand = mask.IsLand(new GridPoint(x, y));
+                    plates[idx] = 1;
+                    crust[idx] = (byte)(isLand ? CrustKind.Continental : CrustKind.Oceanic);
+                    crustThickness[idx] = isLand ? 36.5 : 7.0;
+                    lithThickness[idx] = isLand ? 125.0 : 70.0;
+                    baseDomain[idx] = (byte)(isLand ? BaseCrustalDomainKind.ContinentalMargin : BaseCrustalDomainKind.DeepOcean);
+
+                    if (!isLand)
+                        continue;
+
+                    if (x < 40 * scale)
+                    {
+                        landCompId[idx] = 1;
+                        volcAreaKm2 += cellArea;
+                        volcCells++;
+                    }
+                    else if (x < 70 * scale)
+                    {
+                        landCompId[idx] = 2;
+                        contAreaKm2 += cellArea;
+                        contCells++;
+                    }
+                    else
+                    {
+                        landCompId[idx] = 3;
+                        shelfAreaKm2 += cellArea;
+                        shelfCells++;
+                    }
+                }
+            }
+
+            var architecture = new CrustalArchitectureMap(
+                width,
+                height,
+                [
+                    new ContinentalComponent(1, volcCenter, volcCells, volcAreaKm2, IsMajorContinent: false),
+                    new ContinentalComponent(2, new GridPoint(52 * scale, 40 * scale), contCells, contAreaKm2, IsMajorContinent: true),
+                    new ContinentalComponent(3, shelfCenter, shelfCells, shelfAreaKm2, IsMajorContinent: false)
+                ],
+                [],
+                [],
+                distLandKm,
+                distWaterKm,
+                new double[length],
+                baseDomain,
+                landCompId,
+                cratonId,
+                blockId);
+
+            var islands = new[]
+            {
+                new TectonicIsland(volcCenter, IslandKind.VolcanicArc, volcCells, new TectonicPlateId(1)),
+                new TectonicIsland(shelfCenter, IslandKind.ShelfArchipelago, shelfCells, new TectonicPlateId(1))
+            };
+
+            var crustFields = new CrustFieldMap(width, height, crust, coastal, nanField, nanField, nanField, nanField, nanField, crustThicknessKm: crustThickness, lithosphereThicknessKm: lithThickness);
+            var plateDomains = new PlateDomainMap(width, height, plates, [new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Continental, length, new GridPoint(80, 40), new GridVector(0.2, 0.0), 0.7, 0.5, 1.0, null, IsMicroplate: false)]);
+            var emptyBoundaries = new TectonicBoundaryMap(width, height, []);
+            var emptyOrogens = new OrogenProvinceMap(width, height, [], new double[length], new double[length], new double[length]);
+            var emptyRifts = new RiftProvinceMap(width, height, [], new double[length], new double[length], new double[length], new double[length], new double[length], new double[length]);
+
+            var withIslandsFeatures = new TectonicFeatureMap(width, height, [], islands, new double[length], new double[length], new double[length], new double[length], new double[length], new double[length]);
+            var withoutIslandsFeatures = new TectonicFeatureMap(width, height, [], [], new double[length], new double[length], new double[length], new double[length], new double[length], new double[length]);
+
+            var options = new ElevationGenerationOptions { SmallIslandReliefFactor = smallIslandReliefFactor };
+            var elevWith = new ElevationGenerator(42).Generate(mask, crustFields, plateDomains, emptyBoundaries, emptyOrogens, emptyRifts, withIslandsFeatures, null, options, spatial.GridTopology, architecture, null, null, spatial);
+            var elevWithout = new ElevationGenerator(42).Generate(mask, crustFields, plateDomains, emptyBoundaries, emptyOrogens, emptyRifts, withoutIslandsFeatures, null, options, spatial.GridTopology, architecture, null, null, spatial);
+
+            var contProbeX = 42 * scale;
+            var contProbeY = 40 * scale;
+            return (
+                elevWith.GetElevation(volcCenter.X, volcCenter.Y),
+                elevWith.GetElevation(shelfCenter.X, shelfCenter.Y),
+                elevWithout.GetElevation(contProbeX, contProbeY),
+                elevWith.GetElevation(contProbeX, contProbeY));
+        }
+
+        var coarse = RunIslandScenario(160, 80, smallIslandReliefFactor: 0.55);
+        var fine = RunIslandScenario(320, 160, smallIslandReliefFactor: 0.55);
+        var compressed = RunIslandScenario(160, 80, smallIslandReliefFactor: 0.15);
+
+        // VolcanicArc island rises distinctly above ShelfArchipelago island at both resolutions.
+        Assert.True(coarse.VolcanicPeak > coarse.ShelfCenter + 220.0, $"Expected coarse VolcanicArc ({coarse.VolcanicPeak:F1} m) > ShelfArchipelago ({coarse.ShelfCenter:F1} m) + 220 m.");
+        Assert.True(fine.VolcanicPeak > fine.ShelfCenter + 220.0, $"Expected fine VolcanicArc ({fine.VolcanicPeak:F1} m) > ShelfArchipelago ({fine.ShelfCenter:F1} m) + 220 m.");
+
+        // Physical scale invariance: 2x resolution yields comparable volcanic island height (no 26 px clipping distortion).
+        var ratio = fine.VolcanicPeak / Math.Max(1.0, coarse.VolcanicPeak);
+        Assert.InRange(ratio, 0.72, 1.35);
+
+        // LandComponent ownership prevents nearby VolcanicArc island profile from bleeding onto neighboring continent.
+        Assert.InRange(Math.Abs(coarse.NearbyContinentWithIslands - coarse.NearbyContinentBefore), 0.0, 1e-6);
+        Assert.InRange(Math.Abs(fine.NearbyContinentWithIslands - fine.NearbyContinentBefore), 0.0, 1e-6);
+
+        // Lower SmallIslandReliefFactor reduces small volcanic island peak cleanly.
+        Assert.True(compressed.VolcanicPeak < coarse.VolcanicPeak - 120.0, $"Expected SmallIslandReliefFactor=0.15 ({compressed.VolcanicPeak:F1} m) < 0.55 ({coarse.VolcanicPeak:F1} m) - 120 m.");
+    }
+
+    [Fact]
+    public void EndToEndStage4BasinsAndShieldHierarchyHoldOnGlobalContinentMask()
+    {
+        const int width = 200;
+        const int height = 100;
+        var land = new HashSet<GridPoint>();
+
+        for (var y = 18; y < 82; y++)
+        {
+            for (var x = 22; x < 84; x++)
+                land.Add(new GridPoint(x, y));
+            for (var x = 114; x < 176; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var session = MapGenerationSession.Create(mask, new MapGenerationOptions { Seed = 42 });
+        session.RunUntil(MapDataKeys.Elevation);
+
+        var elevation = session.Elevation!;
+        var crustFields = session.CrustFields!;
+        var sedBasins = session.SedimentaryBasins!;
+
+        var shieldElevs = new List<double>();
+        var sagElevs = new List<double>();
+        var intermontaneElevs = new List<double>();
+        var landBasinInfluences = new List<double>();
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                if (!mask.IsLand(new GridPoint(x, y)))
+                    continue;
+
+                var h = elevation.GetElevation(x, y);
+                landBasinInfluences.Add(elevation.GetBasinInfluence(x, y));
+
+                if (crustFields.GetProvinceKind(x, y) == TectonicProvinceKind.CratonShield)
+                    shieldElevs.Add(h);
+
+                var bKind = sedBasins.GetBasinKind(x, y);
+                if (bKind == SedimentaryBasinKind.IntracratonicSag)
+                    sagElevs.Add(h);
+                else if (bKind == SedimentaryBasinKind.Intermontane)
+                    intermontaneElevs.Add(h);
+            }
+        }
+
+        landBasinInfluences.Sort();
+        var basinP90 = landBasinInfluences[(int)(landBasinInfluences.Count * 0.90)];
+        Assert.True(basinP90 > 0.45, $"Expected live BasinInfluence p90 > 0.45 on land, got {basinP90:F3}.");
+
+        Assert.True(shieldElevs.Count >= 40, $"Expected CratonShield cells, got {shieldElevs.Count}.");
+        Assert.True(sagElevs.Count >= 20, $"Expected IntracratonicSag cells, got {sagElevs.Count}.");
+        shieldElevs.Sort();
+        sagElevs.Sort();
+        var shieldMedian = shieldElevs[shieldElevs.Count / 2];
+        var sagMedian = sagElevs[sagElevs.Count / 2];
+        Assert.True(shieldMedian > sagMedian + 150.0, $"Expected CratonShield median ({shieldMedian:F1} m) > IntracratonicSag median ({sagMedian:F1} m) + 150 m.");
+
+        if (intermontaneElevs.Count > 0)
+        {
+            intermontaneElevs.Sort();
+            var interMedian = intermontaneElevs[intermontaneElevs.Count / 2];
+            Assert.True(interMedian > sagMedian + 250.0, $"Expected Intermontane median ({interMedian:F1} m) > IntracratonicSag median ({sagMedian:F1} m) + 250 m.");
+        }
+    }
 }

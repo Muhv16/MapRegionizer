@@ -143,6 +143,7 @@ ElevationInput.Prepare
  -> IsostaticBaseFieldBuilder.Build
  -> OrogenReliefBuilder.Build
  -> MountainFieldBuilder.Build
+ -> ExtensionalAndIntraplateBuilder.Build
  -> BasinFieldBuilder.Build
  -> ElevationComposer.Compose
  -> ErosionPass.Apply
@@ -150,7 +151,7 @@ ElevationInput.Prepare
  -> ElevationMapFactory.CreateBaseTerrain
 ```
 
-`ElevationInput` owns shared dimensions, options, spatial/topology references, physical spatial metrics (`TerrainSpatialMetrics`), 3D spherical/planar procedural noise (`TerrainNoise3D`), tectonic architecture/history/basin layers (`CrustalArchitecture`, `TectonicHistory`, `SedimentaryBasins`), distance fields (in cells and kilometers), physical-km land enclosure, shelf width, and plate-domain lookup. `TectonicFieldBuilder` builds oceanic/passive boundary context and rift/feature rasters. `CoastalFieldBuilder` derives physical passive/active shelf width scales in kilometers. `IsostaticBaseFieldBuilder` synthesizes the physical isostatic continental base and continuous ocean bathymetry directly from crustal/lithospheric thickness, sedimentary basins, mantle plumes, large igneous provinces, oceanic crust age, mid-ocean ridges, subduction trenches, and volcanic arcs. `OrogenReliefBuilder` sculpts resolution-independent multi-age, style-aware mountain relief, high orogenic plateaus (Tibet / Altiplano), anisotropic fold-and-thrust ridges, transverse passes, foothills, and continental volcanic-arc cones directly from `OrogenProvinceMap` and `VolcanicArcPoints`. `MountainFieldBuilder` assembles canonical `RidgeContinuity`, `MountainPassPotential`, and `FoothillInfluence` rasters from `OrogenReliefFields`. `BasinFieldBuilder` builds the low-relief basin signal. `ElevationComposer` combines the isostatic base, orogenic relief, plateau floors, extensional/volcanic contributions, seam-free 3D procedural detail, soft high-altitude summit compression, residual bathymetric micro-structure, island profiles, and large basin shaping. `ErosionPass` owns smoothing (with ridge-crest protection from `OrogenReliefBuilder`), interior-lowland lift, and preservation constraints. `TerrainClassifier` writes derived terrain classes for the base terrain diagnostics. `ElevationMapFactory` creates the `BaseTerrain` map with bed elevation equal to terrain elevation and no water surfaces.
+`ElevationInput` owns shared dimensions, options, spatial/topology references, physical spatial metrics (`TerrainSpatialMetrics`), 3D spherical/planar procedural noise (`TerrainNoise3D`), tectonic architecture/history/basin layers (`CrustalArchitecture`, `TectonicHistory`, `SedimentaryBasins`), distance fields (in cells and kilometers), physical-km land enclosure, shelf width, and plate-domain lookup. `TectonicFieldBuilder` builds oceanic/passive boundary context and auxiliary feature rasters. `CoastalFieldBuilder` derives physical passive/active shelf width scales in kilometers. `IsostaticBaseFieldBuilder` synthesizes the physical isostatic continental base and continuous ocean bathymetry directly from crustal/lithospheric thickness, sedimentary basins, mantle plumes, large igneous provinces, oceanic crust age, mid-ocean ridges, subduction trenches, and volcanic arcs. `OrogenReliefBuilder` sculpts resolution-independent multi-age, style-aware mountain relief, high orogenic plateaus (Tibet / Altiplano), anisotropic fold-and-thrust ridges, transverse passes, foothills, and continental volcanic-arc cones directly from `OrogenProvinceMap` and `VolcanicArcPoints`. `MountainFieldBuilder` assembles canonical `RidgeContinuity`, `MountainPassPotential`, and `FoothillInfluence` rasters from `OrogenReliefFields`. `ExtensionalAndIntraplateBuilder` constructs physical-kilometer continental rift swells, asymmetric border-fault shoulders, deep graben valleys, Basin-and-Range horst-and-graben extension, buried aulacogen troughs, crystalline shield and Archean greenstone-belt micro-sculpting, active continental plume volcanic edifices, and flood-basalt escarpment protection. `BasinFieldBuilder` builds the authoritative `BasinInfluence` raster and per-kind basin leveling fields directly from `SedimentaryBasins`. `ElevationComposer` combines the isostatic base, orogenic relief, plateau floors, extensional/intraplate contributions, seam-free 3D procedural detail, soft high-altitude summit compression, kind-aware sedimentary basin shaping, residual bathymetric micro-structure, and physical-km island profiles. `ErosionPass` owns smoothing (with crest/escarpment protection from `OrogenReliefBuilder` and `ExtensionalAndIntraplateBuilder`), interior-lowland protection, and coastline constraints. `TerrainClassifier` writes derived terrain classes for the base terrain diagnostics. `ElevationMapFactory` creates the `BaseTerrain` map with bed elevation equal to terrain elevation and no water surfaces.
 
 Lake-level shaping is intentionally not part of this base-terrain workflow. `GenerateSmallLakesStage` still runs after `BaseTerrain`, and `LakeLevelGenerator` inside `GenerateLakeLevelsStage` applies local water surfaces, shoreline rim fixes, and lake-bed shaping for both source water bodies and generated lakes.
 
@@ -170,23 +171,37 @@ Lake-level shaping is intentionally not part of this base-terrain workflow. `Gen
 - **Curvilinear anisotropic structural fabric:** each province builds local smoothed tangents, `ForelandDirection`-oriented normals, and arclength coordinates `(alongStrikeKm, signedCrossKm)` via bounded multi-source physical Dijkstra. Cross-sections combine `TerrainNoise3D.AnisotropicFoldFabric` (parallel thrust ridges and longitudinal valleys) with 3D `DomainWarpedRidged` branching transverse spurs, lateral domain warping, and epoch-dependent along-strike massif segmentation (breaking ancient craton-rim sutures into natural ranges and eroded lowlands).
 - **High orogenic plateaus:** wide `Alpine Collisional` belts with thick overriding crust (`CrustThicknessKm >= 54 km`) raise Tibet-style hinterland plateaus (`~2750..4200 m`) on the overriding side opposite `ForelandDirection`; shallow-slab `Alpine SubductionArc` belts raise Altiplano-style inland plateaus (`~2650..3850 m`), both scaled by `PlateauInfluence` without clipping taller marginal crests.
 - **Natural passes, foothills, and crest protection:** irregular 3D `DomainWarpedFbm` transverse saddles carve realistic `35..48%` passes (`MountainPassPotential`), wide piedmont skirts populate `FoothillInfluence`, `RidgeContinuity` honestly spans all epochs for `Hydrology`, `Climate`, and `TerrainClassifier`, and `RidgeProtection` shields sharp crests and volcanic cones during `ErosionPass`.
-- **Extensional rifts & residual volcanism:** `RiftProvinceMap` contributes graben subsidence, shoulder uplift, and heat flow, while non-orogenic volcanism raises isolated arc islands and volcanic centers without double-counting active orogenic belts.
+- **Extensional rifts, shields, greenstone belts, and active plume edifices (`ExtensionalAndIntraplateBuilder`):**
+  - `ContinentalRift`: broad asthenospheric thermal swell (`~+300..+650 m`), high asymmetric flexural footwall shoulders (steep inner border-fault scarp + gentle outer dip slope with alternating master-fault polarity across en-echelon segments, rising `~+650..+1550 m` above surrounding plains), and deep flat-floored en-echelon graben valleys (`-450..-1150 m` relative to the swell, guarded above the minimum land clamp to host elongated rift lakes and rivers);
+  - `DiffuseExtension` (Basin & Range style): thermally uplifted extended plateau sculpted with strike-aligned `AnisotropicFoldFabric` horst ranges and intermontane graben valleys;
+  - Continental `BackArcExtension` depressions and buried ancient `Aulacogen` troughs (`-70..-200 m` river corridors);
+  - Exposed `CratonShield` crystalline hummocky micro-relief and resistant Archean `GreenstoneBelts` bedrock ridges;
+  - Active continental `PlumeTracks` shield-volcano/caldera edifices and perimeter escarpment protection for rift border faults and stepped flood-basalt LIP tablelands. All rift amplitudes scale cleanly with `RiftInfluence`.
 
-### 3. Continental Basins and Lowlands
+### 3. Authoritative Sedimentary Basins and Lowlands
 
-Large continental plains are generated from broad low-relief signals instead of isolated spots. The basin pass combines subsidence, sediment supply, passive-margin context, rift province influence, local grabens, distance from coast, low ridge continuity, and broad noise. It modulates tectonic-basin width before smoothing, blends medium and broad smoothing passes with local noise, and damps overly narrow peaks back into the broad field. Basin edges therefore fade into surrounding terrain and basin belts can thicken, pinch, or break naturally instead of forming constant-width brush patches. Strong basins softly flatten terrain toward low interior targets, producing large plains on big continents without forcing every basin to sea level.
+`BasinFieldBuilder` reads `SedimentaryBasins` (`SedimentThicknessKm`, `BasinKind`, `BasinAgeMa`) directly (with a physical-km fallback only when `SedimentaryBasins` is absent) and computes a land-masked, physically feathered (`sigma ≈ 65 km`) `BasinInfluence` raster in `[0, 1]` that preserves narrow graben, aulacogen, and intermontane cores while fading edges smoothly across continental terrain.
 
-### 4. Island Profiles
+`ElevationComposer.ApplySedimentaryBasins` shapes each genetic basin kind distinctly instead of flattening every basin to sea level:
 
-Small landmasses use `TectonicIsland` classification from the tectonic feature layer:
+- `PassiveMargin`: gently seaward-sloping coastal plains (`~20..190 m`) with reduced roughness;
+- `Foreland`: flat flexural trough plains (`~100..350 m`) rising smoothly into piedmont aprons along foothill toes while sparing active mountain crests;
+- `IntracratonicSag`: broad low-roughness cratonic lowlands (`~95..320 m`), clearly lower and smoother than exposed shields and surrounding platforms;
+- `Aulacogen` and continental `BackArc`: smooth river-corridor lowlands;
+- `RiftGraben`: preserves full extensional graben depression depth while lightly planing valley-floor roughness;
+- `Intermontane`: levels trapped fold-belt depressions relative to the local physical-km smoothed mountain floor (`~500..2800 m` depending on host belt height) with sharply reduced roughness, forming high intermontane valleys and endorheic basin floors without ever dragging them down to lowland heights.
 
-- `VolcanicArc`: higher central cones and rougher slopes;
-- `ShelfArchipelago`: low islands with broad shallow shelves whose extent is anisotropic and lobe-shaped, avoiding perfectly circular reef halos around isolated islands;
-- `Microcontinent`: mixed mini-relief;
-- `UpliftedRidge`: elongated ridge-like islands;
-- `Hotspot`: volcanic high points with a chain-like profile.
+### 4. Resolution-Independent Island Profiles
 
-Island profile relief is scaled by `SmallIslandReliefFactor`, blended back toward full strength as island area grows. The same pass applies a soft broad ceiling only to the truly small end of classified island landmasses: the ceiling is strongest on the smallest islands, fades out across the lower-middle size range, and is skipped for larger classified islands. Its strength also depends on `SmallIslandReliefFactor`, so a value near `1` leaves excess relief mostly unrestricted while lower values compress oversized peaks more aggressively. Local cone, hotspot-chain, or ridge cells can still receive extra peak allowance through a narrow size/shape/noise gate, so high points can form as local landmarks without occupying the whole island. This prevents tiny volcanic arcs or hotspot islands from turning into near-maximum-elevation rock walls after the general tectonic and volcanic uplift passes have already raised them, while larger islands remain capable of stronger mountains.
+Small landmasses use `TectonicIsland` classification coupled with physical `CrustalArchitecture.LandComponents` (`AreaKm2` and component ownership so island profiles never bleed onto neighboring continents) and physical-kilometer distances / `TerrainNoise3D`:
+
+- `VolcanicArc`: stratovolcanic cones and axial ridges damped where continental `OrogenReliefBuilder` already raised a tall volcanic arc;
+- `ShelfArchipelago`: low rolling coastal topography (sparing crossing fold belts) with continuous domain-warped shallow shoal banks off shore rather than hard circular discs;
+- `Microcontinent`: organic domain-warped interior highlands and escarpments;
+- `UpliftedRidge`: elongated strike-aligned axial ridges;
+- `Hotspot`: shield-volcano peaks with an age-graded volcanic chain profile.
+
+Island relief scales with `SmallIslandReliefFactor` blended smoothly as physical equivalent radius grows (`AreaKm2`-derived `islandSize`), preserving the soft small-island relief ceiling with local peak allowances consistently across grid resolutions.
 
 ### 5. Bathymetric Structure
 

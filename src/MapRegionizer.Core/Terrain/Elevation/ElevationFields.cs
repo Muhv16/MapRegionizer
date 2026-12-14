@@ -25,7 +25,12 @@ internal sealed record MountainFields(
     double[] MountainPassPotential,
     double[] FoothillInfluence);
 
-internal sealed record BasinFields(double[] BasinInfluence);
+internal sealed record BasinFields(
+    double[] BasinInfluence,
+    double[] FlattenWeight,
+    double[] TargetElevationMeters,
+    byte[] DominantBasinKind,
+    bool HasAuthoritativeBasins);
 
 internal sealed record ElevationRasterSet(
     double[] Elevation,

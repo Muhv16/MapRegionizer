@@ -10,7 +10,8 @@ internal sealed class ErosionPass
         ElevationRasterSet rasters,
         ElevationInput context,
         TectonicFields tectonicFields,
-        OrogenReliefFields? orogenRelief = null)
+        OrogenReliefFields? orogenRelief = null,
+        ExtensionalAndIntraplateFields? extensionalFields = null)
     {
         SmoothElevation(
             context.Mask,
@@ -18,10 +19,17 @@ internal sealed class ErosionPass
             tectonicFields.RidgeMask,
             tectonicFields.CollisionMask,
             orogenRelief?.RidgeProtection,
+            extensionalFields?.EscarpmentProtection,
             context.Options,
             rasters.ErosionMask,
             context.GridTopology);
-        LiftInteriorLowlands(context.Mask, rasters.Elevation, context.DistanceToWater, context.ShelfWidth);
+        LiftInteriorLowlands(
+            context.Mask,
+            rasters.Elevation,
+            context.DistanceToWater,
+            context.ShelfWidth,
+            extensionalFields?.RiftGrabenIntensity,
+            context.SedimentaryBasins);
         EnforceConstraints(context.Mask, context.WaterBodyTopology, rasters.Elevation, context.Options);
         return rasters;
     }
@@ -32,6 +40,7 @@ internal sealed class ErosionPass
         double[] ridgeMask,
         double[] collisionMask,
         double[]? ridgeProtection,
+        double[]? escarpmentProtection,
         ElevationGenerationOptions options,
         double[] erosionMask,
         IGridTopology? topology = null)
@@ -80,8 +89,10 @@ internal sealed class ErosionPass
 
                     var average = sameSurfaceSum / sameSurfaceWeight;
                     var orogenProtect = isLand && ridgeProtection is not null ? ridgeProtection[index] * 0.88 : 0.0;
+                    var scarpProtect = isLand && escarpmentProtection is not null ? escarpmentProtection[index] * 0.85 : 0.0;
+                    var structuralProtect = Math.Max(orogenProtect, scarpProtect);
                     var protectedRelief = Math.Clamp(
-                        Math.Max(collisionMask[index] * 0.70, orogenProtect) + ridgeMask[index] * (isLand ? 0.08 : 0.20),
+                        Math.Max(collisionMask[index] * 0.70, structuralProtect) + ridgeMask[index] * (isLand ? 0.08 : 0.20),
                         0.0,
                         0.90);
 
@@ -129,7 +140,13 @@ internal sealed class ErosionPass
         }
     }
 
-    internal static void LiftInteriorLowlands(MapMask mask, double[] elevation, double[] distanceToWater, double shelfWidth)
+    internal static void LiftInteriorLowlands(
+        MapMask mask,
+        double[] elevation,
+        double[] distanceToWater,
+        double shelfWidth,
+        double[]? riftGrabenIntensity = null,
+        SedimentaryBasinMap? sedimentaryBasins = null)
     {
         for (var y = 0; y < mask.Height; y++)
         {
@@ -140,6 +157,16 @@ internal sealed class ErosionPass
                     continue;
 
                 var index = y * mask.Width + x;
+                // Do not artificially lift deep rift grabens, aulacogen corridors, or thick interior sedimentary basins.
+                if (riftGrabenIntensity is not null && riftGrabenIntensity[index] > 0.14)
+                    continue;
+                if (sedimentaryBasins is not null)
+                {
+                    var kind = sedimentaryBasins.GetBasinKind(x, y);
+                    if (kind is SedimentaryBasinKind.RiftGraben or SedimentaryBasinKind.Aulacogen or SedimentaryBasinKind.IntracratonicSag)
+                        continue;
+                }
+
                 var inland = Math.Clamp((distanceToWater[index] - shelfWidth * 1.25) / Math.Max(1.0, shelfWidth * 4.0), 0, 1);
                 if (inland <= 0)
                     continue;
