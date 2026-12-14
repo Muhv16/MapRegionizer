@@ -74,7 +74,7 @@ internal sealed class ElevationGenerator
             coastalFields,
             mountainFields,
             basinFields);
-        var eroded = _erosionPass.Apply(raw, context, tectonicFields, orogenRelief, extensionalFields);
+        var eroded = _erosionPass.Apply(raw, context, tectonicFields, isostaticFields, orogenRelief, extensionalFields);
         _terrainClassifier.Classify(eroded, context, tectonicFields, basinFields, mountainFields);
 
         return ElevationMapFactory.CreateBaseTerrain(context, eroded);

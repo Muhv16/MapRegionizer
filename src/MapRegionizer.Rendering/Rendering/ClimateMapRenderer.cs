@@ -24,6 +24,9 @@ internal static class ClimateMapRenderer
         var image = new Image<Rgba32>(width, height);
         var pixelSize = Math.Max(double.Epsilon, map.Bounds.UnitsPerCell * options.Scale);
         var elevationOptions = options.Elevation;
+        var hillshadeMetrics = options.DrawHillshade && elevation is not null && options.Mode == ClimateRenderMode.Biomes
+            ? ElevationMapRenderer.HillshadeGridMetrics.Create(elevation.Width, elevation.Height, map.SpatialReference)
+            : null;
 
         image.ProcessPixelRows(accessor =>
         {
@@ -34,8 +37,8 @@ internal static class ClimateMapRenderer
                 for (var x = 0; x < row.Length; x++)
                 {
                     var sourceX = Math.Clamp((int)(x / pixelSize), 0, climate.Width - 1);
-                    var shade = options.DrawHillshade && elevation is not null && options.Mode == ClimateRenderMode.Biomes
-                        ? ElevationMapRenderer.ComputeHillshade(elevation, Math.Min(sourceX, elevation.Width - 1), Math.Min(sourceY, elevation.Height - 1), elevationOptions)
+                    var shade = hillshadeMetrics is not null && elevation is not null
+                        ? ElevationMapRenderer.ComputeHillshade(elevation, Math.Min(sourceX, elevation.Width - 1), Math.Min(sourceY, elevation.Height - 1), elevationOptions, hillshadeMetrics)
                         : 1.0;
                     row[x] = GetClimateColor(map, climate, sourceX, sourceY, shade, options);
                 }

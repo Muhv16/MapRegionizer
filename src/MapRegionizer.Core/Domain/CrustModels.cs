@@ -318,19 +318,19 @@ public enum CoastalZoneKind
 /// <summary>Broad elevation band derived from <see cref="ElevationMap"/> values.</summary>
 public enum ElevationZoneKind
 {
-    /// <summary>Deep abyssal ocean (&lt;= -3000 m).</summary>
+    /// <summary>Deep abyssal ocean (&lt;= -2200 m).</summary>
     DeepOcean,
-    /// <summary>Shallow shelf sea (-3000 m to 0 m).</summary>
+    /// <summary>Shallow shelf sea and upper slope (-2200 m to 0 m).</summary>
     ShelfSea,
     /// <summary>Low-lying coastal plains (0 m to 180 m).</summary>
     CoastalLowland,
-    /// <summary>Interior lowlands (180 m to 900 m).</summary>
+    /// <summary>Interior lowlands (180 m to 700 m).</summary>
     Lowland,
-    /// <summary>Highlands and foothills (900 m to 2200 m).</summary>
+    /// <summary>Highlands, shields, plateaus, and foothills (700 m to 1800 m).</summary>
     Highland,
-    /// <summary>Mountain ranges (2200 m to 5200 m).</summary>
+    /// <summary>Mountain ranges (1800 m to 4600 m).</summary>
     Mountain,
-    /// <summary>Extreme high-altitude peaks (&gt;= 5200 m).</summary>
+    /// <summary>Extreme high-altitude alpine peaks (&gt;= 4600 m).</summary>
     IceCapCandidate
 }
 

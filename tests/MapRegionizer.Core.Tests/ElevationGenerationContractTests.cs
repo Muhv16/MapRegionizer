@@ -4,6 +4,7 @@ using MapRegionizer.Core.Generation.Stages;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
 using MapRegionizer.Core.Terrain;
+using MapRegionizer.Rendering;
 using Xunit;
 
 namespace MapRegionizer.Core.Tests;
@@ -1674,5 +1675,526 @@ public sealed class ElevationGenerationContractTests
             var interMedian = intermontaneElevs[intermontaneElevs.Count / 2];
             Assert.True(interMedian > sagMedian + 250.0, $"Expected Intermontane median ({interMedian:F1} m) > IntracratonicSag median ({sagMedian:F1} m) + 250 m.");
         }
+    }
+
+    [Fact]
+    public void PhysicalErosionProtectsRidgesScarpsAndOceanStructuresScaleInvariantly()
+    {
+        static (double UnprotectedRemaining, double RidgeRemaining, double ScarpRemaining, double TrenchDepth, double MorCrest) RunErosionScenario(int width, int height)
+        {
+            var scale = width / 160;
+            var length = width * height;
+            var land = new HashSet<GridPoint>();
+            for (var y = 10 * scale; y < 70 * scale; y++)
+            {
+                for (var x = 10 * scale; x < 90 * scale; x++)
+                    land.Add(new GridPoint(x, y));
+            }
+
+            var mask = new MapMask(width, height, land);
+            var spatial = MapSpatialContext.Create(
+                width,
+                height,
+                new MapSpatialOptions
+                {
+                    WorldModel = WorldModelDescriptor.SphericalKilometers(6371.0),
+                    Topology = GridTopologyKind.CylindricalX
+                });
+            var metrics = TerrainSpatialMetrics.Create(width, height, spatial, spatial.GridTopology);
+
+            var crust = new byte[length];
+            var coastal = new byte[length];
+            var province = new byte[length];
+            var nanField = Enumerable.Repeat(double.NaN, length).ToArray();
+            var elevation = new double[length];
+            var ridgeProtect = new double[length];
+            var scarpProtect = new double[length];
+            var trenchFactor = new double[length];
+            var zero = new double[length];
+            var erosionMask = new double[length];
+
+            var unprotectedCenter = new GridPoint(30 * scale, 40 * scale);
+            var ridgeCenter = new GridPoint(50 * scale, 40 * scale);
+            var scarpCenter = new GridPoint(70 * scale, 40 * scale);
+            var trenchCenter = new GridPoint(115 * scale, 40 * scale);
+            var morCenter = new GridPoint(138 * scale, 40 * scale);
+
+            for (var y = 0; y < height; y++)
+            {
+                for (var x = 0; x < width; x++)
+                {
+                    var pt = new GridPoint(x, y);
+                    var idx = y * width + x;
+                    var isLand = mask.IsLand(pt);
+                    crust[idx] = (byte)(isLand ? CrustKind.Continental : CrustKind.Oceanic);
+
+                    if (isLand)
+                    {
+                        var h = 400.0;
+                        var dUnp = metrics.DistanceKm(pt, unprotectedCenter);
+                        var dRid = metrics.DistanceKm(pt, ridgeCenter);
+                        var dScp = metrics.DistanceKm(pt, scarpCenter);
+                        h += 1600.0 * Math.Exp(-(dUnp * dUnp) / (2.0 * 210.0 * 210.0));
+                        h += 1600.0 * Math.Exp(-(dRid * dRid) / (2.0 * 210.0 * 210.0));
+                        h += 1600.0 * Math.Exp(-(dScp * dScp) / (2.0 * 210.0 * 210.0));
+                        elevation[idx] = h;
+                        ridgeProtect[idx] = Math.Exp(-(dRid * dRid) / (2.0 * 320.0 * 320.0));
+                        scarpProtect[idx] = Math.Exp(-(dScp * dScp) / (2.0 * 320.0 * 320.0));
+                    }
+                    else
+                    {
+                        var dTr = metrics.DistanceKm(pt, trenchCenter);
+                        var dMor = metrics.DistanceKm(pt, morCenter);
+                        var h = -4500.0;
+                        if (dTr < 180.0)
+                        {
+                            var tf = Math.Exp(-(dTr * dTr) / (2.0 * 80.0 * 80.0));
+                            h -= 3500.0 * tf;
+                            trenchFactor[idx] = tf;
+                            province[idx] = (byte)TectonicProvinceKind.OceanicTrench;
+                        }
+                        else if (dMor < 180.0)
+                        {
+                            h += 1900.0 * Math.Exp(-(dMor * dMor) / (2.0 * 85.0 * 85.0));
+                            province[idx] = (byte)TectonicProvinceKind.MidOceanRidge;
+                        }
+
+                        elevation[idx] = h;
+                    }
+                }
+            }
+
+            var crustFields = new CrustFieldMap(width, height, crust, coastal, nanField, nanField, nanField, nanField, nanField, provinceKind: province);
+            var options = new ElevationGenerationOptions { Erosion = 0.95 };
+
+            ErosionPass.SmoothElevationPhysical(
+                mask,
+                crustFields,
+                elevation,
+                metrics,
+                zero,
+                zero,
+                trenchFactor,
+                zero,
+                ridgeProtect,
+                scarpProtect,
+                options,
+                erosionMask);
+
+            return (
+                elevation[unprotectedCenter.Y * width + unprotectedCenter.X] - 400.0,
+                elevation[ridgeCenter.Y * width + ridgeCenter.X] - 400.0,
+                elevation[scarpCenter.Y * width + scarpCenter.X] - 400.0,
+                elevation[trenchCenter.Y * width + trenchCenter.X],
+                elevation[morCenter.Y * width + morCenter.X]);
+        }
+
+        var coarse = RunErosionScenario(160, 80);
+        var fine = RunErosionScenario(320, 160);
+
+        // Protected ridge crests and rift escarpments lose far less elevation than unprotected peaks.
+        Assert.True(coarse.RidgeRemaining > coarse.UnprotectedRemaining + 120.0, $"Expected protected ridge ({coarse.RidgeRemaining:F1} m) >> unprotected ({coarse.UnprotectedRemaining:F1} m).");
+        Assert.True(coarse.ScarpRemaining > coarse.UnprotectedRemaining + 110.0, $"Expected protected escarpment ({coarse.ScarpRemaining:F1} m) >> unprotected ({coarse.UnprotectedRemaining:F1} m).");
+        Assert.True(fine.RidgeRemaining > fine.UnprotectedRemaining + 120.0, $"Expected fine protected ridge ({fine.RidgeRemaining:F1} m) >> unprotected ({fine.UnprotectedRemaining:F1} m).");
+
+        // Ocean trenches and mid-ocean ridges keep crisp relief through physical diffusion.
+        Assert.True(fine.TrenchDepth < -7100.0, $"Expected protected trench depth < -7100 m, got {fine.TrenchDepth:F1} m.");
+        Assert.True(fine.MorCrest > -3100.0, $"Expected protected MOR crest > -3100 m, got {fine.MorCrest:F1} m.");
+
+        // Physical scale invariance across 2x grid resolution: unprotected peak attenuation matches closely.
+        var ratio = fine.UnprotectedRemaining / Math.Max(1.0, coarse.UnprotectedRemaining);
+        Assert.InRange(ratio, 0.90, 1.12);
+    }
+
+    [Fact]
+    public void TerrainClassifierUsesProvincesBasinsAndPhysicalDistancesWithoutRandomOceanBlobs()
+    {
+        const int width = 120;
+        const int height = 60;
+        var length = width * height;
+
+        var land = new HashSet<GridPoint>();
+        for (var y = 10; y < 50; y++)
+        {
+            for (var x = 10; x < 64; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var spatial = MapSpatialContext.Create(
+            width,
+            height,
+            new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.SphericalKilometers(6371.0),
+                Topology = GridTopologyKind.CylindricalX
+            });
+        var metrics = TerrainSpatialMetrics.Create(width, height, spatial, spatial.GridTopology);
+        var noise3D = new TerrainNoise3D(42, metrics);
+
+        var crust = new byte[length];
+        var coastal = new byte[length];
+        var province = new byte[length];
+        var oceanAge = Enumerable.Repeat(double.NaN, length).ToArray();
+        var nanField = Enumerable.Repeat(double.NaN, length).ToArray();
+        var basinKind = new byte[length];
+        var sedThick = new double[length];
+
+        var elevation = new double[length];
+        var roughness = Enumerable.Repeat(0.25, length).ToArray();
+        var sedimentSupply = new double[length];
+        var heatFlow = new double[length];
+        var basinInfluence = new double[length];
+        var foothill = new double[length];
+        var ridge = new double[length];
+        var riftProv = new double[length];
+        var riftGraben = new double[length];
+        var terrainClasses = new byte[length];
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var pt = new GridPoint(x, y);
+                var idx = y * width + x;
+                if (mask.IsLand(pt))
+                {
+                    crust[idx] = (byte)CrustKind.Continental;
+                    province[idx] = (byte)TectonicProvinceKind.CratonPlatform;
+                    elevation[idx] = 320.0;
+                }
+                else
+                {
+                    crust[idx] = (byte)CrustKind.Oceanic;
+                    province[idx] = (byte)TectonicProvinceKind.OceanicAbyssal;
+                    oceanAge[idx] = 45.0;
+                    elevation[idx] = -3900.0;
+                }
+            }
+        }
+
+        // Land test probes:
+        var beachCell = new GridPoint(10, 30);
+        elevation[beachCell.Y * width + beachCell.X] = 22.0;
+
+        var interiorLowCell = new GridPoint(38, 30);
+        elevation[interiorLowCell.Y * width + interiorLowCell.X] = 28.0; // Far inland -> must NOT be Beach!
+
+        var intermontaneCell = new GridPoint(26, 24);
+        elevation[intermontaneCell.Y * width + intermontaneCell.X] = 1450.0;
+        basinKind[intermontaneCell.Y * width + intermontaneCell.X] = (byte)SedimentaryBasinKind.Intermontane;
+        sedThick[intermontaneCell.Y * width + intermontaneCell.X] = 2.5;
+        basinInfluence[intermontaneCell.Y * width + intermontaneCell.X] = 0.72;
+
+        var lipCell = new GridPoint(34, 24);
+        elevation[lipCell.Y * width + lipCell.X] = 1120.0;
+        province[lipCell.Y * width + lipCell.X] = (byte)TectonicProvinceKind.LargeIgneousProvince;
+        roughness[lipCell.Y * width + lipCell.X] = 0.22;
+
+        var shieldCell = new GridPoint(42, 24);
+        elevation[shieldCell.Y * width + shieldCell.X] = 540.0;
+        province[shieldCell.Y * width + shieldCell.X] = (byte)TectonicProvinceKind.CratonShield;
+
+        var sagCell = new GridPoint(48, 24);
+        elevation[sagCell.Y * width + sagCell.X] = 240.0;
+        basinKind[sagCell.Y * width + sagCell.X] = (byte)SedimentaryBasinKind.IntracratonicSag;
+        sedThick[sagCell.Y * width + sagCell.X] = 3.2;
+        basinInfluence[sagCell.Y * width + sagCell.X] = 0.78;
+        sedimentSupply[sagCell.Y * width + sagCell.X] = 0.70;
+
+        var aulacogenCell = new GridPoint(48, 34);
+        elevation[aulacogenCell.Y * width + aulacogenCell.X] = 210.0;
+        basinKind[aulacogenCell.Y * width + aulacogenCell.X] = (byte)SedimentaryBasinKind.Aulacogen;
+        sedThick[aulacogenCell.Y * width + aulacogenCell.X] = 4.5;
+
+        var mountainCell = new GridPoint(32, 36);
+        elevation[mountainCell.Y * width + mountainCell.X] = 2600.0;
+        ridge[mountainCell.Y * width + mountainCell.X] = 0.75;
+
+        // Ocean test probes:
+        var trenchCell = new GridPoint(82, 30);
+        province[trenchCell.Y * width + trenchCell.X] = (byte)TectonicProvinceKind.OceanicTrench;
+        elevation[trenchCell.Y * width + trenchCell.X] = -7400.0;
+
+        var morCell = new GridPoint(92, 30);
+        province[morCell.Y * width + morCell.X] = (byte)TectonicProvinceKind.MidOceanRidge;
+        elevation[morCell.Y * width + morCell.X] = -2650.0;
+
+        var plateauCell = new GridPoint(100, 30);
+        province[plateauCell.Y * width + plateauCell.X] = (byte)TectonicProvinceKind.OceanicPlateau;
+        elevation[plateauCell.Y * width + plateauCell.X] = -1850.0;
+
+        var oldAbyssCell = new GridPoint(108, 30);
+        oceanAge[oldAbyssCell.Y * width + oldAbyssCell.X] = 135.0;
+        elevation[oldAbyssCell.Y * width + oldAbyssCell.X] = -5200.0;
+
+        var crustFields = new CrustFieldMap(width, height, crust, coastal, oceanAge, nanField, nanField, nanField, nanField, provinceKind: province);
+        var sedBasins = new SedimentaryBasinMap(width, height, [], new int[length], basinKind, sedThick, new double[length], new double[length]);
+        var distLandKm = metrics.ComputeDistanceKm(mask, sourceIsLand: true);
+        var distWaterKm = metrics.ComputeDistanceKm(mask, sourceIsLand: false);
+        var enclosure = metrics.BuildLandEnclosureFieldKm(mask, sigmaKm: 320.0);
+
+        TerrainClassifier.ClassifyTerrain(
+            mask,
+            crustFields,
+            sedBasins,
+            metrics,
+            noise3D,
+            elevation,
+            roughness,
+            distLandKm,
+            distWaterKm,
+            enclosure,
+            sedimentSupply,
+            heatFlow,
+            basinInfluence,
+            foothill,
+            ridge,
+            ridgeMask: null,
+            subductionMask: null,
+            riftProv,
+            riftGraben,
+            terrainClasses);
+
+        TerrainClassKind ClassAt(GridPoint p) => (TerrainClassKind)terrainClasses[p.Y * width + p.X];
+
+        Assert.Equal(TerrainClassKind.Beach, ClassAt(beachCell));
+        Assert.NotEqual(TerrainClassKind.Beach, ClassAt(interiorLowCell));
+        Assert.Equal(TerrainClassKind.DryBasin, ClassAt(intermontaneCell));
+        Assert.Equal(TerrainClassKind.DesertPlateauCandidate, ClassAt(lipCell));
+        Assert.Equal(TerrainClassKind.Highland, ClassAt(shieldCell));
+        Assert.Equal(TerrainClassKind.SedimentaryBasin, ClassAt(sagCell));
+        Assert.Equal(TerrainClassKind.AlluvialPlain, ClassAt(aulacogenCell));
+        Assert.Equal(TerrainClassKind.Mountain, ClassAt(mountainCell));
+
+        Assert.Equal(TerrainClassKind.Trench, ClassAt(trenchCell));
+        Assert.Equal(TerrainClassKind.SubmarineRidge, ClassAt(morCell));
+        Assert.Equal(TerrainClassKind.ShallowBank, ClassAt(plateauCell));
+        Assert.Equal(TerrainClassKind.AbyssalBasin, ClassAt(oldAbyssCell));
+
+        // Open young abyssal floor has zero spurious noise-induced DeepChannel blobs.
+        var spuriousDeepChannel = 0;
+        for (var y = 12; y < 48; y++)
+        {
+            for (var x = 76; x < 116; x++)
+            {
+                if ((TerrainClassKind)terrainClasses[y * width + x] == TerrainClassKind.DeepChannel)
+                    spuriousDeepChannel++;
+            }
+        }
+
+        Assert.Equal(0, spuriousDeepChannel);
+    }
+
+    [Fact]
+    public void LakeLevelGeneratorClassifiesRiftGrabenLakeAsTectonicAndScalesPhysicallyAcrossResolutions()
+    {
+        static WaterBodySurface RunLakeScenario(int width, int height)
+        {
+            var scale = width / 120;
+            var land = new HashSet<GridPoint>();
+            for (var y = 8 * scale; y < 52 * scale; y++)
+            {
+                for (var x = 14 * scale; x < 106 * scale; x++)
+                {
+                    // Elongated N-S inland rift lake carved out of the continent interior.
+                    if (x >= 58 * scale && x < 62 * scale && y >= 22 * scale && y < 38 * scale)
+                        continue;
+                    land.Add(new GridPoint(x, y));
+                }
+            }
+
+            var mask = new MapMask(width, height, land);
+            var spatial = MapSpatialContext.Create(
+                width,
+                height,
+                new MapSpatialOptions
+                {
+                    WorldModel = WorldModelDescriptor.SphericalKilometers(6371.0),
+                    Topology = GridTopologyKind.CylindricalX
+                });
+            var length = width * height;
+            var crust = new byte[length];
+            var coastal = new byte[length];
+            var nanField = Enumerable.Repeat(double.NaN, length).ToArray();
+            var basinKind = new byte[length];
+            var sedThick = new double[length];
+            var baseElevation = new double[length];
+            var zeros = new double[length];
+            var classes = new byte[length];
+
+            for (var y = 0; y < height; y++)
+            {
+                for (var x = 0; x < width; x++)
+                {
+                    var pt = new GridPoint(x, y);
+                    var idx = y * width + x;
+                    crust[idx] = (byte)(mask.IsLand(pt) ? CrustKind.Continental : CrustKind.Oceanic);
+                    baseElevation[idx] = mask.IsLand(pt) ? 620.0 : -3500.0;
+                    if (x >= 56 * scale && x < 64 * scale && y >= 20 * scale && y < 40 * scale)
+                    {
+                        basinKind[idx] = (byte)SedimentaryBasinKind.RiftGraben;
+                        sedThick[idx] = 5.5;
+                    }
+                }
+            }
+
+            var baseTerrain = new ElevationMap(width, height, baseElevation, baseElevation.ToArray(), zeros, Enumerable.Repeat(0.25, length).ToArray(), zeros, classes, zeros, zeros, zeros, zeros);
+            var crustFields = new CrustFieldMap(width, height, crust, coastal, nanField, nanField, nanField, nanField, nanField);
+            var sedBasins = new SedimentaryBasinMap(width, height, [], new int[length], basinKind, sedThick, zeros, zeros);
+            var emptyBoundaries = new TectonicBoundaryMap(width, height, []);
+            var riftSegment = new RiftProvinceSegment(new GridPoint(60 * scale, 30 * scale), new GridVector(0, 1), 16.0 * scale, 3.0 * scale, 1.0, false);
+            var riftProvince = new RiftProvince(1, RiftProvinceKind.ContinentalRift, [new GridPoint(60 * scale, 30 * scale)], [riftSegment], Age: 12.0, Activity: 0.9, MeanScore: 0.85, BaseWidth: 3.0 * scale);
+            var rifts = new RiftProvinceMap(width, height, [riftProvince], zeros, zeros, zeros, zeros, zeros, zeros);
+            var features = new TectonicFeatureMap(width, height, [], [], zeros, zeros, zeros, zeros, zeros, zeros);
+
+            var session = MapGenerationSession.Create(mask, new MapGenerationOptions { Seed = 42 });
+            session.RunUntil(MapDataKeys.WaterBodyTopology);
+            var waterTopology = session.WaterBodyTopology!;
+            var emptyLakes = GeneratedLakeMap.Empty(width, height);
+
+            var result = new LakeLevelGenerator().Generate(
+                mask,
+                baseTerrain,
+                crustFields,
+                emptyBoundaries,
+                rifts,
+                features,
+                waterTopology,
+                emptyLakes,
+                new ElevationGenerationOptions(),
+                spatial.GridTopology,
+                crustalArchitecture: null,
+                orogenProvinces: null,
+                sedimentaryBasins: sedBasins,
+                spatialContext: spatial,
+                seed: 42);
+
+            return Assert.Single(result.WaterSurfaces!.Bodies, b => b.Kind is WaterBodyKind.InlandLake or WaterBodyKind.InlandSea);
+        }
+
+        var coarseLake = RunLakeScenario(120, 60);
+        var fineLake = RunLakeScenario(240, 120);
+
+        Assert.Equal(LakeOriginKind.Tectonic, coarseLake.LakeOrigin);
+        Assert.Equal(LakeOriginKind.Tectonic, fineLake.LakeOrigin);
+        Assert.Equal(LakeProfileKind.TectonicTrough, coarseLake.LakeProfile);
+        Assert.Equal(LakeProfileKind.TectonicTrough, fineLake.LakeProfile);
+        Assert.True(coarseLake.MaxDepthMeters > 80.0, $"Expected deep coarse rift lake (>80 m), got {coarseLake.MaxDepthMeters:F1} m.");
+        Assert.True(fineLake.MaxDepthMeters > 80.0, $"Expected deep fine rift lake (>80 m), got {fineLake.MaxDepthMeters:F1} m.");
+
+        // Physical depth and water surface stay scale-consistent across 2x grid resolution.
+        var depthRatio = fineLake.MaxDepthMeters / Math.Max(1.0, coarseLake.MaxDepthMeters);
+        Assert.InRange(depthRatio, 0.72, 1.38);
+    }
+
+    [Fact]
+    public void ElevationRendererHillshadeIsScaleInvariantAndHypsometricStopsMatchPhysicalRanges()
+    {
+        static (double FlatLuma, double NwLitLuma, double SeShadowLuma, RgbaColor MidMountainColor, RgbaColor HighSummitColor) RenderSlopeScenario(int width, int height)
+        {
+            var length = width * height;
+            var spatialRef = new MapSpatialReference
+            {
+                GridWidth = width,
+                GridHeight = height,
+                UnitsPerCell = 1.0,
+                WorldModel = WorldModelDescriptor.SphericalKilometers(6371.0),
+                Coverage = MapCoverage.Global(),
+                GridMapping = GridMappingKind.Equirectangular,
+                Topology = GridTopologyKind.CylindricalX
+            };
+            var metrics = TerrainSpatialMetrics.Create(width, height, MapSpatialContext.Create(width, height, new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.SphericalKilometers(6371.0),
+                Topology = GridTopologyKind.CylindricalX
+            }));
+
+            var elevation = new double[length];
+            var classes = new byte[length];
+            var zeros = new double[length];
+            var nanSurface = Enumerable.Repeat(double.NaN, length).ToArray();
+
+            // Place a physical conical mountain centered at the equator (x=width/2, y=height/2) with constant slope (~22 m/km).
+            var peak = new GridPoint(width / 2, height / 2);
+            for (var y = 0; y < height; y++)
+            {
+                for (var x = 0; x < width; x++)
+                {
+                    var idx = y * width + x;
+                    var dKm = metrics.DistanceKm(new GridPoint(x, y), peak);
+                    var h = Math.Max(200.0, 5800.0 - dKm * 18.0);
+                    elevation[idx] = h;
+                    classes[idx] = (byte)(h >= 1800.0 ? TerrainClassKind.Mountain : TerrainClassKind.Highland);
+                }
+            }
+
+            // Dedicated flat probes for 2400 m alpine rock vs 5600 m snow summit.
+            var midX = width / 8;
+            var midY = height / 2;
+            var highX = width * 7 / 8;
+            var highY = height / 2;
+            for (var dy = -2; dy <= 2; dy++)
+            {
+                for (var dx = -2; dx <= 2; dx++)
+                {
+                    elevation[(midY + dy) * width + (midX + dx)] = 2400.0;
+                    classes[(midY + dy) * width + (midX + dx)] = (byte)TerrainClassKind.Mountain;
+                    elevation[(highY + dy) * width + (highX + dx)] = 5600.0;
+                    classes[(highY + dy) * width + (highX + dx)] = (byte)TerrainClassKind.Mountain;
+                }
+            }
+
+            var elevMap = new ElevationMap(width, height, elevation, elevation.ToArray(), zeros, zeros, zeros, classes, zeros, zeros, zeros, zeros, elevation.ToArray(), nanSurface);
+            var map = new GeneratedMap(
+                new MapBounds(width, height, 1.0),
+                [],
+                [],
+                [],
+                WorldContextMode.Isolated,
+                Elevation: elevMap,
+                SpatialReference: spatialRef);
+
+            var lit = MapImageRenderer.RenderElevation(map, new ElevationRenderOptions { DrawHillshade = true });
+            var flat = MapImageRenderer.RenderElevation(map, new ElevationRenderOptions { DrawHillshade = false });
+
+            // Sample physical offset 100 km NW and 100 km SE of the peak.
+            var offsetCells = Math.Max(1, (int)Math.Round(100.0 / metrics.MeanCellKm));
+            var nwPx = lit.GetPixel(peak.X - offsetCells, peak.Y - offsetCells);
+            var sePx = lit.GetPixel(peak.X + offsetCells, peak.Y + offsetCells);
+            var nwFlat = flat.GetPixel(peak.X - offsetCells, peak.Y - offsetCells);
+
+            static double Luma(RgbaColor c) => 0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B;
+
+            return (
+                Luma(nwFlat),
+                Luma(nwPx),
+                Luma(sePx),
+                flat.GetPixel(midX, midY),
+                flat.GetPixel(highX, highY));
+        }
+
+        var defaultRenderOptions = new ElevationRenderOptions();
+        Assert.Equal(-9000.0, defaultRenderOptions.DeepOceanDepthMeters);
+        Assert.Equal(4600.0, defaultRenderOptions.SnowElevationMeters);
+
+        var coarse = RenderSlopeScenario(160, 80);
+        var fine = RenderSlopeScenario(320, 160);
+
+        // NW slope is distinctly lit while SE slope is shaded at both resolutions.
+        Assert.True(coarse.NwLitLuma > coarse.FlatLuma + 8.0, $"Expected coarse NW slope ({coarse.NwLitLuma:F1}) brighter than flat ({coarse.FlatLuma:F1}).");
+        Assert.True(coarse.SeShadowLuma < coarse.FlatLuma - 12.0, $"Expected coarse SE slope ({coarse.SeShadowLuma:F1}) darker than flat ({coarse.FlatLuma:F1}).");
+        Assert.True(fine.NwLitLuma > fine.FlatLuma + 8.0, $"Expected fine NW slope ({fine.NwLitLuma:F1}) brighter than flat ({fine.FlatLuma:F1}).");
+        Assert.True(fine.SeShadowLuma < fine.FlatLuma - 12.0, $"Expected fine SE slope ({fine.SeShadowLuma:F1}) darker than flat ({fine.FlatLuma:F1}).");
+
+        // Scale invariance: NW-vs-SE hillshade contrast matches closely across 2x grid resolution.
+        var coarseContrast = coarse.NwLitLuma - coarse.SeShadowLuma;
+        var fineContrast = fine.NwLitLuma - fine.SeShadowLuma;
+        var contrastRatio = fineContrast / Math.Max(1.0, coarseContrast);
+        Assert.InRange(contrastRatio, 0.80, 1.25);
+
+        // Snow line calibration: 2400 m mid-mountain remains rocky brown/grey while 5600 m summit is bright snow white.
+        Assert.True(coarse.MidMountainColor.R < 170 && coarse.MidMountainColor.B < 150, $"Expected 2400 m rock color without snow washout, got {coarse.MidMountainColor}.");
+        Assert.True(coarse.HighSummitColor.R > 215 && coarse.HighSummitColor.G > 215 && coarse.HighSummitColor.B > 215, $"Expected 5600 m snow summit, got {coarse.HighSummitColor}.");
     }
 }

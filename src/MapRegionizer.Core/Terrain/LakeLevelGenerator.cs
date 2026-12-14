@@ -20,9 +20,13 @@ internal sealed class LakeLevelGenerator
         CrustalArchitectureMap? crustalArchitecture = null,
         OrogenProvinceMap? orogenProvinces = null,
         SedimentaryBasinMap? sedimentaryBasins = null,
-        MapSpatialContext? spatialContext = null)
+        MapSpatialContext? spatialContext = null,
+        int seed = 0)
     {
         topology ??= spatialContext?.GridTopology ?? new CylindricalXTopology(mask.Width, mask.Height);
+        var metrics = TerrainSpatialMetrics.Create(mask.Width, mask.Height, spatialContext, topology);
+        var noise3D = new TerrainNoise3D(seed, metrics);
+
         var length = mask.Width * mask.Height;
         var elevation = baseTerrain.ElevationMetersSpan.ToArray();
         var baseElevation = baseTerrain.BaseElevationMetersSpan.ToArray();
@@ -36,20 +40,13 @@ internal sealed class LakeLevelGenerator
         var basinInfluence = baseTerrain.BasinInfluenceSpan.ToArray();
         var waterSurface = Enumerable.Repeat(double.NaN, length).ToArray();
 
-        var distanceToLand = ElevationGridMath.ComputeDistance(mask, sourceIsLand: true, topology);
-        var distanceToWater = ElevationGridMath.ComputeDistance(mask, sourceIsLand: false, topology);
-        var landEnclosure = ElevationGridMath.BuildLandEnclosureField(mask, topology);
-        var minDimension = Math.Max(1, Math.Min(mask.Width, mask.Height));
-        var shelfWidth = Math.Max(2.0, minDimension * 0.035 * options.ShelfWidthFactor);
-        var ridgeMask = new double[length];
-        var collisionMask = new double[length];
-        var massifMask = new double[length];
-        var subductionMask = new double[length];
-        var passiveMask = new double[length];
-
-        TectonicFieldBuilder.StampBoundaryMasks(mask, boundaries, ridgeMask, collisionMask, massifMask, subductionMask, passiveMask, topology);
-        ridgeMask = ElevationSignalMath.ShapeSignal(ElevationSignalMath.SmoothField(ridgeMask, mask.Width, mask.Height, 11, topology), 0.16, 1.65);
-        subductionMask = ElevationSignalMath.DiffuseTectonicLineSignal(subductionMask, mask.Width, mask.Height, 8, 11, 0.08, 1.18, 0.24, topology);
+        var distanceToLandKm = crustalArchitecture is not null
+            ? crustalArchitecture.DistanceToLandKmSpan.ToArray()
+            : metrics.ComputeDistanceKm(mask, sourceIsLand: true);
+        var distanceToWaterKm = crustalArchitecture is not null
+            ? crustalArchitecture.DistanceToWaterKmSpan.ToArray()
+            : metrics.ComputeDistanceKm(mask, sourceIsLand: false);
+        var landEnclosure = metrics.BuildLandEnclosureFieldKm(mask, sigmaKm: 320.0);
 
         var volcanism = ElevationSignalMath.BuildTerrainSignal(features, features.GetVolcanism, 4, 0.13, 1.15, topology);
         var heatFlow = ElevationSignalMath.BuildTerrainSignal(features, features.GetHeatFlow, 8, 0.22, 1.4, topology);
@@ -57,11 +54,15 @@ internal sealed class LakeLevelGenerator
         var riftProvince = ElevationSignalMath.BuildRiftProvinceSignal(riftProvinces, riftProvinces.GetRiftInfluence, 5, 0.035, 0.92, topology);
         var riftGraben = ElevationSignalMath.BuildRiftProvinceSignal(riftProvinces, riftProvinces.GetGrabenMask, 2, 0.05, 1.04, topology);
 
+        _ = orogenProvinces;
+
         var waterSurfaces = ApplyWaterSurfaceLevels(
             mask,
             waterBodyTopology,
             generatedLakes,
             boundaries,
+            riftProvinces,
+            sedimentaryBasins,
             elevation,
             waterSurface,
             riftProvince,
@@ -72,25 +73,28 @@ internal sealed class LakeLevelGenerator
             foothillInfluence,
             roughness,
             options,
-            topology);
+            metrics,
+            noise3D);
 
         Array.Clear(terrainClasses);
         TerrainClassifier.ClassifyTerrain(
             mask,
             crustFields,
+            sedimentaryBasins,
+            metrics,
+            noise3D,
             elevation,
             roughness,
-            distanceToLand,
-            distanceToWater,
+            distanceToLandKm,
+            distanceToWaterKm,
             landEnclosure,
-            shelfWidth,
             sedimentSupply,
             heatFlow,
             basinInfluence,
             foothillInfluence,
             ridgeContinuity,
-            ridgeMask,
-            subductionMask,
+            ridgeMask: null,
+            subductionMask: null,
             riftProvince,
             riftGraben,
             terrainClasses);
@@ -118,6 +122,8 @@ internal sealed class LakeLevelGenerator
         WaterBodyTopology waterBodyTopology,
         GeneratedLakeMap generatedLakes,
         TectonicBoundaryMap boundaries,
+        RiftProvinceMap riftProvinces,
+        SedimentaryBasinMap? sedimentaryBasins,
         double[] elevation,
         double[] waterSurface,
         double[] riftProvince,
@@ -128,9 +134,11 @@ internal sealed class LakeLevelGenerator
         double[] foothillInfluence,
         double[] roughness,
         ElevationGenerationOptions options,
-        IGridTopology topology)
+        TerrainSpatialMetrics metrics,
+        TerrainNoise3D noise3D)
     {
-        var faultContext = BuildLakeFaultContext(boundaries, mask.Width, mask.Height, topology);
+        var topology = metrics.Topology;
+        var faultContext = BuildLakeFaultContext(boundaries, riftProvinces, metrics);
         var bodyCells = new Dictionary<int, List<GridPoint>>();
         var generatedBodies = generatedLakes.Bodies.ToDictionary(b => b.Id.Value);
         bool IsHydrologyWater(GridPoint point) => !mask.IsLand(point) || generatedLakes.Contains(point);
@@ -172,7 +180,7 @@ internal sealed class LakeLevelGenerator
             var classification = waterBodyTopology.GetClassification(id);
             var kind = generatedBody is not null ? WaterBodyKind.InlandLake : classification?.Kind ?? WaterBodyKind.Ocean;
             var shoreline = FindShoreline(mask, cells, IsHydrologyWater, topology);
-            var metrics = ComputeLakeMetrics(
+            var lakeMetrics = ComputeLakeMetrics(
                 id,
                 kind,
                 cells,
@@ -185,11 +193,12 @@ internal sealed class LakeLevelGenerator
                 ridgeContinuity,
                 foothillInfluence,
                 roughness,
+                sedimentaryBasins,
                 faultContext,
                 mask.Width,
                 options,
-                topology);
-            var margin = ComputeLakeSurfaceMargin(cells.Count, mask.Width * mask.Height, options);
+                metrics);
+            var margin = ComputeLakeSurfaceMargin(lakeMetrics.AreaKm2, metrics.TotalAreaKm2, options);
             var spillElevation = shoreline.Count > 0
                 ? Percentile(shoreline.Select(p => elevation[p.Y * mask.Width + p.X]).ToList(), options.LakeSurfacePercentile)
                 : options.MinLandElevationMeters + margin;
@@ -202,7 +211,7 @@ internal sealed class LakeLevelGenerator
             };
 
             var maxDepth = kind is WaterBodyKind.InlandLake or WaterBodyKind.InlandSea
-                ? ComputeLakeMaxDepth(metrics, options)
+                ? ComputeLakeMaxDepth(lakeMetrics, options)
                 : Math.Max(0.0, surface - cells.Min(p => elevation[p.Y * mask.Width + p.X]));
             if (generatedBody is not null)
                 maxDepth = Math.Min(maxDepth, Math.Max(options.MinLakeDepthMeters, generatedBody.MaxDepthMeters));
@@ -215,7 +224,7 @@ internal sealed class LakeLevelGenerator
                 if (options.PreserveInlandWaterMask || !options.AllowLakeExpansion)
                     LiftShorelineRim(mask, shoreline, elevation, surface + margin, IsHydrologyWater);
 
-                ShapeLakeBed(mask, cells, elevation, surface, maxDepth, metrics, options, topology);
+                ShapeLakeBed(mask, cells, elevation, surface, maxDepth, lakeMetrics, options, metrics, noise3D);
             }
 
             surfaces.Add(new WaterBodySurface(
@@ -227,32 +236,41 @@ internal sealed class LakeLevelGenerator
                 maxDepth,
                 shoreline.Count,
                 cells.Count,
-                metrics.Centroid,
-                metrics.Location,
-                metrics.Origin,
-                metrics.Profile,
-                metrics.MeanShorelineElevationMeters,
-                metrics.ShorelineReliefMeters,
-                metrics.TectonicInfluence,
-                metrics.VolcanicInfluence));
+                lakeMetrics.Centroid,
+                lakeMetrics.Location,
+                lakeMetrics.Origin,
+                lakeMetrics.Profile,
+                lakeMetrics.MeanShorelineElevationMeters,
+                lakeMetrics.ShorelineReliefMeters,
+                lakeMetrics.TectonicInfluence,
+                lakeMetrics.VolcanicInfluence));
         }
 
         return new WaterSurfaceMap(mask.Width, mask.Height, waterSurface, surfaces);
     }
 
-    private static LakeFaultContext BuildLakeFaultContext(TectonicBoundaryMap boundaries, int width, int height, IGridTopology topology)
+    private static LakeFaultContext BuildLakeFaultContext(
+        TectonicBoundaryMap boundaries,
+        RiftProvinceMap riftProvinces,
+        TerrainSpatialMetrics metrics)
     {
+        var width = metrics.Width;
+        var height = metrics.Height;
+        var topology = metrics.Topology;
+        var rows = metrics.Rows;
         var influence = new double[width * height];
         var axisX = new double[width * height];
         var axisY = new double[width * height];
-        var radius = Math.Clamp((int)Math.Round(Math.Min(width, height) * 0.018), 2, 7);
+
+        // Resolution-independent physical fault influence corridor (~240 km half-width).
+        var faultRadiusKm = Math.Clamp(240.0, metrics.MeanCellKm * 1.4, Math.Max(metrics.MeanCellKm * 2.0, metrics.CharacteristicExtentKm * 0.045));
 
         foreach (var segment in boundaries.Segments)
         {
             if (segment.Points.Count == 0)
                 continue;
 
-            var direction = ComputeSegmentDirection(segment.Points, topology);
+            var direction = ComputeSegmentDirection(segment.Points, metrics);
             var modeWeight = segment.BoundaryMode switch
             {
                 BoundaryMode.ContinentalRift or BoundaryMode.Transtension => 1.0,
@@ -265,36 +283,90 @@ internal sealed class LakeLevelGenerator
 
             foreach (var point in segment.Points)
             {
-                foreach (var stamped in PointsInRadius(width, height, point, radius, topology))
-                {
-                    var distance = GridDistance(point, stamped, topology);
-                    var falloff = Math.Clamp(1.0 - distance / Math.Max(1.0, radius + 0.5), 0, 1);
-                    var value = strength * SmoothStep(falloff);
-                    var index = stamped.Y * width + stamped.X;
-                    if (value <= influence[index])
-                        continue;
+                StampFaultPoint(point, direction, strength, faultRadiusKm, metrics, topology, width, influence, axisX, axisY);
+            }
+        }
 
-                    influence[index] = value;
-                    axisX[index] = direction.X;
-                    axisY[index] = direction.Y;
-                }
+        // Also stamp active intraplate continental rift segments so rift-graben lakes inherit exact rift strike and fault strength.
+        foreach (var province in riftProvinces.Provinces)
+        {
+            if (province.Kind is not (RiftProvinceKind.ContinentalRift or RiftProvinceKind.DiffuseExtension or RiftProvinceKind.BackArcExtension))
+                continue;
+
+            var modeWeight = province.Kind == RiftProvinceKind.ContinentalRift ? 1.0 : 0.78;
+            foreach (var seg in province.Segments)
+            {
+                if ((uint)seg.Center.X >= (uint)width || (uint)seg.Center.Y >= (uint)height)
+                    continue;
+
+                var localStepKm = Math.Max(1e-3, Math.Sqrt(rows[seg.Center.Y].AreaKm2));
+                var segRadiusKm = Math.Clamp(Math.Max(faultRadiusKm * 0.85, seg.Width * localStepKm * 1.4), metrics.MeanCellKm * 1.3, faultRadiusKm * 1.45);
+                var strength = Math.Clamp((0.40 + province.Activity * 0.55) * Math.Clamp(seg.Strength, 0.2, 1.2) * modeWeight, 0.0, 1.0);
+                var dirLen = Math.Sqrt(seg.Direction.X * seg.Direction.X + seg.Direction.Y * seg.Direction.Y);
+                var dir = dirLen > 1e-4
+                    ? new GridVector(seg.Direction.X / dirLen, seg.Direction.Y / dirLen)
+                    : new GridVector(1, 0);
+
+                StampFaultPoint(seg.Center, dir, strength, segRadiusKm, metrics, topology, width, influence, axisX, axisY);
             }
         }
 
         return new LakeFaultContext(influence, axisX, axisY);
     }
 
-    private static GridVector ComputeSegmentDirection(IReadOnlyList<GridPoint> points, IGridTopology topology)
+    private static void StampFaultPoint(
+        GridPoint center,
+        GridVector direction,
+        double strength,
+        double radiusKm,
+        TerrainSpatialMetrics metrics,
+        IGridTopology topology,
+        int width,
+        double[] influence,
+        double[] axisX,
+        double[] axisY)
+    {
+        var radiusY = Math.Min(24, metrics.KmToCellsY(radiusKm, center.Y));
+        var radiusX = Math.Min(24, metrics.KmToCellsX(center.Y, radiusKm));
+        var invRadiusKm = 1.0 / Math.Max(1e-3, radiusKm);
+
+        for (var dy = -radiusY; dy <= radiusY; dy++)
+        {
+            for (var dx = -radiusX; dx <= radiusX; dx++)
+            {
+                if (!topology.TryResolve(center, dx, dy, out var stamped))
+                    continue;
+
+                var distKm = metrics.DistanceKm(center, stamped);
+                if (distKm > radiusKm)
+                    continue;
+
+                var falloff = Math.Clamp(1.0 - distKm * invRadiusKm, 0.0, 1.0);
+                var value = strength * SmoothStep(falloff);
+                var index = stamped.Y * width + stamped.X;
+                if (value <= influence[index])
+                    continue;
+
+                influence[index] = value;
+                axisX[index] = direction.X;
+                axisY[index] = direction.Y;
+            }
+        }
+    }
+
+    private static GridVector ComputeSegmentDirection(IReadOnlyList<GridPoint> points, TerrainSpatialMetrics metrics)
     {
         if (points.Count < 2)
             return new GridVector(1, 0);
 
         var first = points[0];
         var last = points[^1];
-        var dx = GridTopologyMath.WrappedDeltaX(topology, last.X - first.X);
-        var dy = last.Y - first.Y;
-        var length = Math.Sqrt(dx * dx + dy * dy);
-        return length <= 0.0001 ? new GridVector(1, 0) : new GridVector(dx / length, dy / length);
+        var midY = Math.Clamp((first.Y + last.Y) / 2, 0, metrics.Height - 1);
+        var row = metrics.Rows[midY];
+        var dxKm = GridTopologyMath.WrappedDeltaX(metrics.Topology, last.X - first.X) * row.StepXKm;
+        var dyKm = (last.Y - first.Y) * row.StepYKm;
+        var length = Math.Sqrt(dxKm * dxKm + dyKm * dyKm);
+        return length <= 0.0001 ? new GridVector(1, 0) : new GridVector(dxKm / length, dyKm / length);
     }
 
     private static LakeMetrics ComputeLakeMetrics(
@@ -310,12 +382,13 @@ internal sealed class LakeLevelGenerator
         double[] ridgeContinuity,
         double[] foothillInfluence,
         double[] roughness,
+        SedimentaryBasinMap? sedimentaryBasins,
         LakeFaultContext faultContext,
         int width,
         ElevationGenerationOptions options,
-        IGridTopology topology)
+        TerrainSpatialMetrics metrics)
     {
-        var centroid = ComputeCentroid(cells);
+        var centroid = ComputeCentroid(cells, metrics);
         var meanShoreline = shoreline.Count > 0
             ? shoreline.Select(p => elevation[p.Y * width + p.X]).Average()
             : cells.Select(p => elevation[p.Y * width + p.X]).DefaultIfEmpty(options.MinLandElevationMeters).Average();
@@ -325,6 +398,19 @@ internal sealed class LakeLevelGenerator
             : 0.0;
         var avgRift = AverageCellSignal(cells, riftProvince, width);
         var avgGraben = AverageCellSignal(cells, riftGraben, width);
+        if (sedimentaryBasins is not null && cells.Count > 0)
+        {
+            var grabenCells = 0;
+            foreach (var cell in cells)
+            {
+                if (sedimentaryBasins.GetBasinKind(cell.X, cell.Y) == SedimentaryBasinKind.RiftGraben)
+                    grabenCells++;
+            }
+
+            var grabenShare = grabenCells / (double)cells.Count;
+            avgGraben = Math.Max(avgGraben, grabenShare * 0.90);
+        }
+
         var avgVolcanism = AverageCellSignal(cells, volcanism, width);
         var avgHeatFlow = AverageCellSignal(cells, heatFlow, width);
         var avgRidge = AverageCellSignal(shoreline.Count > 0 ? shoreline : cells, ridgeContinuity, width);
@@ -333,12 +419,12 @@ internal sealed class LakeLevelGenerator
         var faultInfluence = AverageCellSignal(cells, faultContext.Influence, width);
         var tectonicInfluence = Math.Clamp(faultInfluence * 0.75 + avgRift * 0.45 + avgGraben * 0.65, 0, 1);
         var volcanicInfluence = Math.Clamp(avgVolcanism * 0.68 + avgHeatFlow * 0.32, 0, 1);
-        var shape = ComputeLakeShape(cells, centroid, topology);
+        var shape = ComputeLakeShape(cells, centroid, metrics);
 
         var mountainSignal = Math.Clamp(avgRidge * 0.64 + avgFoothill * 0.44 + avgRoughness * 0.36, 0, 1);
         var location = ClassifyLakeLocation(meanShoreline, relief, mountainSignal, volcanicInfluence, options);
         var random = HashUnit(id.Value, cells.Count, 2701);
-        var origin = ClassifyLakeOrigin(location, tectonicInfluence, volcanicInfluence, relief, shape.Roundness, cells.Count, random, options);
+        var origin = ClassifyLakeOrigin(location, tectonicInfluence, volcanicInfluence, relief, shape.Roundness, shape.AreaKm2, random, options);
         var profile = origin switch
         {
             LakeOriginKind.Tectonic => LakeProfileKind.TectonicTrough,
@@ -355,6 +441,7 @@ internal sealed class LakeLevelGenerator
             id,
             kind,
             cells.Count,
+            shape.AreaKm2,
             centroid,
             location,
             origin,
@@ -400,14 +487,14 @@ internal sealed class LakeLevelGenerator
         double volcanicInfluence,
         double shorelineRelief,
         double roundness,
-        int cellCount,
+        double areaKm2,
         double random,
         ElevationGenerationOptions options)
     {
         if (tectonicInfluence >= options.LakeTectonicFaultThreshold)
             return LakeOriginKind.Tectonic;
 
-        if (volcanicInfluence >= options.LakeVolcanicInfluenceThreshold && (roundness > 0.38 || cellCount < 260))
+        if (volcanicInfluence >= options.LakeVolcanicInfluenceThreshold && (roundness > 0.38 || areaKm2 < 45000.0))
             return LakeOriginKind.VolcanicKarst;
 
         if (location == LakeLocationKind.Mountain && shorelineRelief >= options.MountainLakeReliefMeters * 0.72)
@@ -422,49 +509,75 @@ internal sealed class LakeLevelGenerator
         return LakeOriginKind.Erosional;
     }
 
-    private static LakeShapeMetrics ComputeLakeShape(IReadOnlyList<GridPoint> cells, GridPoint centroid, IGridTopology topology)
+    private static LakeShapeMetrics ComputeLakeShape(IReadOnlyList<GridPoint> cells, GridPoint centroid, TerrainSpatialMetrics metrics)
     {
-        if (cells.Count <= 1)
-            return new LakeShapeMetrics(0, 0, 1, new GridVector(1, 0));
+        if (cells.Count == 0)
+            return new LakeShapeMetrics(0, 0, 0, 1, new GridVector(1, 0));
 
+        var rows = metrics.Rows;
+        var topology = metrics.Topology;
+        if (cells.Count == 1)
+        {
+            var singleArea = rows[cells[0].Y].AreaKm2;
+            var singleSize = Math.Clamp(Math.Sqrt(singleArea) / 650.0, 0, 1);
+            return new LakeShapeMetrics(singleArea, singleSize, 1.0, 1.0, new GridVector(1, 0));
+        }
+
+        var totalAreaKm2 = 0.0;
         var xx = 0.0;
         var yy = 0.0;
         var xy = 0.0;
         foreach (var cell in cells)
         {
-            var dx = GridTopologyMath.WrappedDeltaX(topology, cell.X - centroid.X);
-            var dy = cell.Y - centroid.Y;
-            xx += dx * dx;
-            yy += dy * dy;
-            xy += dx * dy;
+            var row = rows[cell.Y];
+            var cellArea = row.AreaKm2;
+            var dxKm = GridTopologyMath.WrappedDeltaX(topology, cell.X - centroid.X) * row.StepXKm;
+            var dyKm = (cell.Y - centroid.Y) * row.StepYKm;
+            totalAreaKm2 += cellArea;
+            xx += dxKm * dxKm * cellArea;
+            yy += dyKm * dyKm * cellArea;
+            xy += dxKm * dyKm * cellArea;
         }
 
-        xx /= cells.Count;
-        yy /= cells.Count;
-        xy /= cells.Count;
+        var invArea = 1.0 / Math.Max(1e-6, totalAreaKm2);
+        xx *= invArea;
+        yy *= invArea;
+        xy *= invArea;
         var trace = xx + yy;
         var determinant = xx * yy - xy * xy;
         var root = Math.Sqrt(Math.Max(0.0, trace * trace * 0.25 - determinant));
-        var major = Math.Max(0.0001, trace * 0.5 + root);
-        var minor = Math.Max(0.0001, trace * 0.5 - root);
+        var major = Math.Max(1e-3, trace * 0.5 + root);
+        var minor = Math.Max(1e-3, trace * 0.5 - root);
         var angle = 0.5 * Math.Atan2(2 * xy, xx - yy);
         var elongation = Math.Sqrt(major / minor);
-        var area = cells.Count;
-        var radiusEquivalent = Math.Sqrt(area / Math.PI);
-        var roundness = Math.Clamp(1.0 / Math.Max(1.0, elongation) * Math.Clamp(radiusEquivalent / Math.Sqrt(major), 0.2, 1.2), 0, 1);
-        var sizeNormalized = Math.Clamp(Math.Sqrt(area) / 120.0, 0, 1);
+        var radiusEquivalentKm = Math.Sqrt(totalAreaKm2 / Math.PI);
+        var roundness = Math.Clamp(1.0 / Math.Max(1.0, elongation) * Math.Clamp(radiusEquivalentKm / Math.Sqrt(major), 0.2, 1.2), 0, 1);
+        var sizeNormalized = Math.Clamp(Math.Sqrt(totalAreaKm2) / 650.0, 0, 1);
         var axis = new GridVector(Math.Cos(angle), Math.Sin(angle));
-        return new LakeShapeMetrics(sizeNormalized, roundness, elongation, axis);
+        return new LakeShapeMetrics(totalAreaKm2, sizeNormalized, roundness, elongation, axis);
     }
 
-    private static GridPoint ComputeCentroid(IReadOnlyList<GridPoint> cells)
+    private static GridPoint ComputeCentroid(IReadOnlyList<GridPoint> cells, TerrainSpatialMetrics metrics)
     {
         if (cells.Count == 0)
             return new GridPoint(0, 0);
 
-        var x = (int)Math.Round(cells.Average(p => p.X));
-        var y = (int)Math.Round(cells.Average(p => p.Y));
-        return new GridPoint(x, y);
+        var topology = metrics.Topology;
+        var anchor = cells[0];
+        var sumDx = 0.0;
+        var sumY = 0.0;
+        foreach (var cell in cells)
+        {
+            sumDx += GridTopologyMath.WrappedDeltaX(topology, cell.X - anchor.X);
+            sumY += cell.Y;
+        }
+
+        var rawX = anchor.X + (int)Math.Round(sumDx / cells.Count);
+        var y = Math.Clamp((int)Math.Round(sumY / cells.Count), 0, metrics.Height - 1);
+        if (topology.TryResolve(new GridPoint(0, y), rawX, 0, out var resolved))
+            return resolved;
+
+        return new GridPoint(Math.Clamp(rawX, 0, metrics.Width - 1), y);
     }
 
     private static GridVector ComputeMeanAxis(IReadOnlyList<GridPoint> cells, LakeFaultContext faultContext, int width)
@@ -536,22 +649,26 @@ internal sealed class LakeLevelGenerator
         double[] elevation,
         double surface,
         double maxDepth,
-        LakeMetrics metrics,
+        LakeMetrics lakeMetrics,
         ElevationGenerationOptions options,
-        IGridTopology topology)
+        TerrainSpatialMetrics metrics,
+        TerrainNoise3D noise3D)
     {
         if (waterCells.Count == 0)
             return;
 
+        var topology = metrics.Topology;
+        var rows = metrics.Rows;
         var waterSet = waterCells.ToHashSet();
-        var distances = waterCells.ToDictionary(p => p, _ => double.PositiveInfinity);
-        var queue = new Queue<GridPoint>();
+        var distancesKm = waterCells.ToDictionary(p => p, _ => double.PositiveInfinity);
+        var queue = new PriorityQueue<GridPoint, double>();
+
         foreach (var cell in waterCells)
         {
             if (topology.GetNeighbors4(cell).Any(n => !waterSet.Contains(n)))
             {
-                distances[cell] = 0;
-                queue.Enqueue(cell);
+                distancesKm[cell] = 0.0;
+                queue.Enqueue(cell, 0.0);
             }
         }
 
@@ -559,78 +676,95 @@ internal sealed class LakeLevelGenerator
         {
             foreach (var cell in waterCells)
             {
-                distances[cell] = GridDistance(cell, metrics.Centroid, topology);
-                queue.Enqueue(cell);
+                var d = metrics.DistanceKm(cell, lakeMetrics.Centroid);
+                distancesKm[cell] = d;
+                queue.Enqueue(cell, d);
             }
         }
 
-        while (queue.Count > 0)
+        while (queue.TryDequeue(out var current, out var currentDistance))
         {
-            var current = queue.Dequeue();
-            var currentDistance = distances[current];
+            if (currentDistance > distancesKm[current] + 1e-6)
+                continue;
+
+            var stepXKm = rows[current.Y].StepXKm;
+            var stepYKm = rows[current.Y].StepYKm;
             foreach (var neighbor in topology.GetNeighbors4(current))
             {
                 if (!waterSet.Contains(neighbor))
                     continue;
 
-                var next = currentDistance + 1;
-                if (next >= distances[neighbor])
+                var stepKm = neighbor.Y == current.Y ? stepXKm : stepYKm;
+                var next = currentDistance + stepKm;
+                if (next >= distancesKm[neighbor] - 1e-6)
                     continue;
 
-                distances[neighbor] = next;
-                queue.Enqueue(neighbor);
+                distancesKm[neighbor] = next;
+                queue.Enqueue(neighbor, next);
             }
         }
 
-        var maxDistance = Math.Max(1.0, distances.Values.Where(d => !double.IsInfinity(d)).DefaultIfEmpty(1.0).Max());
-        var basins = BuildLakeDepressionBasins(waterCells, metrics, maxDistance, options);
+        var maxDistanceKm = Math.Max(metrics.MeanCellKm, distancesKm.Values.Where(d => !double.IsInfinity(d)).DefaultIfEmpty(metrics.MeanCellKm).Max());
+        var basins = BuildLakeDepressionBasins(waterCells, lakeMetrics, maxDistanceKm, metrics, options);
         foreach (var cell in waterCells)
         {
             var index = cell.Y * mask.Width + cell.X;
-            var normalized = Math.Clamp(distances[cell] / maxDistance, 0, 1);
-            var profile = ComputeLakeDepthProfile(cell, normalized, maxDistance, metrics, topology);
-            profile = Math.Clamp(profile + ComputeLakeDepressionBoost(cell, basins, topology), 0, 1);
-            var noiseScale = metrics.Profile switch
+            var normalized = Math.Clamp(distancesKm[cell] / maxDistanceKm, 0, 1);
+            var profile = ComputeLakeDepthProfile(cell, normalized, maxDistanceKm, lakeMetrics, metrics);
+            profile = Math.Clamp(profile + ComputeLakeDepressionBoost(cell, basins, metrics), 0, 1);
+            var noiseScale = lakeMetrics.Profile switch
             {
                 LakeProfileKind.VolcanicCone => 0.035,
                 LakeProfileKind.TectonicTrough => 0.055,
                 LakeProfileKind.PlainGaussian => 0.075,
                 _ => 0.065
             };
-            var noise = (SmoothNoise(cell.X + 31, cell.Y - 17, 2609, 19.0) - 0.5) * maxDepth * noiseScale * Math.Clamp(normalized, 0.15, 1.0);
+            var noise = (noise3D.Fbm(cell.X, cell.Y, wavelengthKm: 260.0, salt: 0x2609, octaves: 2) - 0.5) * maxDepth * noiseScale * Math.Clamp(normalized, 0.15, 1.0);
             var depth = Math.Clamp(options.MinLakeDepthMeters + (maxDepth - options.MinLakeDepthMeters) * profile + noise, options.MinLakeDepthMeters, maxDepth);
             elevation[index] = surface - depth;
         }
     }
 
-    private static double ComputeLakeDepthProfile(GridPoint cell, double normalizedShoreDistance, double maxShoreDistance, LakeMetrics metrics, IGridTopology topology)
+    private static double ComputeLakeDepthProfile(
+        GridPoint cell,
+        double normalizedShoreDistance,
+        double maxShoreDistanceKm,
+        LakeMetrics lakeMetrics,
+        TerrainSpatialMetrics metrics)
     {
         var n = Math.Clamp(normalizedShoreDistance, 0, 1);
-        return metrics.Profile switch
+        return lakeMetrics.Profile switch
         {
             LakeProfileKind.MountainBowl => 1.0 - Math.Exp(-3.1 * Math.Pow(n, 0.82)),
             LakeProfileKind.PlainGaussian => 1.0 - Math.Exp(-2.35 * n * n),
             LakeProfileKind.VolcanicCone => Math.Pow(n, 0.92),
-            LakeProfileKind.TectonicTrough => ComputeTectonicTroughProfile(cell, n, maxShoreDistance, metrics, topology),
+            LakeProfileKind.TectonicTrough => ComputeTectonicTroughProfile(cell, n, maxShoreDistanceKm, lakeMetrics, metrics),
             _ => SmoothStep(n)
         };
     }
 
-    private static double ComputeTectonicTroughProfile(GridPoint cell, double normalizedShoreDistance, double maxShoreDistance, LakeMetrics metrics, IGridTopology topology)
+    private static double ComputeTectonicTroughProfile(
+        GridPoint cell,
+        double normalizedShoreDistance,
+        double maxShoreDistanceKm,
+        LakeMetrics lakeMetrics,
+        TerrainSpatialMetrics metrics)
     {
-        var dx = GridTopologyMath.WrappedDeltaX(topology, cell.X - metrics.Centroid.X);
-        var dy = cell.Y - metrics.Centroid.Y;
-        var axisX = metrics.Axis.X;
-        var axisY = metrics.Axis.Y;
-        var side = Math.Abs(dx * -axisY + dy * axisX);
-        var trough = 1.0 - Math.Clamp(side / Math.Max(1.0, maxShoreDistance * 0.42), 0, 1);
+        var row = metrics.Rows[cell.Y];
+        var dxKm = GridTopologyMath.WrappedDeltaX(metrics.Topology, cell.X - lakeMetrics.Centroid.X) * row.StepXKm;
+        var dyKm = (cell.Y - lakeMetrics.Centroid.Y) * row.StepYKm;
+        var axisX = lakeMetrics.Axis.X;
+        var axisY = lakeMetrics.Axis.Y;
+        var sideKm = Math.Abs(dxKm * -axisY + dyKm * axisX);
+        var trough = 1.0 - Math.Clamp(sideKm / Math.Max(metrics.MeanCellKm, maxShoreDistanceKm * 0.42), 0, 1);
         return Math.Clamp(0.38 + normalizedShoreDistance * 0.46 + trough * 0.36, 0, 1);
     }
 
     private static IReadOnlyList<LakeDepressionBasin> BuildLakeDepressionBasins(
         IReadOnlyList<GridPoint> waterCells,
-        LakeMetrics metrics,
-        double maxShoreDistance,
+        LakeMetrics lakeMetrics,
+        double maxShoreDistanceKm,
+        TerrainSpatialMetrics metrics,
         ElevationGenerationOptions options)
     {
         if (options.LargeLakeDepressionMinCellCount <= 0 || waterCells.Count < options.LargeLakeDepressionMinCellCount)
@@ -640,32 +774,32 @@ internal sealed class LakeLevelGenerator
         var basins = new List<LakeDepressionBasin>(count);
         for (var index = 0; index < count; index++)
         {
-            var pick = (int)Math.Floor(HashUnit(metrics.Id.Value, index, 2729) * waterCells.Count);
+            var pick = (int)Math.Floor(HashUnit(lakeMetrics.Id.Value, index, 2729) * waterCells.Count);
             var center = waterCells[Math.Clamp(pick, 0, waterCells.Count - 1)];
-            var radius = Math.Max(2.0, maxShoreDistance * Lerp(0.18, 0.34, HashUnit(metrics.Id.Value, index, 2731)));
-            var strength = Lerp(0.08, 0.20, HashUnit(metrics.Id.Value, index, 2737));
-            basins.Add(new LakeDepressionBasin(center, radius, strength));
+            var radiusKm = Math.Max(metrics.MeanCellKm * 1.5, maxShoreDistanceKm * Lerp(0.18, 0.34, HashUnit(lakeMetrics.Id.Value, index, 2731)));
+            var strength = Lerp(0.08, 0.20, HashUnit(lakeMetrics.Id.Value, index, 2737));
+            basins.Add(new LakeDepressionBasin(center, radiusKm, strength));
         }
 
         return basins;
     }
 
-    private static double ComputeLakeDepressionBoost(GridPoint cell, IReadOnlyList<LakeDepressionBasin> basins, IGridTopology topology)
+    private static double ComputeLakeDepressionBoost(GridPoint cell, IReadOnlyList<LakeDepressionBasin> basins, TerrainSpatialMetrics metrics)
     {
         var boost = 0.0;
         foreach (var basin in basins)
         {
-            var distance = GridDistance(cell, basin.Center, topology);
-            var influence = Math.Clamp(1.0 - distance / basin.Radius, 0, 1);
+            var distanceKm = metrics.DistanceKm(cell, basin.Center);
+            var influence = Math.Clamp(1.0 - distanceKm / Math.Max(1e-3, basin.RadiusKm), 0, 1);
             boost += influence * influence * basin.Strength;
         }
 
         return boost;
     }
 
-    private static double ComputeLakeSurfaceMargin(int cellCount, int mapArea, ElevationGenerationOptions options)
+    private static double ComputeLakeSurfaceMargin(double areaKm2, double totalAreaKm2, ElevationGenerationOptions options)
     {
-        var size = Math.Clamp(Math.Sqrt(cellCount / (double)Math.Max(1, mapArea)) * 4.0, 0, 1);
+        var size = Math.Clamp(Math.Sqrt(areaKm2 / Math.Max(1.0, totalAreaKm2)) * 4.0, 0, 1);
         return Lerp(options.MinLakeSurfaceMarginMeters, options.MaxLakeSurfaceMarginMeters, size);
     }
 
@@ -685,9 +819,9 @@ internal sealed class LakeLevelGenerator
             return Math.Clamp(inlandSeaDepth * metrics.DepthRandomness, 20.0, inlandSeaCap);
         }
 
-        if (metrics.CellCount <= 6)
+        if (metrics.AreaKm2 <= 2500.0 && metrics.CellCount <= 6)
         {
-            var pond = Lerp(1.0, 8.0, Math.Clamp(metrics.CellCount / 18.0, 0, 1));
+            var pond = Lerp(1.0, 8.0, Math.Clamp(metrics.AreaKm2 / 2500.0, 0, 1));
             return Math.Clamp(pond, options.MinLakeDepthMeters, Math.Min(8.0, options.MaxLakeDepthMeters));
         }
 
@@ -739,21 +873,6 @@ internal sealed class LakeLevelGenerator
 
     private static double Lerp(double a, double b, double t) => a + (b - a) * t;
 
-    private static double SmoothNoise(int x, int y, int seed, double scale)
-    {
-        var sampleX = x / Math.Max(1.0, scale);
-        var sampleY = y / Math.Max(1.0, scale);
-        var x0 = (int)Math.Floor(sampleX);
-        var y0 = (int)Math.Floor(sampleY);
-        var tx = SmoothStep(sampleX - x0);
-        var ty = SmoothStep(sampleY - y0);
-        var a = Hash01(x0, y0, seed);
-        var b = Hash01(x0 + 1, y0, seed);
-        var c = Hash01(x0, y0 + 1, seed);
-        var d = Hash01(x0 + 1, y0 + 1, seed);
-        return Math.Clamp((Lerp(Lerp(a, b, tx), Lerp(c, d, tx), ty) + 1.0) * 0.5, 0, 1);
-    }
-
     private static double Hash01(int x, int y, int seed)
     {
         unchecked
@@ -766,38 +885,17 @@ internal sealed class LakeLevelGenerator
 
     private static double HashUnit(int x, int y, int seed) => Math.Clamp((Hash01(x, y, seed) + 1.0) * 0.5, 0, 1);
 
-    private static IEnumerable<GridPoint> PointsInRadius(int width, int height, GridPoint center, int radius, IGridTopology topology)
-    {
-        for (var dy = -radius; dy <= radius; dy++)
-        {
-            for (var dx = -radius; dx <= radius; dx++)
-            {
-                if (dx * dx + dy * dy > radius * radius)
-                    continue;
-
-                if (topology.TryResolve(center, dx, dy, out var point))
-                    yield return point;
-            }
-        }
-    }
-
-    private static double GridDistance(GridPoint a, GridPoint b, IGridTopology topology)
-    {
-        var dx = GridTopologyMath.WrappedDeltaX(topology, a.X - b.X);
-        var dy = a.Y - b.Y;
-        return Math.Sqrt(dx * dx + dy * dy);
-    }
-
     private sealed record LakeFaultContext(double[] Influence, double[] AxisX, double[] AxisY);
 
-    private sealed record LakeShapeMetrics(double SizeNormalized, double Roundness, double Elongation, GridVector Axis);
+    private sealed record LakeShapeMetrics(double AreaKm2, double SizeNormalized, double Roundness, double Elongation, GridVector Axis);
 
-    private sealed record LakeDepressionBasin(GridPoint Center, double Radius, double Strength);
+    private sealed record LakeDepressionBasin(GridPoint Center, double RadiusKm, double Strength);
 
     private sealed record LakeMetrics(
         WaterBodyId Id,
         WaterBodyKind Kind,
         int CellCount,
+        double AreaKm2,
         GridPoint Centroid,
         LakeLocationKind Location,
         LakeOriginKind Origin,

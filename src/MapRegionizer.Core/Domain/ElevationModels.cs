@@ -160,17 +160,17 @@ public sealed class ElevationMap
     public ElevationZoneKind GetZone(int x, int y)
     {
         if (HasWaterSurface(x, y))
-            return GetBedElevation(x, y) <= -3000 ? ElevationZoneKind.DeepOcean : ElevationZoneKind.ShelfSea;
+            return GetBedElevation(x, y) <= -2200 ? ElevationZoneKind.DeepOcean : ElevationZoneKind.ShelfSea;
 
         var elevation = GetElevation(x, y);
         return elevation switch
         {
-            <= -3000 => ElevationZoneKind.DeepOcean,
+            <= -2200 => ElevationZoneKind.DeepOcean,
             < 0 => ElevationZoneKind.ShelfSea,
             < 180 => ElevationZoneKind.CoastalLowland,
-            < 900 => ElevationZoneKind.Lowland,
-            < 2200 => ElevationZoneKind.Highland,
-            < 5200 => ElevationZoneKind.Mountain,
+            < 700 => ElevationZoneKind.Lowland,
+            < 1800 => ElevationZoneKind.Highland,
+            < 4600 => ElevationZoneKind.Mountain,
             _ => ElevationZoneKind.IceCapCandidate
         };
     }

@@ -62,13 +62,13 @@ Diagnostic fields:
 
 `ElevationZoneKind` is a derived classification for exports and rendering:
 
-- `DeepOcean`
-- `ShelfSea`
-- `CoastalLowland`
-- `Lowland`
-- `Highland`
-- `Mountain`
-- `IceCapCandidate`
+- `DeepOcean` (`<= -2200 m`)
+- `ShelfSea` (`-2200 m` to `0 m`)
+- `CoastalLowland` (`0 m` to `180 m`)
+- `Lowland` (`180 m` to `700 m`)
+- `Highland` (`700 m` to `1800 m`)
+- `Mountain` (`1800 m` to `4600 m`)
+- `IceCapCandidate` (`>= 4600 m`)
 
 The zone is not the source of truth. It is derived from final elevation.
 
@@ -151,7 +151,7 @@ ElevationInput.Prepare
  -> ElevationMapFactory.CreateBaseTerrain
 ```
 
-`ElevationInput` owns shared dimensions, options, spatial/topology references, physical spatial metrics (`TerrainSpatialMetrics`), 3D spherical/planar procedural noise (`TerrainNoise3D`), tectonic architecture/history/basin layers (`CrustalArchitecture`, `TectonicHistory`, `SedimentaryBasins`), distance fields (in cells and kilometers), physical-km land enclosure, shelf width, and plate-domain lookup. `TectonicFieldBuilder` builds oceanic/passive boundary context and auxiliary feature rasters. `CoastalFieldBuilder` derives physical passive/active shelf width scales in kilometers. `IsostaticBaseFieldBuilder` synthesizes the physical isostatic continental base and continuous ocean bathymetry directly from crustal/lithospheric thickness, sedimentary basins, mantle plumes, large igneous provinces, oceanic crust age, mid-ocean ridges, subduction trenches, and volcanic arcs. `OrogenReliefBuilder` sculpts resolution-independent multi-age, style-aware mountain relief, high orogenic plateaus (Tibet / Altiplano), anisotropic fold-and-thrust ridges, transverse passes, foothills, and continental volcanic-arc cones directly from `OrogenProvinceMap` and `VolcanicArcPoints`. `MountainFieldBuilder` assembles canonical `RidgeContinuity`, `MountainPassPotential`, and `FoothillInfluence` rasters from `OrogenReliefFields`. `ExtensionalAndIntraplateBuilder` constructs physical-kilometer continental rift swells, asymmetric border-fault shoulders, deep graben valleys, Basin-and-Range horst-and-graben extension, buried aulacogen troughs, crystalline shield and Archean greenstone-belt micro-sculpting, active continental plume volcanic edifices, and flood-basalt escarpment protection. `BasinFieldBuilder` builds the authoritative `BasinInfluence` raster and per-kind basin leveling fields directly from `SedimentaryBasins`. `ElevationComposer` combines the isostatic base, orogenic relief, plateau floors, extensional/intraplate contributions, seam-free 3D procedural detail, soft high-altitude summit compression, kind-aware sedimentary basin shaping, residual bathymetric micro-structure, and physical-km island profiles. `ErosionPass` owns smoothing (with crest/escarpment protection from `OrogenReliefBuilder` and `ExtensionalAndIntraplateBuilder`), interior-lowland protection, and coastline constraints. `TerrainClassifier` writes derived terrain classes for the base terrain diagnostics. `ElevationMapFactory` creates the `BaseTerrain` map with bed elevation equal to terrain elevation and no water surfaces.
+`ElevationInput` owns shared dimensions, options, spatial/topology references, physical spatial metrics (`TerrainSpatialMetrics`), 3D spherical/planar procedural noise (`TerrainNoise3D`), tectonic architecture/history/basin layers (`CrustalArchitecture`, `TectonicHistory`, `SedimentaryBasins`), distance fields (in cells and kilometers), physical-km land enclosure, shelf width, and plate-domain lookup. `TectonicFieldBuilder` builds oceanic/passive boundary context and auxiliary feature rasters. `CoastalFieldBuilder` derives physical passive/active shelf width scales in kilometers. `IsostaticBaseFieldBuilder` synthesizes the physical isostatic continental base and continuous ocean bathymetry directly from crustal/lithospheric thickness, sedimentary basins, mantle plumes, large igneous provinces, oceanic crust age, mid-ocean ridges, subduction trenches, and volcanic arcs. `OrogenReliefBuilder` sculpts resolution-independent multi-age, style-aware mountain relief, high orogenic plateaus (Tibet / Altiplano), anisotropic fold-and-thrust ridges, transverse passes, foothills, and continental volcanic-arc cones directly from `OrogenProvinceMap` and `VolcanicArcPoints`. `MountainFieldBuilder` assembles canonical `RidgeContinuity`, `MountainPassPotential`, and `FoothillInfluence` rasters from `OrogenReliefFields`. `ExtensionalAndIntraplateBuilder` constructs physical-kilometer continental rift swells, asymmetric border-fault shoulders, deep graben valleys, Basin-and-Range horst-and-graben extension, buried aulacogen troughs, crystalline shield and Archean greenstone-belt micro-sculpting, active continental plume volcanic edifices, and flood-basalt escarpment protection. `BasinFieldBuilder` builds the authoritative `BasinInfluence` raster and per-kind basin leveling fields directly from `SedimentaryBasins`. `ElevationComposer` combines the isostatic base, orogenic relief, plateau floors, extensional/intraplate contributions, seam-free 3D procedural detail, soft high-altitude summit compression, kind-aware sedimentary basin shaping, residual bathymetric micro-structure, and physical-km island profiles. `ErosionPass` applies resolution-independent physical-kilometer diffusion (protecting orogenic crests, volcanic cones, rift border-fault escarpments, LIP rims, trenches, mid-ocean ridges, and oceanic arcs) and enforces coastline constraints without artificial interior-lowland lifting. `TerrainClassifier` assigns geological `TerrainClassKind` values directly from `CrustFields.ProvinceKind`, `SedimentaryBasins`, physical-km distances, and `TerrainNoise3D`. `ElevationMapFactory` creates the `BaseTerrain` map with bed elevation equal to terrain elevation and no water surfaces.
 
 Lake-level shaping is intentionally not part of this base-terrain workflow. `GenerateSmallLakesStage` still runs after `BaseTerrain`, and `LakeLevelGenerator` inside `GenerateLakeLevelsStage` applies local water surfaces, shoreline rim fixes, and lake-bed shaping for both source water bodies and generated lakes.
 
@@ -203,19 +203,29 @@ Small landmasses use `TectonicIsland` classification coupled with physical `Crus
 
 Island relief scales with `SmallIslandReliefFactor` blended smoothly as physical equivalent radius grows (`AreaKm2`-derived `islandSize`), preserving the soft small-island relief ceiling with local peak allowances consistently across grid resolutions.
 
-### 5. Bathymetric Structure
+### 5. Geological Terrain & Bathymetric Classification
 
-Oceanic water keeps final bed elevation in meters, but derived `TerrainClassKind` values describe underwater roles:
+`TerrainClassifier` classifies both land and ocean cells using physical-kilometer distances (`DistanceToLandKm`, `DistanceToWaterKm`, physical-km `LandEnclosure`), authoritative `CrustFields.ProvinceKind`, `CrustFields.OceanicAge`, `SedimentaryBasins` (`BasinKind`), and seam-free `TerrainNoise3D` (shared identically between `ElevationGenerator` and `LakeLevelGenerator`):
 
-- `DeepChannel`: narrow deeper passages, usually related to rifts or constrained seas;
-- `ShallowBank`: raised shallow banks on shelves and around archipelagos;
-- `AbyssalBasin`: broad deep-ocean lows;
-- `SubmarineRidge`: underwater ridge and spreading-center influence;
-- `Trench`: subduction-related deep troughs;
-- `StraitDepth`: navigable constrained channels between nearby landmasses;
-- `InlandSeaDepth`: shallower enclosed or semi-enclosed seas.
-
-These roles are generated from final depth, distance to land, local land enclosure, crust/coastal zones, and diffused ridge/subduction/rift masks. Their height adjustments are intentionally moderate so seas gain strategic structure without becoming visually overloaded.
+- **Land classes:**
+  - `Beach`: strictly narrow low shoreline fringe (`< 42 m` immediately bordering water);
+  - `DeltaCandidate` and `CoastalPlain`: low-lying passive-margin/aulacogen mouths (`< 125 m`) and coastal plains (`< 210 m`) within physical coastal belts;
+  - `SedimentaryBasin`: `IntracratonicSag`, `Foreland`, `BackArc`, low `RiftGraben`, and inner `PassiveMargin` plains;
+  - `AlluvialPlain`: piedmont foreland aprons and buried `Aulacogen` river corridors;
+  - `DryBasin`: elevated `Intermontane` depressions, high active `RiftGraben` floors, and arid interior basins;
+  - `DesertPlateauCandidate`: broad interior tablelands and continental `LargeIgneousProvince` flood-basalt plateaus (`780..2350 m`);
+  - `Highland`: crystalline shields (`CratonShield`, `GreenstoneBelt`), ancient fold belts, foothills, rift shoulders, and elevated uplands (`>= 650 m`, or `>= 460 m` on upland provinces);
+  - `Mountain`: pronounced fold-belt and alpine ranges (`>= 1800..2350 m`, or `>= 1150 m` where `RidgeContinuity >= 0.48`);
+  - `InteriorLowland`: remaining craton platforms and gentle continental plains.
+- **Oceanic bathymetry classes:**
+  - `Trench`: `OceanicTrench` provinces and extreme depths (`< -5700 m`);
+  - `SubmarineRidge`: `MidOceanRidge` spreading crests and submerged `OceanicArc` ridges;
+  - `ShallowBank`: `OceanicPlateau` basaltic rises and shallow continental shelf banks;
+  - `InlandSeaDepth` and `StraitDepth`: enclosed epicontinental seas and narrow inter-continental marine passages driven by physical-km `LandEnclosure`;
+  - `DeepChannel`: `BackArcOceanic` troughs and submarine rift corridors (no synthetic random open-ocean blobs);
+  - `ShelfSea`: continental shelves and upper slopes (`> -550 m` or shelf/passive-margin coastal zones);
+  - `AbyssalBasin`: old deep abyssal ocean basins (`< -4650 m` or `OceanicAge > 105 Ma`);
+  - `Ocean`: remaining mid-depth ocean floor and continental slope.
 
 ### 6. Generated Small Lakes
 
@@ -225,49 +235,45 @@ The stage groups eligible lowlands, then places a conservative mix of clusters, 
 
 ### 7. Lake Levels
 
-After the main terrain and ocean bathymetry passes, inland water bodies use `WaterBodyTopology` to compute a local water surface. The shoreline ring is all land adjacent to a lake. The lake spill point is estimated from the configured shoreline percentile, then the surface is set slightly below it. With the default preservation settings, shoreline cells below the rim are lifted to keep the original mask stable instead of expanding or draining the lake.
+After the main terrain and ocean bathymetry passes, `LakeLevelGenerator` computes local water surfaces using `WaterBodyTopology`, `TerrainSpatialMetrics`, `SedimentaryBasins`, `RiftProvinces`, and `TerrainNoise3D` (removing legacy pixel boundary stamping and grid-size-dependent fault radii). The shoreline ring is all land adjacent to a lake; the spill point is estimated from the configured shoreline percentile, and the surface is set slightly below it. With the default preservation settings, shoreline cells below the rim are lifted to keep the original mask stable instead of expanding or draining the lake.
 
-Before bed shaping, each user-provided inland lake/sea and generated small lake is classified by location and origin. Location uses shoreline elevation, shoreline relief, roughness, ridge/foothill influence, and volcanic context to distinguish mountain, plain, and plateau basins. Origin then combines local tectonic boundary/rift/graben influence, volcanic/heat-flow influence, roundness, size, and deterministic per-lake variation:
+Before bed shaping, each user-provided inland lake/sea and generated small lake is measured in physical kilometers and square kilometers (`AreaKm2`, latitude-weighted covariance axes, physical fault corridor `~240 km` from both plate boundaries and active intraplate rift segments, and `RiftGraben` basin membership) and classified by location and origin:
 
-- tectonic lakes become deep elongated troughs, preferentially aligned to local boundary/fault direction;
+- tectonic lakes become deep elongated troughs, preferentially aligned to local boundary or continental rift strike;
 - glacial lakes become steep mountain bowls;
 - erosional lakes become shallow lowland basins with Gaussian-like depth distribution;
 - volcanic/karst lakes become compact cone-like basins and can be deep for their size.
 
-Maximum depth is derived from size, origin, shoreline relief, tectonic/volcanic influence, and a deterministic `0.8..1.2` default depth coefficient. Generated small lakes additionally clamp maximum depth to their local relief-derived cap. Large lakes can receive several local depressions so the bottom is not a single perfect basin. `InlandSea` bodies use broader sea-like depth ranges while still keeping a positive surface.
+Maximum depth is derived from physical area, origin, shoreline relief, tectonic/volcanic influence, and a deterministic `0.8..1.2` default depth coefficient. Lake-bed shaping uses physical-kilometer weighted shore distances and seam-free 3D noise; generated small lakes additionally clamp maximum depth to their local relief-derived cap. Large lakes can receive several local depressions so the bottom is not a single perfect basin. `InlandSea` bodies use broader sea-like depth ranges while still keeping a positive surface. Finally, `TerrainClassifier.ClassifyTerrain` reclassifies terrain using the identical physical-km rules and shared elevation seed.
 
 ### 8. Procedural Detail
 
 Seam-free 3D spherical / periodic-2D physical-wavelength multi-octave noise (`TerrainNoise3D`) adds zero-mean local terrain variation without external dependencies or antimeridian seams. Noise amplitude is controlled by `Roughness`, local tectonic activity, crust type, LIP/trench roughness cues, and physical distance from the coastline, with coastal downward damping so low coastal plains are not pulled to the minimum land clamp. Ocean noise is lower than land noise and scales with `SeaDepthScale` so underwater relief remains cohesive.
 
-### 9. Smoothing and Constraints
+### 9. Physical Diffusion Smoothing and Constraints
 
-The erosion pass blends each cell toward nearby cells on the same land/water surface. Water receives stronger smoothing than land to remove hard ocean lines. Ridge and collision masks reduce smoothing so mountain belts remain legible. A final interior-lowland lift suppresses isolated beach-colored spots far from coasts while preserving coastal lowlands. The final pass clamps heights and, by default, re-enforces ocean coastline constraints without forcing inland lakes below zero.
+`ErosionPass` applies resolution-independent explicit 9-point physical-kilometer Laplacian diffusion (targeting constant physical smoothing lengths of `~48 km` on unprotected land and `~58 km` on unprotected abyssal ocean floor at default `Erosion = 0.35`, with per-row spherical `StepXKm`/`StepYKm` weights and CFL-bounded pass counts). Zero-flux Neumann boundary conditions keep land and water strictly separated across coastlines. Structural protection masks (`OrogenReliefFields.RidgeProtection`, `ExtensionalAndIntraplateFields.EscarpmentProtection`, plus oceanic trench, mid-ocean ridge, volcanic arc, and plateau-rim guards) preserve mountain ridges, volcanic cones, rift border-fault shoulders, flood-basalt escarpments, trenches, and spreading crests. Because the isostatic land base and positive coastal taper prevent coastal clamping artifacts directly, the legacy artificial interior-lowland lift is no longer used. The final pass clamps heights and, by default, re-enforces ocean coastline constraints without forcing inland lakes below zero.
 
 ## Exports and Rendering
 
 `ElevationJsonWriter` writes compact run-length encoded rows. Summary export includes final elevation rows, derived zone rows, and terrain-class rows. Diagnostic export also includes bed elevation, water-surface elevation, base elevation, tectonic elevation, roughness, erosion mask, mountain-pass potential, ridge continuity, foothill influence, and basin influence rows. `LakeJsonWriter` writes `lakes.json`, a readable per-lake metadata export with classification, profile, surface, spill, margin, and maximum depth. `RiverJsonWriter` writes `rivers.json`, and `MapImageRenderer.RenderElevationRivers` writes `elevation-rivers.png`.
 
-`MapImageRenderer.RenderElevation` renders a hypsometric PNG with optional hillshade. Ocean hillshade is intentionally weaker than land hillshade so underwater tectonic structure stays readable but does not dominate the map. Inland lake depth now adds a subtle per-lake depth tint normalized against that lake's own maximum depth, so deep lake basins are visible on `elevation-final.png` without making oceans noisy. Final land color blends the derived terrain class with a continuous elevation gradient; this preserves terrain identity while preventing hard class borders from drawing artificial uplift stripes. `ElevationRenderOptions.Mode` can switch the renderer to diagnostic modes. `elevation-rivers.png` is a presentation overlay: it draws generated dry-cell river paths as anti-aliased smoothed curves and extends visible segments only to their receiving water or confluence. Hydrology uses terrain class, basin influence, roughness, pass potential, and ridge continuity to route denser, less-linear river networks, but it still does not edit `ElevationMap`.
+`MapImageRenderer.RenderElevation` renders a continuous hypsometric PNG with resolution-independent 3x3 Horn (Sobel) directional hillshading computed in physical meters per kilometer from `MapSpatialReference` (wrapping seamlessly across X on cylindrical topologies and clamping across coastlines to prevent false shoreline shadows). Both `ElevationMapRenderer` and `ClimateMapRenderer` share this physical hillshade. Ocean hillshade (`OceanHillshadeStrength = 0.13`) gently highlights mid-ocean ridges, trenches, plateaus, and seamount chains without overpowering continents (`HillshadeStrength = 0.46`). Ocean depth uses a five-stop bathymetric gradient down to `DeepOceanDepthMeters = -9000 m`, while inland lake depth adds a subtle per-lake depth tint normalized against that lake's maximum depth. Final land color is driven primarily by the smooth hypsometric elevation ramp (`0..150..450..900..1600..2600..3600..5350 m`, with `SnowElevationMeters = 4600 m` so snowfields crown genuine high alpine summits without washing out mid-elevation ranges) lightly tinted (`10..24%`) by derived `TerrainClassKind` for geological nuance without hard class borders. `ElevationRenderOptions.Mode` can switch the renderer to diagnostic modes. `elevation-rivers.png` is a presentation overlay: it draws generated dry-cell river paths as anti-aliased smoothed curves and extends visible segments only to their receiving water or confluence. Hydrology uses terrain class, basin influence, roughness, pass potential, and ridge continuity to route denser, less-linear river networks, but it still does not edit `ElevationMap`.
 
 ### `elevation.png`
 
 Default legend:
 
-- dark blue: deep ocean;
-- medium blue: ocean basin;
-- cyan / turquoise: shallow sea and continental shelf;
-- subtle darker/lighter blue-cyan tints: `DeepChannel`, `ShallowBank`, `AbyssalBasin`, `SubmarineRidge`, `Trench`, `StraitDepth`, and `InlandSeaDepth`;
-- pale warm green: `Beach`, meaning very low land rather than desert;
-- light green: `CoastalPlain` and `DeltaCandidate`;
-- richer green: `AlluvialPlain` and `InteriorLowland`;
-- muted yellow-green: `SedimentaryBasin`, including broad quiet continental basins;
-- visible subdued tan: `DryBasin` and `DesertPlateauCandidate`;
-- green-olive: moderate `Highland` terrain and old uplands;
-- olive / ochre-gray: upper highlands approaching true mountain terrain;
-- gray: `Mountain` terrain, usually above 1750 meters, or lower where ridge continuity is strong;
-- near-white: very high mountains / snow-cap candidates, fading in from about 2100 meters and strongest around 3200 meters and above;
-- lighting: hillshade, stronger on land and subtle underwater.
+- deep indigo / dark blue: oceanic trenches (`-5800..-9000 m`) and old abyssal ocean basins (`-3600..-5800 m`);
+- medium blue: ocean floor, mid-ocean ridges, and volcanic arcs (`-1800..-3600 m`);
+- cyan / turquoise: continental shelf (`0..-220 m`), oceanic plateaus, and upper slope (`-220..-1800 m`);
+- pale warm green: `Beach` (`< 42 m` immediately along shorelines);
+- fresh green to rich lowland green: `CoastalPlain`, `DeltaCandidate`, `AlluvialPlain`, `SedimentaryBasin`, and `InteriorLowland` (`0..450 m`);
+- olive-ochre: `Highland` terrain, crystalline shields, foothills, and ancient fold belts (`450..900 m`);
+- warm sandy ochre to sienna: upper uplands, rift shoulders, trap plateaus, and ancient/Mesozoic ranges (`900..1600 m`);
+- mountain brown to alpine slate rock: `Mountain` ranges (`1600..3600 m`);
+- near-white: high alpine snow peaks, fading in smoothly above `~3600 m` and reaching full snow cover above `~4600..5350 m`;
+- lighting: resolution-independent NW 3x3 Horn hillshade, stronger on land and subtle underwater.
 
 Very low land is intentionally rendered as pale green rather than sand so players do not read ordinary lowlands as deserts. Moderate interior highlands are kept greenish in the default render. Brown and ochre tones are reserved for dry basins, desert plateau candidates, upper highlands, and ridge-driven mountains so ordinary playable continents do not read as continuous mountain country while major relief still remains visible.
 

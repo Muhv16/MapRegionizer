@@ -49,6 +49,9 @@ public sealed class GenerateLakeLevelsStage : IMapGenerationStage
         var sedimentaryBasins = context.SedimentaryBasins ?? throw new InvalidOperationException("Sedimentary basins are required.");
         var features = context.TectonicFeatures ?? throw new InvalidOperationException("Tectonic features are required.");
         var generator = new LakeLevelGenerator();
+        var elevationSeed = context.Options.Seed.HasValue
+            ? unchecked(context.Options.Seed.Value * 397 ^ 0x4D52454C)
+            : 0x4D52454C;
         var elevation = generator.Generate(
             context.Mask,
             baseTerrain,
@@ -63,7 +66,8 @@ public sealed class GenerateLakeLevelsStage : IMapGenerationStage
             crustalArchitecture,
             orogenProvinces,
             sedimentaryBasins,
-            context.SpatialContext);
+            context.SpatialContext,
+            elevationSeed);
         context.Elevation = elevation;
         context.WaterSurfaces = elevation.WaterSurfaces ?? throw new InvalidOperationException("Lake level generation did not produce water surfaces.");
     }

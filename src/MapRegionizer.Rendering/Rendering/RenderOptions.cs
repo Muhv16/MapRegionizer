@@ -130,22 +130,22 @@ public sealed class ElevationRenderOptions : TectonicPlateRenderOptions
     public bool DrawPlateBoundaries { get; init; }
     /// <summary>Elevation field or diagnostic view to render (default: <see cref="ElevationRenderMode.FinalElevation"/>).</summary>
     public ElevationRenderMode Mode { get; init; } = ElevationRenderMode.FinalElevation;
-    /// <summary>Land hillshade modulation strength in <c>[0, 1]</c> (default: <c>0.42</c>).</summary>
-    public double HillshadeStrength { get; init; } = 0.42;
-    /// <summary>Submarine/ocean hillshade modulation strength in <c>[0, 1]</c> (default: <c>0.035</c>).</summary>
-    public double OceanHillshadeStrength { get; init; } = 0.035;
+    /// <summary>Land hillshade modulation strength in <c>[0, 1]</c> (default: <c>0.46</c>).</summary>
+    public double HillshadeStrength { get; init; } = 0.46;
+    /// <summary>Submarine/ocean hillshade modulation strength in <c>[0, 1]</c> (default: <c>0.13</c>).</summary>
+    public double OceanHillshadeStrength { get; init; } = 0.13;
     /// <summary>Vertical elevation scale in meters used when computing hillshade surface normals (default: <c>3200</c>).</summary>
     public double HillshadeElevationScale { get; init; } = 3200;
-    /// <summary>Reference depth in meters for the deepest ocean color stop (default: <c>-6500</c>).</summary>
-    public double DeepOceanDepthMeters { get; init; } = -6500;
-    /// <summary>Reference elevation in meters where snow color begins to dominate (default: <c>3200</c>).</summary>
-    public double SnowElevationMeters { get; init; } = 3200;
+    /// <summary>Reference depth in meters for the deepest ocean color stop (default: <c>-9000</c>).</summary>
+    public double DeepOceanDepthMeters { get; init; } = -9000;
+    /// <summary>Reference elevation in meters where snow color begins to dominate (default: <c>4600</c>).</summary>
+    public double SnowElevationMeters { get; init; } = 4600;
     /// <summary>Color for deep ocean bathymetry.</summary>
-    public RgbaColor DeepWaterColor { get; init; } = RenderingColor.FromRgb(16, 53, 105);
+    public RgbaColor DeepWaterColor { get; init; } = RenderingColor.FromRgb(14, 48, 98);
     /// <summary>Color for continental shelf sea depth.</summary>
-    public RgbaColor ShelfWaterColor { get; init; } = RenderingColor.FromRgb(47, 133, 169);
+    public RgbaColor ShelfWaterColor { get; init; } = RenderingColor.FromRgb(46, 132, 172);
     /// <summary>Color for shallow coastal water.</summary>
-    public RgbaColor ShallowWaterColor { get; init; } = RenderingColor.FromRgb(113, 198, 196);
+    public RgbaColor ShallowWaterColor { get; init; } = RenderingColor.FromRgb(114, 198, 198);
     /// <summary>Depth tint color for standard inland lakes.</summary>
     public RgbaColor LakeDepthColor { get; init; } = RenderingColor.FromRgb(27, 98, 136);
     /// <summary>Depth tint color for tectonic-origin lakes.</summary>
@@ -163,37 +163,37 @@ public sealed class ElevationRenderOptions : TectonicPlateRenderOptions
     /// <summary>Color for submarine mid-ocean ridges.</summary>
     public RgbaColor SubmarineRidgeColor { get; init; } = RenderingColor.FromRgb(76, 168, 180);
     /// <summary>Color for oceanic trenches.</summary>
-    public RgbaColor TrenchColor { get; init; } = RenderingColor.FromRgb(8, 35, 82);
+    public RgbaColor TrenchColor { get; init; } = RenderingColor.FromRgb(7, 26, 66);
     /// <summary>Color for submarine straits.</summary>
     public RgbaColor StraitDepthColor { get; init; } = RenderingColor.FromRgb(28, 105, 151);
     /// <summary>Color for inland sea bathymetry.</summary>
     public RgbaColor InlandSeaDepthColor { get; init; } = RenderingColor.FromRgb(73, 166, 181);
     /// <summary>Color for coastal beach terrain.</summary>
-    public RgbaColor BeachColor { get; init; } = RenderingColor.FromRgb(172, 202, 132);
+    public RgbaColor BeachColor { get; init; } = RenderingColor.FromRgb(186, 206, 138);
     /// <summary>Base color for lowland elevation.</summary>
-    public RgbaColor LowlandColor { get; init; } = RenderingColor.FromRgb(96, 156, 88);
+    public RgbaColor LowlandColor { get; init; } = RenderingColor.FromRgb(108, 162, 92);
     /// <summary>Color for coastal plains.</summary>
-    public RgbaColor CoastalPlainColor { get; init; } = RenderingColor.FromRgb(137, 190, 117);
+    public RgbaColor CoastalPlainColor { get; init; } = RenderingColor.FromRgb(138, 188, 114);
     /// <summary>Color for alluvial plains.</summary>
-    public RgbaColor AlluvialPlainColor { get; init; } = RenderingColor.FromRgb(116, 168, 92);
+    public RgbaColor AlluvialPlainColor { get; init; } = RenderingColor.FromRgb(118, 170, 94);
     /// <summary>Color for interior lowlands.</summary>
-    public RgbaColor InteriorLowlandColor { get; init; } = RenderingColor.FromRgb(91, 145, 83);
+    public RgbaColor InteriorLowlandColor { get; init; } = RenderingColor.FromRgb(98, 148, 86);
     /// <summary>Color for sedimentary basins.</summary>
-    public RgbaColor SedimentaryBasinColor { get; init; } = RenderingColor.FromRgb(151, 178, 116);
+    public RgbaColor SedimentaryBasinColor { get; init; } = RenderingColor.FromRgb(148, 174, 112);
     /// <summary>Color for arid/dry basins.</summary>
-    public RgbaColor DryBasinColor { get; init; } = RenderingColor.FromRgb(174, 157, 105);
+    public RgbaColor DryBasinColor { get; init; } = RenderingColor.FromRgb(182, 162, 108);
     /// <summary>Color for delta candidate lowlands.</summary>
-    public RgbaColor DeltaCandidateColor { get; init; } = RenderingColor.FromRgb(119, 198, 139);
+    public RgbaColor DeltaCandidateColor { get; init; } = RenderingColor.FromRgb(116, 196, 136);
     /// <summary>Color for desert plateau candidates.</summary>
-    public RgbaColor DesertPlateauCandidateColor { get; init; } = RenderingColor.FromRgb(168, 151, 94);
+    public RgbaColor DesertPlateauCandidateColor { get; init; } = RenderingColor.FromRgb(178, 152, 96);
     /// <summary>Color for highland terrain.</summary>
-    public RgbaColor HighlandColor { get; init; } = RenderingColor.FromRgb(116, 145, 80);
+    public RgbaColor HighlandColor { get; init; } = RenderingColor.FromRgb(148, 162, 94);
     /// <summary>Color for upland transition terrain.</summary>
-    public RgbaColor UplandColor { get; init; } = RenderingColor.FromRgb(160, 144, 86);
+    public RgbaColor UplandColor { get; init; } = RenderingColor.FromRgb(180, 148, 88);
     /// <summary>Color for mountain peaks and ridges.</summary>
-    public RgbaColor MountainColor { get; init; } = RenderingColor.FromRgb(126, 118, 111);
+    public RgbaColor MountainColor { get; init; } = RenderingColor.FromRgb(128, 106, 92);
     /// <summary>Color for high-altitude snow cover.</summary>
-    public RgbaColor SnowColor { get; init; } = RenderingColor.FromRgb(238, 241, 235);
+    public RgbaColor SnowColor { get; init; } = RenderingColor.FromRgb(240, 243, 240);
 }
 
 /// <summary>
