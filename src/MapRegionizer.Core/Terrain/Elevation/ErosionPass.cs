@@ -1,27 +1,37 @@
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
-using static MapRegionizer.Core.Terrain.ElevationGridMath;
-using static MapRegionizer.Core.Terrain.ElevationNoise;
-using static MapRegionizer.Core.Terrain.ElevationSignalMath;
 
 namespace MapRegionizer.Core.Terrain;
 
 internal sealed class ErosionPass
 {
-    public ElevationRasterSet Apply(ElevationRasterSet rasters, ElevationInput context, TectonicFields tectonicFields)
+    public ElevationRasterSet Apply(
+        ElevationRasterSet rasters,
+        ElevationInput context,
+        TectonicFields tectonicFields,
+        OrogenReliefFields? orogenRelief = null)
     {
-        SmoothElevation(context.Mask, rasters.Elevation, tectonicFields.RidgeMask, tectonicFields.CollisionMask, context.Options, rasters.ErosionMask, context.GridTopology);
+        SmoothElevation(
+            context.Mask,
+            rasters.Elevation,
+            tectonicFields.RidgeMask,
+            tectonicFields.CollisionMask,
+            orogenRelief?.RidgeProtection,
+            context.Options,
+            rasters.ErosionMask,
+            context.GridTopology);
         LiftInteriorLowlands(context.Mask, rasters.Elevation, context.DistanceToWater, context.ShelfWidth);
         EnforceConstraints(context.Mask, context.WaterBodyTopology, rasters.Elevation, context.Options);
         return rasters;
     }
 
     internal static void SmoothElevation(
-    MapMask mask,
-    double[] elevation,
-    double[] ridgeMask,
-    double[] collisionMask,
+        MapMask mask,
+        double[] elevation,
+        double[] ridgeMask,
+        double[] collisionMask,
+        double[]? ridgeProtection,
         ElevationGenerationOptions options,
         double[] erosionMask,
         IGridTopology? topology = null)
@@ -69,10 +79,11 @@ internal sealed class ErosionPass
                     }
 
                     var average = sameSurfaceSum / sameSurfaceWeight;
+                    var orogenProtect = isLand && ridgeProtection is not null ? ridgeProtection[index] * 0.88 : 0.0;
                     var protectedRelief = Math.Clamp(
-                        collisionMask[index] * 0.7 + ridgeMask[index] * (isLand ? 0.08 : 0.2),
-                        0,
-                        0.75);
+                        Math.Max(collisionMask[index] * 0.70, orogenProtect) + ridgeMask[index] * (isLand ? 0.08 : 0.20),
+                        0.0,
+                        0.90);
 
                     var waterBoost = isLand ? 0.58 : 1.65;
                     var erosion = options.Erosion * waterBoost * (1.0 - protectedRelief);
@@ -141,5 +152,4 @@ internal sealed class ErosionPass
             }
         }
     }
-
 }

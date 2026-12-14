@@ -18,6 +18,7 @@ internal sealed class ElevationComposer
     public ElevationRasterSet Compose(
         ElevationInput context,
         IsostaticBaseFields isostaticFields,
+        OrogenReliefFields orogenRelief,
         TectonicFields tectonicFields,
         CoastalFields coastalFields,
         MountainFields mountainFields,
@@ -43,8 +44,6 @@ internal sealed class ElevationComposer
                 var isLandLike = isLand || isInlandWater;
                 var crust = context.CrustFields.GetCrust(point);
                 var coastal = context.CrustFields.GetCoastalZone(point);
-                var domain = context.Domains.TryGetValue(context.PlateDomains.GetPlate(point).Value, out var foundDomain) ? foundDomain : null;
-                var activity = domain?.Activity ?? 0.5;
                 var distToWaterKm = context.DistanceToWaterKm[index];
                 var coastalInfluence = double.IsFinite(distToWaterKm)
                     ? Math.Clamp(1.0 - distToWaterKm / coastInfluenceSpanKm, 0.0, 1.0)
@@ -55,24 +54,13 @@ internal sealed class ElevationComposer
                 tectonicElevation[index] = ComputeTectonicContribution(
                     isLandLike,
                     crust,
-                    coastal,
-                    activity,
-                    tectonicFields.Uplift[index],
+                    orogenRelief.ReliefMeters[index],
+                    orogenRelief.RidgeContinuity[index],
                     tectonicFields.Subsidence[index],
                     tectonicFields.Volcanism[index],
                     tectonicFields.HeatFlow[index],
                     tectonicFields.SedimentSupply[index],
-                    tectonicFields.RidgeMask[index],
-                    tectonicFields.CollisionMask[index],
-                    tectonicFields.MassifMask[index],
-                    tectonicFields.ForelandMask[index],
-                    tectonicFields.OrogenProvince[index],
-                    tectonicFields.OrogenStrength[index],
-                    mountainFields.MountainPassPotential[index],
-                    mountainFields.RidgeContinuity[index],
-                    mountainFields.FoothillInfluence[index],
                     basinFields.BasinInfluence[index],
-                    tectonicFields.SubductionMask[index],
                     tectonicFields.RiftProvince[index],
                     tectonicFields.RiftGraben[index],
                     tectonicFields.RiftShoulder[index],
@@ -83,15 +71,23 @@ internal sealed class ElevationComposer
                     distToWaterKm,
                     context.Options);
 
+                // Apply high orogenic plateau floor (Tibet / Altiplano) without clipping taller marginal crests.
+                var prePlateau = baseElevation[index] + tectonicElevation[index];
+                if (isLandLike && orogenRelief.PlateauBlend[index] > 0.01 && orogenRelief.PlateauTargetMeters[index] > prePlateau)
+                {
+                    var plateauLift = (orogenRelief.PlateauTargetMeters[index] - prePlateau) * orogenRelief.PlateauBlend[index];
+                    tectonicElevation[index] += plateauLift;
+                    prePlateau += plateauLift;
+                }
+
                 roughness[index] = ComputeRoughness(
                     isLandLike,
                     crust,
                     coastal,
-                    tectonicFields.Uplift[index],
                     tectonicFields.Volcanism[index],
                     tectonicFields.RidgeMask[index],
-                    tectonicFields.CollisionMask[index],
-                    tectonicFields.OrogenProvince[index],
+                    orogenRelief.StructuralRoughness[index],
+                    orogenRelief.PlateauBlend[index],
                     tectonicFields.RiftGraben[index],
                     tectonicFields.RiftShoulder[index],
                     basinFields.BasinInfluence[index],
@@ -106,23 +102,31 @@ internal sealed class ElevationComposer
                 var coastDampening = isLandLike
                     ? (double.IsFinite(distToWaterKm) ? Math.Clamp(distToWaterKm / 145.0, 0.16, 1.0) : 1.0)
                     : (double.IsFinite(context.DistanceToLandKm[index]) ? Math.Clamp(context.DistanceToLandKm[index] / 145.0, 0.12, 1.0) : 1.0);
-                var noiseAmplitude = (isLandLike ? 210.0 : 85.0 * context.Options.SeaDepthScale) * context.Options.Roughness * roughness[index] * coastDampening;
+                var noiseAmplitude = (isLandLike ? 200.0 : 85.0 * context.Options.SeaDepthScale) * context.Options.Roughness * roughness[index] * coastDampening;
                 var broadWeight = isLandLike ? 0.45 : 0.25;
                 var shapedNoise = detail * noiseAmplitude + broad * noiseAmplitude * broadWeight;
 
-                var preNoise = baseElevation[index] + tectonicElevation[index];
-                if (isLandLike && preNoise < 90.0 && shapedNoise < 0.0)
+                if (isLandLike && prePlateau < 90.0 && shapedNoise < 0.0)
                 {
                     // Prevent negative detail noise from pulling low coastal plains down into the 1 m land clamp.
-                    shapedNoise *= Math.Clamp((preNoise - 14.0) / 76.0, 0.0, 1.0);
+                    shapedNoise *= Math.Clamp((prePlateau - 14.0) / 76.0, 0.0, 1.0);
                 }
 
-                elevation[index] = (preNoise + shapedNoise) * context.Options.ReliefScale;
+                var combinedElevation = (prePlateau + shapedNoise) * context.Options.ReliefScale;
+                if (isLandLike && combinedElevation > 6100.0)
+                {
+                    // Soft glacial-buzzsaw / gravitational summit compression above 6100 m prevents flat-topped
+                    // 8500 m clipping while keeping individual Himalayan summits sharp up to ~7400..8100 m.
+                    var excess = combinedElevation - 6100.0;
+                    var ceilingRoom = Math.Max(400.0, context.Options.MaxElevationMeters - 6100.0);
+                    combinedElevation = 6100.0 + (excess * ceilingRoom) / (excess + ceilingRoom * 0.95);
+                }
+
+                elevation[index] = combinedElevation;
             }
         }
 
         ApplyLargeBasins(context.Mask, elevation, basinFields.BasinInfluence, context.DistanceToWater, coastalFields.ShelfWidth);
-        ApplyMountainCrossSection(context.Mask, elevation, mountainFields.RidgeContinuity, mountainFields.MountainPassPotential, mountainFields.FoothillInfluence, basinFields.BasinInfluence, context.DistanceToWater, coastalFields.ShelfWidth);
         ApplyBathymetricStructure(context, isostaticFields, elevation, tectonicFields.RiftProvince, tectonicFields.RiftGraben);
         ApplyIslandProfiles(context.Mask, context.Features.Islands, elevation, roughness, context.DistanceToLand, context.Options, context.GridTopology);
 
@@ -142,24 +146,13 @@ internal sealed class ElevationComposer
     internal static double ComputeTectonicContribution(
         bool isLand,
         CrustKind crust,
-        CoastalZoneKind coastal,
-        double plateActivity,
-        double uplift,
+        double orogenReliefMeters,
+        double orogenRidgeContinuity,
         double subsidence,
         double volcanism,
         double heatFlow,
         double sedimentSupply,
-        double ridge,
-        double collision,
-        double massif,
-        double foreland,
-        double orogenProvince,
-        double orogenStrength,
-        double mountainPassPotential,
-        double ridgeContinuity,
-        double foothillInfluence,
         double basinInfluence,
-        double subduction,
         double riftProvince,
         double riftGraben,
         double riftShoulder,
@@ -173,7 +166,7 @@ internal sealed class ElevationComposer
         if (!isLand)
         {
             // Ocean cooling, MOR axial morphology, subduction trenches, submarine volcanic arcs,
-            // oceanic plateaus, seamounts, and passive/active shelves are now owned physically by
+            // oceanic plateaus, seamounts, and passive/active shelves are owned physically by
             // IsostaticBaseFieldBuilder. Keep only residual submarine rift/back-arc trough modulation.
             var oceanRift =
                 -Math.Clamp(riftGraben, 0.0, 1.6) * options.RiftInfluence * 140.0
@@ -185,53 +178,42 @@ internal sealed class ElevationComposer
             return oceanRift * options.SeaDepthScale;
         }
 
-        var activity = 0.65 + Math.Clamp(plateActivity, 0, 1.5) * 0.35;
-        var mountains = options.Mountaininess * activity;
-        var contribution = 0.0;
+        // Authoritative multi-age orogenic & volcanic-arc relief from OrogenReliefBuilder
+        // (replaces legacy double-counted collision/massif/uplift/subduction/orogenProvince sums).
+        var contribution = orogenReliefMeters;
 
-        var passDampening = 1.0 - mountainPassPotential * 0.44;
-        var ridgeStrength = 0.55 + ridgeContinuity * 0.45;
-        var provinceHighland = Math.Clamp(orogenProvince * 0.62 + orogenStrength * 0.82, 0, 1.4);
-        var mountainContext = Math.Clamp(collision * 0.55 + massif * 0.85 + provinceHighland * 0.38 + ridgeContinuity * 0.32, 0, 1);
-        var regionalUpliftMeters = 280 + mountainContext * 360 + Math.Clamp(volcanism, 0, 2) * 80;
-        var subductionMeters = 190 + coastalInfluence * 130 + Math.Clamp(volcanism, 0, 2) * 70;
+        // Modest residual volcanism/heat-flow outside active orogen cores (e.g., isolated arc islands
+        // and non-orogenic volcanic centers); damped inside strong orogen belts to prevent double-counting.
+        var nonOrogenFactor = Math.Clamp(1.0 - orogenRidgeContinuity * 0.80, 0.20, 1.0);
+        contribution += Math.Clamp(volcanism, 0.0, 2.0) * options.VolcanismInfluence * 260.0 * nonOrogenFactor;
+        contribution += Math.Clamp(heatFlow, 0.0, 2.0) * 35.0 * nonOrogenFactor;
+        if (crust == CrustKind.Arc)
+            contribution += options.VolcanismInfluence * 210.0 * nonOrogenFactor;
 
-        contribution += Math.Clamp(uplift, 0, 2) * regionalUpliftMeters * mountains;
-        contribution += collision * passDampening * ridgeStrength * 1500 * mountains;
-        contribution += massif * passDampening * (0.72 + ridgeContinuity * 0.38) * 3200 * mountains;
-        contribution += provinceHighland * 620 * mountains;
-        contribution += Math.Max(foreland, foothillInfluence) * 360 * mountains;
-        contribution += subduction * subductionMeters * mountains;
-        contribution += Math.Clamp(volcanism, 0, 2) * options.VolcanismInfluence * 660;
-        contribution += ridge * 30;
-        contribution += Math.Clamp(heatFlow, 0, 2) * 80;
-        contribution += Math.Clamp(riftShoulder, 0, 1.4) * options.RiftInfluence * 145;
-        contribution += Math.Clamp(riftHeat, 0, 1.6) * options.RiftInfluence * 36;
+        // Extensional rifting (to be further refined into ExtensionalAndIntraplateBuilder in Stage 4).
+        contribution += Math.Clamp(riftShoulder, 0.0, 1.4) * options.RiftInfluence * 145.0;
+        contribution += Math.Clamp(riftHeat, 0.0, 1.6) * options.RiftInfluence * 36.0;
 
-        // Passive-margin subsidence and coastal sedimentary tapering are now handled cleanly by
-        // IsostaticBaseFieldBuilder (multiplicative positive taper + SedimentaryBasins load).
-        // Damp residual interior subsidence smoothly near coasts so passive margins never collapse to 1 m.
         var interiorRatio = double.IsFinite(distToWaterKm)
             ? SmoothStep(Math.Clamp(distToWaterKm / 170.0, 0.0, 1.0))
             : 1.0;
 
+        // Damp residual interior subsidence smoothly near coasts and inside active mountain belts.
+        var mountainQuiet = Math.Clamp(1.0 - orogenRidgeContinuity * 0.90, 0.10, 1.0);
         var nonRiftSubsidence =
-            Math.Clamp(subsidence, 0, 2) * 95.0 * interiorRatio +
-            Math.Clamp(sedimentSupply, 0, 2) * 20.0 * interiorRatio +
-            basinInfluence * 165.0 * interiorRatio +
-            passive * 18.0 * interiorRatio;
+            (Math.Clamp(subsidence, 0.0, 2.0) * 85.0 +
+             Math.Clamp(sedimentSupply, 0.0, 2.0) * 18.0 +
+             basinInfluence * 155.0 +
+             passive * 16.0) * interiorRatio * mountainQuiet;
 
         var riftSubsidence =
-            Math.Clamp(riftGraben, 0, 1.6) * options.RiftInfluence * 360.0 +
-            Math.Clamp(riftProvince, 0, 1.4) * options.RiftInfluence * 82.0 +
-            Math.Clamp(riftBreakup, 0, 1.2) * options.RiftInfluence * 26.0 +
+            Math.Clamp(riftGraben, 0.0, 1.6) * options.RiftInfluence * 360.0 +
+            Math.Clamp(riftProvince, 0.0, 1.4) * options.RiftInfluence * 82.0 +
+            Math.Clamp(riftBreakup, 0.0, 1.2) * options.RiftInfluence * 26.0 +
             (crust == CrustKind.Rift ? options.RiftInfluence * 80.0 : 0.0);
 
         contribution -= nonRiftSubsidence;
         contribution -= riftSubsidence * (0.30 + 0.70 * interiorRatio);
-
-        if (crust == CrustKind.Arc)
-            contribution += options.VolcanismInfluence * 380;
 
         // Suppress accidental negative coastal cliffs from legacy residual signals on non-rift shores.
         if (contribution < 0.0 && riftGraben < 0.15 && coastalInfluence > 0.35)
@@ -247,11 +229,10 @@ internal sealed class ElevationComposer
         bool isLand,
         CrustKind crust,
         CoastalZoneKind coastal,
-        double uplift,
         double volcanism,
         double ridge,
-        double collision,
-        double orogenProvince,
+        double structuralRoughness,
+        double plateauBlend,
         double riftGraben,
         double riftShoulder,
         double basinInfluence,
@@ -260,29 +241,35 @@ internal sealed class ElevationComposer
         double oceanicPlateauFactor,
         ElevationGenerationOptions options)
     {
-        var roughness = isLand ? 0.35 : 0.22;
+        var roughness = isLand ? 0.32 : 0.22;
         roughness += crust switch
         {
-            CrustKind.Arc => 0.24,
-            CrustKind.Rift => 0.18,
-            CrustKind.Terrane => 0.14,
+            CrustKind.Arc => 0.18,
+            CrustKind.Rift => 0.16,
+            CrustKind.Terrane => 0.10,
             CrustKind.Shelf => -0.12,
             CrustKind.Oceanic => -0.06,
             _ => 0
         };
-        roughness += coastal is CoastalZoneKind.PassiveMargin or CoastalZoneKind.Shelf ? -0.12 : 0;
-        roughness += Math.Clamp(uplift, 0, 1) * 0.22;
-        roughness += Math.Clamp(volcanism, 0, 1) * 0.16;
-        roughness += ridge * 0.18 + collision * 0.28 + orogenProvince * 0.18 + riftShoulder * 0.16 + riftGraben * 0.08;
+        roughness += coastal is CoastalZoneKind.PassiveMargin or CoastalZoneKind.Shelf ? -0.10 : 0;
+        roughness += Math.Clamp(volcanism, 0, 1) * 0.12;
+        roughness += ridge * (isLand ? 0.05 : 0.18) + riftShoulder * 0.16 + riftGraben * 0.08;
         roughness -= basinInfluence * (isLand ? 0.18 : 0.06);
 
-        if (isLand && lipPlateauMask > 0.05)
+        if (isLand)
         {
-            // Flat basalt tableland interiors stay smoother; steep escarpment rims (mask ~0.3..0.6) stay rugged.
-            var rimFactor = 1.0 - Math.Abs(lipPlateauMask - 0.45) / 0.45;
-            roughness += Math.Clamp(rimFactor, 0.0, 1.0) * 0.12 - Math.Max(0.0, lipPlateauMask - 0.65) * 0.18;
+            // Young alpine ridges and cones raise roughness; broad high orogenic plateau interiors stay gentler.
+            roughness += structuralRoughness * 0.44;
+            if (plateauBlend > 0.15 && structuralRoughness < 0.65)
+                roughness -= plateauBlend * 0.14;
+
+            if (lipPlateauMask > 0.05)
+            {
+                var rimFactor = 1.0 - Math.Abs(lipPlateauMask - 0.45) / 0.45;
+                roughness += Math.Clamp(rimFactor, 0.0, 1.0) * 0.12 - Math.Max(0.0, lipPlateauMask - 0.65) * 0.18;
+            }
         }
-        else if (!isLand)
+        else
         {
             roughness += trenchDepthFactor * 0.22 + oceanicPlateauFactor * 0.10;
         }
@@ -310,56 +297,6 @@ internal sealed class ElevationComposer
                 var basinProfile = SmoothStep(Math.Clamp((basin - 0.025) / 0.82, 0, 1));
                 var flatten = basinProfile * (0.16 + interior * 0.24);
                 elevation[index] = elevation[index] * (1.0 - flatten) + target * flatten;
-            }
-        }
-    }
-
-    internal static void ApplyMountainCrossSection(
-        MapMask mask,
-        double[] elevation,
-        double[] ridgeContinuity,
-        double[] mountainPassPotential,
-        double[] foothillInfluence,
-        double[] basinInfluence,
-        double[] distanceToWater,
-        double shelfWidth)
-    {
-        for (var y = 0; y < mask.Height; y++)
-        {
-            for (var x = 0; x < mask.Width; x++)
-            {
-                var point = new GridPoint(x, y);
-                if (!mask.IsLand(point))
-                    continue;
-
-                var index = y * mask.Width + x;
-                var ridge = ridgeContinuity[index];
-                var foothill = foothillInfluence[index];
-                var pass = mountainPassPotential[index];
-                var basin = basinInfluence[index];
-                var interior = Math.Clamp((distanceToWater[index] - shelfWidth * 0.7) / Math.Max(1.0, shelfWidth * 5.5), 0, 1);
-
-                var mainRidge = SmoothStep(Math.Clamp((ridge - 0.56) / 0.34, 0, 1)) * (1.0 - pass * 0.48);
-                var steepSlope = SmoothStep(Math.Clamp((ridge * 0.55 + foothill * 0.55 - 0.28) / 0.54, 0, 1)) * (1.0 - mainRidge * 0.62);
-                var foothillBelt = SmoothStep(Math.Clamp((foothill - 0.10) / 0.62, 0, 1)) * (1.0 - mainRidge * 0.84) * (1.0 - pass * 0.20);
-                var forelandBasin = SmoothStep(Math.Clamp((basin * 0.78 + foothill * 0.32 - ridge * 0.42 - 0.18) / 0.62, 0, 1));
-
-                elevation[index] += mainRidge * 360.0;
-                elevation[index] += steepSlope * 180.0;
-
-                if (foothillBelt > 0.02)
-                {
-                    var foothillTarget = 420.0 + interior * 260.0 + steepSlope * 180.0;
-                    var blend = foothillBelt * 0.22;
-                    elevation[index] = elevation[index] * (1.0 - blend) + Math.Max(elevation[index], foothillTarget) * blend;
-                }
-
-                if (forelandBasin > 0.02)
-                {
-                    var basinTarget = 180.0 + interior * 260.0;
-                    var blend = forelandBasin * (0.10 + interior * 0.14);
-                    elevation[index] = elevation[index] * (1.0 - blend) + basinTarget * blend;
-                }
             }
         }
     }

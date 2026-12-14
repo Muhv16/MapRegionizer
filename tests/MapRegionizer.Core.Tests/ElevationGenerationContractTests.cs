@@ -756,4 +756,358 @@ public sealed class ElevationGenerationContractTests
             isoA.BaseElevation[6 * width + 0] < isoA.BaseElevation[6 * width + 9] - 1000.0,
             $"Expected open-topology western ocean edge ({isoA.BaseElevation[6 * width + 0]:F1} m) deeper than shelf ({isoA.BaseElevation[6 * width + 9]:F1} m) without wrapping to x=19.");
     }
+
+    [Fact]
+    public void OrogenReliefBuilderPreservesMultiAgeEpochHierarchyAndAnisotropicRidges()
+    {
+        const int width = 200;
+        const int height = 80;
+        var length = width * height;
+
+        // Large continent spanning x=[8..191], y=[6..73] hosting five separated N-S fold belts of distinct ages.
+        var land = new HashSet<GridPoint>();
+        for (var y = 6; y < 74; y++)
+        {
+            for (var x = 8; x < 192; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var spatial = MapSpatialContext.Create(
+            width,
+            height,
+            new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.SphericalKilometers(6371.0),
+                Topology = GridTopologyKind.CylindricalX
+            });
+
+        var crust = new byte[length];
+        var coastal = new byte[length];
+        var nanField = Enumerable.Repeat(double.NaN, length).ToArray();
+        var crustThickness = new double[length];
+        var lithThickness = new double[length];
+        var plates = Enumerable.Repeat((short)1, length).ToArray();
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var idx = y * width + x;
+                var isLand = mask.IsLand(new GridPoint(x, y));
+                crust[idx] = (byte)(isLand ? CrustKind.Continental : CrustKind.Oceanic);
+                crustThickness[idx] = isLand ? 38.0 : 7.0;
+                lithThickness[idx] = isLand ? 130.0 : 75.0;
+            }
+        }
+
+        static GridPoint[] BeltPoints(int xCol) =>
+            Enumerable.Range(14, 52).Select(y => new GridPoint(xCol, y)).ToArray();
+
+        var alpineBelt = new OrogenProvince(1, BeltPoints(28), Age: 25.0, Activity: 0.95, MeanScore: 0.9, BaseWidth: 2.8, Style: OrogenStyle.Collisional, Epoch: OrogenicEpoch.Alpine, ExhumationLevel: 0.12, PeakCrustThicknessKm: 66.0, ForelandDirection: new GridVector(1, 0));
+        var mesozoicBelt = new OrogenProvince(2, BeltPoints(64), Age: 140.0, Activity: 0.55, MeanScore: 0.7, BaseWidth: 2.6, Style: OrogenStyle.Collisional, Epoch: OrogenicEpoch.Mesozoic, ExhumationLevel: 0.36, PeakCrustThicknessKm: 49.5, ForelandDirection: new GridVector(1, 0));
+        var hercynianBelt = new OrogenProvince(3, BeltPoints(100), Age: 320.0, Activity: 0.52, MeanScore: 0.65, BaseWidth: 2.5, Style: OrogenStyle.Collisional, Epoch: OrogenicEpoch.Hercynian, ExhumationLevel: 0.62, PeakCrustThicknessKm: 45.0, ForelandDirection: new GridVector(1, 0));
+        var caledonianBelt = new OrogenProvince(4, BeltPoints(136), Age: 460.0, Activity: 0.48, MeanScore: 0.60, BaseWidth: 2.5, Style: OrogenStyle.Collisional, Epoch: OrogenicEpoch.Caledonian, ExhumationLevel: 0.78, PeakCrustThicknessKm: 42.5, ForelandDirection: new GridVector(1, 0));
+        var baikalianBelt = new OrogenProvince(5, BeltPoints(172), Age: 720.0, Activity: 0.45, MeanScore: 0.55, BaseWidth: 2.4, Style: OrogenStyle.Collisional, Epoch: OrogenicEpoch.Baikalian, ExhumationLevel: 0.88, PeakCrustThicknessKm: 40.5, ForelandDirection: new GridVector(1, 0));
+
+        var orogens = new OrogenProvinceMap(
+            width,
+            height,
+            [alpineBelt, mesozoicBelt, hercynianBelt, caledonianBelt, baikalianBelt],
+            new double[length],
+            new double[length],
+            new double[length]);
+
+        var crustFields = new CrustFieldMap(width, height, crust, coastal, nanField, nanField, nanField, nanField, nanField, crustThicknessKm: crustThickness, lithosphereThicknessKm: lithThickness);
+        var plateDomains = new PlateDomainMap(width, height, plates, [new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Continental, length, new GridPoint(100, 40), new GridVector(0.2, 0), 0.8, 0.5, 1.0, null, IsMicroplate: false)]);
+        var emptyBoundaries = new TectonicBoundaryMap(width, height, []);
+        var emptyRifts = new RiftProvinceMap(width, height, [], new double[length], new double[length], new double[length], new double[length], new double[length], new double[length]);
+        var emptyFeatures = new TectonicFeatureMap(width, height, [], [], new double[length], new double[length], new double[length], new double[length], new double[length], new double[length]);
+
+        var input = ElevationInput.Prepare(mask, crustFields, plateDomains, emptyBoundaries, orogens, emptyRifts, emptyFeatures, null, new ElevationGenerationOptions(), spatial.GridTopology, null, null, null, spatial, seed: 42);
+        var iso = new IsostaticBaseFieldBuilder().Build(input, new CoastalFieldBuilder().Build(input));
+        var relief = new OrogenReliefBuilder().Build(input, iso);
+
+        double BeltStats(int xCol, out double maxRidge, out double maxPass, out double maxFoothill)
+        {
+            var sum = 0.0;
+            var count = 0;
+            maxRidge = 0.0;
+            maxPass = 0.0;
+            maxFoothill = 0.0;
+            for (var y = 20; y < 60; y++)
+            {
+                for (var dx = -2; dx <= 2; dx++)
+                {
+                    var idx = y * width + (xCol + dx);
+                    sum += relief.ReliefMeters[idx];
+                    maxRidge = Math.Max(maxRidge, relief.RidgeContinuity[idx]);
+                    maxPass = Math.Max(maxPass, relief.MountainPassPotential[idx]);
+                    count++;
+                }
+
+                // Sample outer piedmont foothills 4 cells off the spine.
+                maxFoothill = Math.Max(maxFoothill, relief.FoothillInfluence[y * width + (xCol + 4)]);
+            }
+
+            return sum / Math.Max(1, count);
+        }
+
+        var alpineMean = BeltStats(28, out var alpineRidge, out var alpinePass, out var alpineFoothill);
+        var mesozoicMean = BeltStats(64, out var mesozoicRidge, out _, out _);
+        var hercynianMean = BeltStats(100, out var hercynianRidge, out _, out _);
+        var caledonianMean = BeltStats(136, out _, out _, out _);
+        var baikalianMean = BeltStats(172, out _, out _, out _);
+
+        // Strict multi-age relief hierarchy across all epochs.
+        Assert.True(alpineMean > mesozoicMean + 450.0, $"Expected Alpine ({alpineMean:F1} m) >> Mesozoic ({mesozoicMean:F1} m).");
+        Assert.True(mesozoicMean > hercynianMean + 150.0, $"Expected Mesozoic ({mesozoicMean:F1} m) > Hercynian ({hercynianMean:F1} m).");
+        Assert.True(hercynianMean > caledonianMean + 50.0, $"Expected Hercynian ({hercynianMean:F1} m) > Caledonian ({caledonianMean:F1} m).");
+        Assert.True(caledonianMean > baikalianMean + 80.0, $"Expected Caledonian ({caledonianMean:F1} m) > Baikalian ({baikalianMean:F1} m).");
+        Assert.True(baikalianMean > 60.0, $"Expected Baikalian ({baikalianMean:F1} m) > 60 m.");
+
+        // RidgeContinuity honestly reflects Alpine AND ancient fold belts (no legacy 0.42 ceiling).
+        Assert.True(alpineRidge > 0.65, $"Expected Alpine RidgeContinuity > 0.65, got {alpineRidge:F3}.");
+        Assert.True(mesozoicRidge > 0.45, $"Expected Mesozoic RidgeContinuity > 0.45, got {mesozoicRidge:F3}.");
+        Assert.True(hercynianRidge > 0.25, $"Expected Hercynian RidgeContinuity > 0.25, got {hercynianRidge:F3}.");
+        Assert.True(alpinePass > 0.15, $"Expected non-trivial Alpine mountain passes > 0.15, got {alpinePass:F3}.");
+        Assert.True(alpineFoothill > 0.15, $"Expected outer foothills > 0.15, got {alpineFoothill:F3}.");
+
+        // AncientOrogenReliefFactor = 0 suppresses pre-Alpine belts cleanly while preserving Alpine relief.
+        var noAncientInput = ElevationInput.Prepare(mask, crustFields, plateDomains, emptyBoundaries, orogens, emptyRifts, emptyFeatures, null, new ElevationGenerationOptions { AncientOrogenReliefFactor = 0.0 }, spatial.GridTopology, null, null, null, spatial, seed: 42);
+        var noAncientIso = new IsostaticBaseFieldBuilder().Build(noAncientInput, new CoastalFieldBuilder().Build(noAncientInput));
+        var noAncientRelief = new OrogenReliefBuilder().Build(noAncientInput, noAncientIso);
+
+        Assert.Equal(0.0, noAncientRelief.ReliefMeters[40 * width + 64]);
+        Assert.Equal(0.0, noAncientRelief.ReliefMeters[40 * width + 100]);
+        Assert.Equal(0.0, noAncientRelief.ReliefMeters[40 * width + 136]);
+        Assert.True(noAncientRelief.ReliefMeters[40 * width + 28] > 800.0);
+    }
+
+    [Fact]
+    public void OrogenReliefBuilderFormsAsymmetricHighPlateausAndContinentalVolcanicArcCones()
+    {
+        const int width = 160;
+        const int height = 80;
+        var length = width * height;
+
+        var land = new HashSet<GridPoint>();
+        for (var y = 8; y < 72; y++)
+        {
+            for (var x = 10; x < 150; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var spatial = MapSpatialContext.Create(
+            width,
+            height,
+            new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.SphericalKilometers(6371.0),
+                Topology = GridTopologyKind.CylindricalX
+            });
+
+        var crust = new byte[length];
+        var coastal = new byte[length];
+        var nanField = Enumerable.Repeat(double.NaN, length).ToArray();
+        var crustThickness = new double[length];
+        var lithThickness = new double[length];
+        var plates = new short[length];
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var idx = y * width + x;
+                var isLand = mask.IsLand(new GridPoint(x, y));
+                plates[idx] = x <= 50 ? (short)1 : (short)2;
+                crust[idx] = (byte)(isLand ? CrustKind.Continental : CrustKind.Oceanic);
+                // Thickened Tibet-style overriding root west of collisional spine at x=50,
+                // and thickened Altiplano root east of subduction arc at x=112.
+                crustThickness[idx] = isLand
+                    ? (x is >= 43 and <= 51 ? 65.0 : x is >= 111 and <= 118 ? 60.0 : 38.0)
+                    : 7.0;
+                lithThickness[idx] = isLand ? 110.0 : 70.0;
+            }
+        }
+
+        // 1. Wide Alpine collisional belt at x=50 with ForelandDirection pointing east (+1, 0) and OverridingPlate=1 (west).
+        var collAxis = Enumerable.Range(16, 48).Select(y => new GridPoint(50, y)).ToArray();
+        var collProvince = new OrogenProvince(
+            Id: 1,
+            AxisPoints: collAxis,
+            Age: 20.0,
+            Activity: 1.0,
+            MeanScore: 0.95,
+            BaseWidth: 3.5,
+            Style: OrogenStyle.Collisional,
+            Epoch: OrogenicEpoch.Alpine,
+            ExhumationLevel: 0.10,
+            PeakCrustThicknessKm: 68.0,
+            OverridingPlate: new TectonicPlateId(1),
+            ForelandDirection: new GridVector(1.0, 0.0));
+
+        // 2. Shallow-slab Alpine subduction arc at x=112 with inland ForelandDirection (+1, 0) and continental VolcanicArcPoints.
+        var arcAxis = Enumerable.Range(16, 48).Select(y => new GridPoint(112, y)).ToArray();
+        var arcProvince = new OrogenProvince(
+            Id: 2,
+            AxisPoints: arcAxis,
+            Age: 12.0,
+            Activity: 0.95,
+            MeanScore: 0.9,
+            BaseWidth: 3.0,
+            SourceBoundarySegmentId: 9,
+            Style: OrogenStyle.SubductionArc,
+            Epoch: OrogenicEpoch.Alpine,
+            ExhumationLevel: 0.08,
+            PeakCrustThicknessKm: 61.0,
+            OverridingPlate: new TectonicPlateId(2),
+            ForelandDirection: new GridVector(1.0, 0.0));
+
+        var subSeg = new PlateBoundarySegment(
+            Id: 9,
+            PlateA: new TectonicPlateId(1),
+            PlateB: new TectonicPlateId(2),
+            Points: Enumerable.Range(16, 48).Select(y => new GridPoint(108, y)).ToArray(),
+            Kind: BoundarySegmentKind.Subduction,
+            BoundaryMode: BoundaryMode.OceanContinentSubduction,
+            Convergence: 1.0,
+            Divergence: 0.0,
+            Shear: 0.1,
+            Activity: 1.0,
+            MeanOceanicAge: 70.0,
+            SubductingOceanicAge: 70.0,
+            SubductingPlate: new TectonicPlateId(1),
+            OverridingPlate: new TectonicPlateId(2),
+            SlabDipDegrees: 24.0,
+            VolcanicArcPoints: arcAxis);
+
+        var boundaries = new TectonicBoundaryMap(width, height, [subSeg]);
+        var orogens = new OrogenProvinceMap(width, height, [collProvince, arcProvince], new double[length], new double[length], new double[length]);
+        var crustFields = new CrustFieldMap(width, height, crust, coastal, nanField, nanField, nanField, nanField, nanField, crustThicknessKm: crustThickness, lithosphereThicknessKm: lithThickness);
+        var plateDomains = new PlateDomainMap(
+            width,
+            height,
+            plates,
+            [
+                new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Continental, length / 2, new GridPoint(30, 40), new GridVector(0.5, 0), 0.9, 0.5, 1.0, null, IsMicroplate: false),
+                new PlateDomain(new TectonicPlateId(2), TectonicPlateKind.Continental, length / 2, new GridPoint(110, 40), new GridVector(-0.5, 0), 0.9, 0.5, 1.0, null, IsMicroplate: false)
+            ]);
+        var emptyRifts = new RiftProvinceMap(width, height, [], new double[length], new double[length], new double[length], new double[length], new double[length], new double[length]);
+        var emptyFeatures = new TectonicFeatureMap(width, height, [], [], new double[length], new double[length], new double[length], new double[length], new double[length], new double[length]);
+
+        var inputA = ElevationInput.Prepare(mask, crustFields, plateDomains, boundaries, orogens, emptyRifts, emptyFeatures, null, new ElevationGenerationOptions(), spatial.GridTopology, null, null, null, spatial, seed: 42);
+        var inputB = ElevationInput.Prepare(mask, crustFields, plateDomains, boundaries, orogens, emptyRifts, emptyFeatures, null, new ElevationGenerationOptions(), spatial.GridTopology, null, null, null, spatial, seed: 42);
+        var isoA = new IsostaticBaseFieldBuilder().Build(inputA, new CoastalFieldBuilder().Build(inputA));
+        var isoB = new IsostaticBaseFieldBuilder().Build(inputB, new CoastalFieldBuilder().Build(inputB));
+        var reliefA = new OrogenReliefBuilder().Build(inputA, isoA);
+        var reliefB = new OrogenReliefBuilder().Build(inputB, isoB);
+
+        // Strict determinism and finiteness.
+        Assert.True(reliefA.ReliefMeters.SequenceEqual(reliefB.ReliefMeters));
+        Assert.All(reliefA.ReliefMeters, v => Assert.True(double.IsFinite(v) && v >= 0.0));
+
+        // Collisional high plateau forms strictly on the overriding hinterland (west of x=50, ~250..500 km behind spine),
+        // not on the subducting foreland (east of x=50).
+        var hinterlandBlend = reliefA.PlateauBlend[40 * width + 48];
+        var hinterlandTarget = reliefA.PlateauTargetMeters[40 * width + 48];
+        var forelandBlend = reliefA.PlateauBlend[40 * width + 52];
+        Assert.True(hinterlandBlend > 0.35, $"Expected collisional hinterland plateau blend > 0.35, got {hinterlandBlend:F3}.");
+        Assert.True(hinterlandTarget > 2700.0, $"Expected collisional Tibet-style plateau target > 2700 m, got {hinterlandTarget:F1} m.");
+        Assert.Equal(0.0, forelandBlend);
+
+        // Shallow-slab subduction arc forms Altiplano-style plateau on the inland side (~250 km east of x=112).
+        var altiplanoBlend = reliefA.PlateauBlend[40 * width + 113];
+        var altiplanoTarget = reliefA.PlateauTargetMeters[40 * width + 113];
+        Assert.True(altiplanoBlend > 0.30, $"Expected Altiplano plateau blend > 0.30, got {altiplanoBlend:F3}.");
+        Assert.True(altiplanoTarget > 2600.0, $"Expected Altiplano plateau target > 2600 m, got {altiplanoTarget:F1} m.");
+
+        // PlateauInfluence = 0 eliminates high orogenic plateaus cleanly.
+        var noPlateauInput = ElevationInput.Prepare(mask, crustFields, plateDomains, boundaries, orogens, emptyRifts, emptyFeatures, null, new ElevationGenerationOptions { PlateauInfluence = 0.0 }, spatial.GridTopology, null, null, null, spatial, seed: 42);
+        var noPlateauRelief = new OrogenReliefBuilder().Build(noPlateauInput, new IsostaticBaseFieldBuilder().Build(noPlateauInput, new CoastalFieldBuilder().Build(noPlateauInput)));
+        Assert.Equal(0.0, noPlateauRelief.PlateauBlend[40 * width + 48]);
+        Assert.Equal(0.0, noPlateauRelief.PlateauBlend[40 * width + 113]);
+
+        // Continental volcanic arc cones add clear peak uplift along VolcanicArcPoints when VolcanismInfluence > 0.
+        var noVolcInput = ElevationInput.Prepare(mask, crustFields, plateDomains, boundaries, orogens, emptyRifts, emptyFeatures, null, new ElevationGenerationOptions { VolcanismInfluence = 0.0 }, spatial.GridTopology, null, null, null, spatial, seed: 42);
+        var noVolcRelief = new OrogenReliefBuilder().Build(noVolcInput, new IsostaticBaseFieldBuilder().Build(noVolcInput, new CoastalFieldBuilder().Build(noVolcInput)));
+
+        var maxArcConeDelta = 0.0;
+        for (var y = 16; y < 64; y++)
+            maxArcConeDelta = Math.Max(maxArcConeDelta, reliefA.ReliefMeters[y * width + 112] - noVolcRelief.ReliefMeters[y * width + 112]);
+        Assert.True(maxArcConeDelta > 550.0, $"Expected continental stratovolcano cone boost > 550 m along VolcanicArcPoints, got {maxArcConeDelta:F1} m.");
+    }
+
+    [Fact]
+    public void EndToEndMultiAgeOrogenHierarchyHoldsOnGlobalContinentMask()
+    {
+        const int width = 200;
+        const int height = 100;
+        var land = new HashSet<GridPoint>();
+
+        // Two realistic continents separated by ocean so tectonics generates active Alpine & ancient fold belts.
+        for (var y = 18; y < 82; y++)
+        {
+            for (var x = 22; x < 84; x++)
+                land.Add(new GridPoint(x, y));
+            for (var x = 114; x < 176; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var session = MapGenerationSession.Create(mask, new MapGenerationOptions { Seed = 42 });
+        session.RunUntil(MapDataKeys.Elevation);
+
+        var elevation = session.Elevation!;
+        var crustFields = session.CrustFields!;
+        var orogens = session.OrogenProvinces!;
+
+        var alpineElevs = new List<double>();
+        var ancientElevs = new List<double>();
+        var platformElevs = new List<double>();
+        var maxRidge = 0.0;
+        var maxElevation = double.NegativeInfinity;
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                if (!mask.IsLand(new GridPoint(x, y)))
+                    continue;
+
+                var h = elevation.GetElevation(x, y);
+                maxElevation = Math.Max(maxElevation, h);
+                maxRidge = Math.Max(maxRidge, elevation.GetRidgeContinuity(x, y));
+
+                var epoch = orogens.GetEpoch(x, y);
+                var prov = crustFields.GetProvinceKind(x, y);
+
+                if (epoch == OrogenicEpoch.Alpine)
+                    alpineElevs.Add(h);
+                else if (epoch is not OrogenicEpoch.None)
+                    ancientElevs.Add(h);
+
+                if (prov == TectonicProvinceKind.CratonPlatform)
+                    platformElevs.Add(h);
+            }
+        }
+
+        Assert.True(alpineElevs.Count >= 30, $"Expected Alpine belt land cells, got {alpineElevs.Count}.");
+        Assert.True(ancientElevs.Count >= 50, $"Expected ancient fold-belt land cells, got {ancientElevs.Count}.");
+        Assert.True(platformElevs.Count >= 50, $"Expected CratonPlatform land cells, got {platformElevs.Count}.");
+
+        alpineElevs.Sort();
+        ancientElevs.Sort();
+        platformElevs.Sort();
+
+        var alpineMedian = alpineElevs[alpineElevs.Count / 2];
+        var ancientP90 = ancientElevs[(int)(ancientElevs.Count * 0.90)];
+        var platformMedian = platformElevs[platformElevs.Count / 2];
+
+        Assert.True(alpineMedian > platformMedian + 700.0, $"Expected Alpine median ({alpineMedian:F1} m) >> CratonPlatform median ({platformMedian:F1} m).");
+        Assert.True(ancientP90 > platformMedian + 250.0, $"Expected ancient fold-belt p90 ({ancientP90:F1} m) > CratonPlatform median ({platformMedian:F1} m) + 250 m.");
+        Assert.True(maxRidge > 0.50, $"Expected RidgeContinuity > 0.50 on generated ranges, got {maxRidge:F3}.");
+        Assert.True(maxElevation < 8400.0, $"Expected soft summit compression to avoid flat 8500 m clipping, got max={maxElevation:F1} m.");
+    }
 }

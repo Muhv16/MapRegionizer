@@ -17,12 +17,11 @@ internal sealed class TectonicFieldBuilder
         var subductionMask = new double[context.Length];
         var passiveMask = new double[context.Length];
 
+        // Stamp oceanic/passive boundary masks for bathymetric classification and legacy basin fallback;
+        // land mountain relief, ridges, passes, and foothills are owned by OrogenReliefBuilder in physical km.
         StampBoundaryMasks(context.Mask, context.Boundaries, ridgeMask, collisionMask, massifMask, subductionMask, passiveMask, context.GridTopology);
-        var rawCollisionMask = collisionMask.ToArray();
         ridgeMask = ShapeSignal(SmoothField(ridgeMask, context.Mask.Width, context.Mask.Height, 11, context.GridTopology), 0.16, 1.65);
-        collisionMask = ShapeSignal(SmoothField(collisionMask, context.Mask.Width, context.Mask.Height, 4, context.GridTopology), 0.10, 1.15);
-        massifMask = ShapeSignal(SmoothField(massifMask, context.Mask.Width, context.Mask.Height, 6, context.GridTopology), 0.05, 1.0);
-        var forelandMask = ShapeSignal(SmoothField(rawCollisionMask, context.Mask.Width, context.Mask.Height, 12, context.GridTopology), 0.04, 1.25);
+        var forelandMask = new double[context.Length];
         subductionMask = DiffuseTectonicLineSignal(subductionMask, context.Mask.Width, context.Mask.Height, 8, 11, 0.08, 1.18, 0.24, context.GridTopology);
         passiveMask = DiffuseTectonicLineSignal(passiveMask, context.Mask.Width, context.Mask.Height, 6, 10, 0.03, 1.0, 0.26, context.GridTopology);
 
@@ -174,5 +173,4 @@ internal sealed class TectonicFieldBuilder
         var pass = SmoothNoise(point.X, point.Y, segmentId * 43 + 1201, 6.0);
         return Math.Clamp(broad * 0.64 + local * 0.24 + pass * 0.12, 0, 1);
     }
-
 }
