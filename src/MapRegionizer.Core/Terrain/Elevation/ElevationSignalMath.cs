@@ -1,9 +1,5 @@
 using MapRegionizer.Core.Domain;
-using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
-using static MapRegionizer.Core.Terrain.ElevationGridMath;
-using static MapRegionizer.Core.Terrain.ElevationNoise;
-using static MapRegionizer.Core.Terrain.ElevationSignalMath;
 
 namespace MapRegionizer.Core.Terrain;
 
@@ -81,7 +77,96 @@ internal static class ElevationSignalMath
     {
         topology ??= new CylindricalXTopology(width, height);
         var current = values.ToArray();
+        if (passes <= 0 || width <= 0 || height <= 0)
+            return current;
+
         var next = new double[current.Length];
+
+        // Fast zero-allocation path preserving the exact TopologyDirections.Eight summation order.
+        if (topology is CylindricalXTopology or OpenRectangularTopology)
+        {
+            var wrapX = topology is CylindricalXTopology && width > 1;
+            var leftX = new int[width];
+            var rightX = new int[width];
+            for (var x = 0; x < width; x++)
+            {
+                leftX[x] = x > 0 ? x - 1 : (wrapX ? width - 1 : -1);
+                rightX[x] = x + 1 < width ? x + 1 : (wrapX ? 0 : -1);
+            }
+
+            for (var pass = 0; pass < passes; pass++)
+            {
+                for (var y = 0; y < height; y++)
+                {
+                    var row = y * width;
+                    var upRow = y > 0 ? (y - 1) * width : -1;
+                    var downRow = y + 1 < height ? (y + 1) * width : -1;
+
+                    for (var x = 0; x < width; x++)
+                    {
+                        var index = row + x;
+                        var sum = current[index] * 4.0;
+                        var weight = 4.0;
+                        var lx = leftX[x];
+                        var rx = rightX[x];
+
+                        if (upRow >= 0)
+                        {
+                            if (lx >= 0)
+                            {
+                                sum += current[upRow + lx];
+                                weight += 1.0;
+                            }
+
+                            sum += current[upRow + x];
+                            weight += 1.0;
+
+                            if (rx >= 0)
+                            {
+                                sum += current[upRow + rx];
+                                weight += 1.0;
+                            }
+                        }
+
+                        if (lx >= 0)
+                        {
+                            sum += current[row + lx];
+                            weight += 1.0;
+                        }
+
+                        if (rx >= 0)
+                        {
+                            sum += current[row + rx];
+                            weight += 1.0;
+                        }
+
+                        if (downRow >= 0)
+                        {
+                            if (lx >= 0)
+                            {
+                                sum += current[downRow + lx];
+                                weight += 1.0;
+                            }
+
+                            sum += current[downRow + x];
+                            weight += 1.0;
+
+                            if (rx >= 0)
+                            {
+                                sum += current[downRow + rx];
+                                weight += 1.0;
+                            }
+                        }
+
+                        next[index] = sum / weight;
+                    }
+                }
+
+                (current, next) = (next, current);
+            }
+
+            return current;
+        }
 
         for (var pass = 0; pass < passes; pass++)
         {
@@ -110,5 +195,4 @@ internal static class ElevationSignalMath
 
         return current;
     }
-
 }

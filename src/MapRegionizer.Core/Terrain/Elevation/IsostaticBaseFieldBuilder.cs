@@ -826,15 +826,17 @@ internal sealed class IsostaticBaseFieldBuilder
                     var thermalDecayOcean = Math.Exp(-ageMa / 58.0);
                     var seamountDecay = Math.Exp(-ageMa / 85.0);
 
-                    // Skip very old tracks on land where thermal buoyancy has fully dissipated.
-                    if (thermalDecayLand < 0.05 && seamountDecay < 0.08)
-                        continue;
-
                     var ptIdx = pt.Y * width + pt.X;
                     var isLandOrigin = isLandLike[ptIdx];
                     var spawnSeamountHere = !isLandOrigin && (k == 0 || distSinceSeamountKm >= seamountSpacingKm);
                     if (spawnSeamountHere)
                         distSinceSeamountKm = 0.0;
+
+                    var hasLandSwell = thermalDecayLand >= 0.05;
+                    var hasOceanSwell = thermalDecayOcean >= 0.06;
+                    var hasSeamount = spawnSeamountHere && seamountDecay >= 0.08;
+                    if (!hasLandSwell && !hasOceanSwell && !hasSeamount)
+                        continue;
 
                     var swellRadiusKm = isLandOrigin
                         ? ClampPhysicalKm((440.0 + intensity * 240.0) * (0.65 + 0.35 * thermalDecayLand), metrics.MeanCellKm * 1.45, metrics.CharacteristicExtentKm * 0.12)
@@ -842,51 +844,89 @@ internal sealed class IsostaticBaseFieldBuilder
 
                     // Broad discrete seamount/guyot shields (spaced ~260 km along track) avoid 1-pixel laser streaks.
                     var seamountRadiusKm = ClampPhysicalKm(135.0 + intensity * 50.0, metrics.MeanCellKm * 1.25, metrics.CharacteristicExtentKm * 0.055);
-                    var maxRadiusKm = isLandOrigin ? swellRadiusKm : Math.Max(swellRadiusKm, spawnSeamountHere ? seamountRadiusKm : 0.0);
+                    var activeSwellReachKm = (hasLandSwell || hasOceanSwell) ? swellRadiusKm * 1.18 : 0.0;
+                    var activeSeamountReachKm = hasSeamount ? seamountRadiusKm * 1.12 : 0.0;
+                    var effectiveReachKm = Math.Max(activeSwellReachKm, activeSeamountReachKm);
+                    if (effectiveReachKm <= 0.0)
+                        continue;
+
+                    var effectiveReachKm2 = effectiveReachKm * effectiveReachKm;
+                    var upperSwellRadiusKm = swellRadiusKm * 1.22;
+                    var landSwellAmp = (360.0 + 480.0 * intensity) * thermalDecayLand * volcanismScale;
+                    var oceanSwellAmp = (220.0 + 320.0 * intensity) * thermalDecayOcean * volcanismScale;
+                    var hasLandDome = ageMa <= 8.0;
+                    var landDomeAmp = hasLandDome ? (180.0 + 160.0 * intensity) * (1.0 - ageMa / 8.0) * volcanismScale : 0.0;
+                    var upperDomeRadiusKm = hasLandDome ? ClampPhysicalKm(155.0, metrics.MeanCellKm * 1.1, upperSwellRadiusKm * 0.55) : 0.0;
+                    var seamountBaseAmp = (1150.0 + 1350.0 * intensity) * seamountDecay * volcanismScale;
+                    var swellNoiseWavelength = Math.Max(metrics.MeanCellKm * 2.5, swellRadiusKm * 0.75);
+                    var swellWarpWavelength = Math.Max(metrics.MeanCellKm * 2.0, swellRadiusKm * 0.50);
+                    var swellWarpAmp = swellRadiusKm * 0.22;
+                    var swellSalt = unchecked(0x6101 ^ (track.Id * 313));
+                    var seamountSalt = unchecked(0x6143 ^ (track.Id * 577));
+                    var seamountNoiseWavelength = Math.Max(metrics.MeanCellKm * 2.0, 180.0);
 
                     var stepX = Math.Max(1e-3, rows[pt.Y].StepXKm);
                     var stepY = Math.Max(1e-3, rows[pt.Y].StepYKm);
-                    var radiusX = Math.Min(width / 2, Math.Max(1, (int)Math.Ceiling((maxRadiusKm * 1.18) / stepX)));
-                    var radiusY = Math.Min(height - 1, Math.Max(1, (int)Math.Ceiling((maxRadiusKm * 1.18) / stepY)));
+                    var radiusY = Math.Min(height - 1, Math.Max(1, (int)Math.Ceiling(effectiveReachKm / stepY)));
 
                     for (var dy = -radiusY; dy <= radiusY; dy++)
                     {
-                        for (var dx = -radiusX; dx <= radiusX; dx++)
+                        var dyKm = dy * stepY;
+                        var remKm2 = effectiveReachKm2 - dyKm * dyKm;
+                        if (remKm2 < 0.0)
+                            continue;
+
+                        var rowRadiusX = Math.Min(width / 2, (int)Math.Floor(Math.Sqrt(remKm2) / stepX));
+
+                        for (var dx = -rowRadiusX; dx <= rowRadiusX; dx++)
                         {
                             if (!topology.TryResolve(pt, dx, dy, out var target))
                                 continue;
 
-                            var dKm = Math.Sqrt(dx * dx * stepX * stepX + dy * dy * stepY * stepY);
-                            if (dKm > maxRadiusKm * 1.18)
+                            var dxKm = dx * stepX;
+                            var dKm = Math.Sqrt(dxKm * dxKm + dyKm * dyKm);
+                            if (dKm > effectiveReachKm)
                                 continue;
 
                             var tIdx = target.Y * width + target.X;
-                            var shapeNoise = noise.DomainWarpedFbm(
-                                target.X,
-                                target.Y,
-                                Math.Max(metrics.MeanCellKm * 2.5, swellRadiusKm * 0.75),
-                                Math.Max(metrics.MeanCellKm * 2.0, swellRadiusKm * 0.50),
-                                swellRadiusKm * 0.22,
-                                salt: unchecked(0x6101 ^ (track.Id * 313)),
-                                octaves: 3);
-                            var localSwellRadius = swellRadiusKm * Math.Clamp(0.74 + shapeNoise * 0.48, 0.70, 1.22);
 
                             if (isLandLike[tIdx])
                             {
-                                if (thermalDecayLand < 0.05 || dKm > localSwellRadius)
+                                if (!hasLandSwell || dKm > activeSwellReachKm)
+                                    continue;
+
+                                // Exact branch-and-bound upper envelope before invoking 3D domain-warped noise.
+                                var upperBell = SmoothStep(Math.Clamp(1.0 - dKm / upperSwellRadiusKm, 0.0, 1.0));
+                                var upperMeters = landSwellAmp * upperBell;
+                                if (hasLandDome && dKm < upperDomeRadiusKm)
+                                    upperMeters += landDomeAmp * Math.Pow(SmoothStep(1.0 - dKm / upperDomeRadiusKm), 1.35);
+
+                                if (upperMeters <= landSwell[tIdx])
+                                    continue;
+
+                                var shapeNoise = noise.DomainWarpedFbm(
+                                    target.X,
+                                    target.Y,
+                                    swellNoiseWavelength,
+                                    swellWarpWavelength,
+                                    swellWarpAmp,
+                                    salt: swellSalt,
+                                    octaves: 3);
+                                var localSwellRadius = swellRadiusKm * Math.Clamp(0.74 + shapeNoise * 0.48, 0.70, 1.22);
+                                if (dKm > localSwellRadius)
                                     continue;
 
                                 var bell = SmoothStep(1.0 - dKm / localSwellRadius);
-                                var swellMeters = (360.0 + 480.0 * intensity) * thermalDecayLand * bell * volcanismScale;
+                                var swellMeters = landSwellAmp * bell;
 
                                 // Subtle local volcanic dome right over the active hotspot head (< 8 Ma).
-                                if (ageMa <= 8.0)
+                                if (hasLandDome)
                                 {
                                     var domeRadiusKm = ClampPhysicalKm(155.0, metrics.MeanCellKm * 1.1, localSwellRadius * 0.55);
                                     if (dKm < domeRadiusKm)
                                     {
                                         var dome = Math.Pow(SmoothStep(1.0 - dKm / domeRadiusKm), 1.35);
-                                        swellMeters += (180.0 + 160.0 * intensity) * (1.0 - ageMa / 8.0) * dome * volcanismScale;
+                                        swellMeters += landDomeAmp * dome;
                                     }
                                 }
 
@@ -895,25 +935,45 @@ internal sealed class IsostaticBaseFieldBuilder
                             }
                             else
                             {
-                                if (dKm <= localSwellRadius && thermalDecayOcean >= 0.06)
+                                var canImproveOceanSwell = hasOceanSwell &&
+                                    dKm <= activeSwellReachKm &&
+                                    oceanSwellAmp * SmoothStep(Math.Clamp(1.0 - dKm / upperSwellRadiusKm, 0.0, 1.0)) > oceanSwell[tIdx];
+
+                                if (canImproveOceanSwell)
                                 {
-                                    var swellBell = SmoothStep(1.0 - dKm / localSwellRadius);
-                                    var oSwell = (220.0 + 320.0 * intensity) * thermalDecayOcean * swellBell * volcanismScale;
-                                    if (oSwell > oceanSwell[tIdx])
-                                        oceanSwell[tIdx] = oSwell;
+                                    var shapeNoise = noise.DomainWarpedFbm(
+                                        target.X,
+                                        target.Y,
+                                        swellNoiseWavelength,
+                                        swellWarpWavelength,
+                                        swellWarpAmp,
+                                        salt: swellSalt,
+                                        octaves: 3);
+                                    var localSwellRadius = swellRadiusKm * Math.Clamp(0.74 + shapeNoise * 0.48, 0.70, 1.22);
+                                    if (dKm <= localSwellRadius)
+                                    {
+                                        var swellBell = SmoothStep(1.0 - dKm / localSwellRadius);
+                                        var oSwell = oceanSwellAmp * swellBell;
+                                        if (oSwell > oceanSwell[tIdx])
+                                            oceanSwell[tIdx] = oSwell;
+                                    }
                                 }
 
                                 // Spaced volcanic seamount / guyot edifices sinking with age along the Hawaiian-Emperor style chain.
-                                if (spawnSeamountHere && dKm <= seamountRadiusKm * 1.12 && seamountDecay >= 0.08)
+                                if (hasSeamount && dKm <= activeSeamountReachKm)
                                 {
-                                    var peakNoise = noise.Fbm(target.X, target.Y, Math.Max(metrics.MeanCellKm * 2.0, 180.0), salt: unchecked(0x6143 ^ (track.Id * 577)), octaves: 2);
-                                    var localSeamountR = seamountRadiusKm * (0.78 + peakNoise * 0.34);
-                                    if (dKm <= localSeamountR)
+                                    var upperCone = Math.Pow(SmoothStep(Math.Clamp(1.0 - dKm / activeSeamountReachKm, 0.0, 1.0)), 1.45);
+                                    if (seamountBaseAmp * upperCone * 1.10 > oceanSeamounts[tIdx])
                                     {
-                                        var cone = Math.Pow(SmoothStep(1.0 - dKm / localSeamountR), 1.45);
-                                        var seamountHeight = (1150.0 + 1350.0 * intensity) * seamountDecay * cone * (0.65 + peakNoise * 0.45) * volcanismScale;
-                                        if (seamountHeight > oceanSeamounts[tIdx])
-                                            oceanSeamounts[tIdx] = seamountHeight;
+                                        var peakNoise = noise.Fbm(target.X, target.Y, seamountNoiseWavelength, salt: seamountSalt, octaves: 2);
+                                        var localSeamountR = seamountRadiusKm * (0.78 + peakNoise * 0.34);
+                                        if (dKm <= localSeamountR)
+                                        {
+                                            var cone = Math.Pow(SmoothStep(1.0 - dKm / localSeamountR), 1.45);
+                                            var seamountHeight = seamountBaseAmp * cone * (0.65 + peakNoise * 0.45);
+                                            if (seamountHeight > oceanSeamounts[tIdx])
+                                                oceanSeamounts[tIdx] = seamountHeight;
+                                        }
                                     }
                                 }
                             }
@@ -992,14 +1052,22 @@ internal sealed class IsostaticBaseFieldBuilder
             var intensity = Math.Clamp(lip.Intensity, 0.35, 1.30);
             var stepX = Math.Max(1e-3, rows[lip.Center.Y].StepXKm);
             var stepY = Math.Max(1e-3, rows[lip.Center.Y].StepYKm);
-            var radiusX = Math.Min(width / 2, Math.Max(1, (int)Math.Ceiling((radiusKm * 1.36) / stepX)));
-            var radiusY = Math.Min(height - 1, Math.Max(1, (int)Math.Ceiling((radiusKm * 1.36) / stepY)));
+            var maxLipReachKm = radiusKm * 1.32;
+            var maxLipReachKm2 = maxLipReachKm * maxLipReachKm;
+            var radiusY = Math.Min(height - 1, Math.Max(1, (int)Math.Ceiling(maxLipReachKm / stepY)));
 
             var ageMa = Math.Max(0.0, lip.AgeMa);
 
             for (var dy = -radiusY; dy <= radiusY; dy++)
             {
-                for (var dx = -radiusX; dx <= radiusX; dx++)
+                var dyKm = dy * stepY;
+                var remKm2 = maxLipReachKm2 - dyKm * dyKm;
+                if (remKm2 < 0.0)
+                    continue;
+
+                var rowRadiusX = Math.Min(width / 2, (int)Math.Floor(Math.Sqrt(remKm2) / stepX));
+
+                for (var dx = -rowRadiusX; dx <= rowRadiusX; dx++)
                 {
                     if (!topology.TryResolve(lip.Center, dx, dy, out var target))
                         continue;
@@ -1012,7 +1080,9 @@ internal sealed class IsostaticBaseFieldBuilder
                     if (lip.Kind == LargeIgneousProvinceKind.OceanicPlateau && isLand)
                         continue;
 
-                    var dKm = Math.Sqrt(dx * dx * stepX * stepX + dy * dy * stepY * stepY);
+                    var dKm = Math.Sqrt(dx * dx * stepX * stepX + dyKm * dyKm);
+                    if (dKm > maxLipReachKm)
+                        continue;
                     var shapeNoise = noise.DomainWarpedFbm(
                         target.X,
                         target.Y,

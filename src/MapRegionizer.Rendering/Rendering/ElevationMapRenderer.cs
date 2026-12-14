@@ -181,20 +181,24 @@ internal static class ElevationMapRenderer
     {
         var maxDepth = Math.Max(1500.0, Math.Abs(options.DeepOceanDepthMeters));
         var scale = maxDepth / 9000.0;
+        var nearshoreStop = 70.0 * scale;
         var shelfStop = 220.0 * scale;
-        var slopeStop = 1800.0 * scale;
-        var ridgeStop = 3600.0 * scale;
+        var slopeStop = 1400.0 * scale;
+        var ridgeStop = 3400.0 * scale;
         var abyssStop = 5800.0 * scale;
 
         var shallow = options.ShallowWaterColor.ToRgba32();
         var shelf = options.ShelfWaterColor.ToRgba32();
-        var outerShelf = ColorBlending.Blend(shallow, shelf, 0.56);
+        var innerShelf = ColorBlending.Blend(shallow, shelf, 0.36);
+        var outerShelf = ColorBlending.Blend(shallow, shelf, 0.74);
         var deep = options.DeepWaterColor.ToRgba32();
-        var midOcean = ColorBlending.Blend(shelf, deep, 0.54);
+        var midOcean = ColorBlending.Blend(shelf, deep, 0.56);
         var trench = options.TrenchColor.ToRgba32();
 
+        if (depthMeters < nearshoreStop)
+            return ColorBlending.Blend(shallow, innerShelf, Math.Clamp(depthMeters / Math.Max(1.0, nearshoreStop), 0.0, 1.0));
         if (depthMeters < shelfStop)
-            return ColorBlending.Blend(shallow, outerShelf, Math.Clamp(depthMeters / Math.Max(1.0, shelfStop), 0.0, 1.0));
+            return ColorBlending.Blend(innerShelf, outerShelf, Math.Clamp((depthMeters - nearshoreStop) / Math.Max(1.0, shelfStop - nearshoreStop), 0.0, 1.0));
         if (depthMeters < slopeStop)
             return ColorBlending.Blend(outerShelf, shelf, Math.Clamp((depthMeters - shelfStop) / Math.Max(1.0, slopeStop - shelfStop), 0.0, 1.0));
         if (depthMeters < ridgeStop)

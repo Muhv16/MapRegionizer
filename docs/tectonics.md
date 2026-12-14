@@ -217,7 +217,7 @@ Erosional `ExhumationLevel` increases strictly monotonically with belt `Age` (`A
 
 Each province is decomposed into naturally offset en-echelon `RiftProvinceSegment` lenses plus optional short failed-arm splays and inter-segment transfer zones, stamped in physical kilometers (`cos(lat)`-aware) with 3D spherical / periodic-X fBm modulation into `RiftInfluence`, `RiftAxis`, `GrabenMask`, `ShoulderUpliftMask`, `HeatFlowMask`, and `BreakupMask`.
 
-The elevation/lake pass also uses the boundary and rift-province layers for lake classification. Boundary segments are rasterized into a local fault influence and axis field; rift influence and graben masks reinforce that signal. Lakes above the configured tectonic threshold are classified as tectonic and receive deeper, elongated trough profiles aligned to the local fault/boundary direction where possible. Volcanism and heat-flow fields similarly contribute to volcanic/karst lake classification.
+The elevation and lake-level passes consume `CrustalArchitecture`, `TectonicHistory`, `OrogenProvinces`, `RiftProvinces`, `SedimentaryBasins`, and `CrustFields` directly in physical kilometers. For lakes, `LakeLevelGenerator` builds a physical `~240 km` fault influence and strike-axis field from both plate boundaries and active intraplate rift segments, reinforced by rift-province masks and `SedimentaryBasinKind.RiftGraben` membership. Lakes above the configured tectonic threshold are classified as tectonic and receive deeper, elongated trough profiles aligned to the local fault or rift strike. Volcanism and heat-flow fields similarly contribute to volcanic/karst lake classification.
 
 ### 7. Sedimentary Basins
 

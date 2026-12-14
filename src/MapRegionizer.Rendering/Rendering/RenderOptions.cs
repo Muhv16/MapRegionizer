@@ -141,33 +141,33 @@ public sealed class ElevationRenderOptions : TectonicPlateRenderOptions
     /// <summary>Reference elevation in meters where snow color begins to dominate (default: <c>4600</c>).</summary>
     public double SnowElevationMeters { get; init; } = 4600;
     /// <summary>Color for deep ocean bathymetry.</summary>
-    public RgbaColor DeepWaterColor { get; init; } = RenderingColor.FromRgb(14, 48, 98);
+    public RgbaColor DeepWaterColor { get; init; } = RenderingColor.FromRgb(15, 48, 96);
     /// <summary>Color for continental shelf sea depth.</summary>
-    public RgbaColor ShelfWaterColor { get; init; } = RenderingColor.FromRgb(46, 132, 172);
+    public RgbaColor ShelfWaterColor { get; init; } = RenderingColor.FromRgb(38, 94, 138);
     /// <summary>Color for shallow coastal water.</summary>
-    public RgbaColor ShallowWaterColor { get; init; } = RenderingColor.FromRgb(114, 198, 198);
+    public RgbaColor ShallowWaterColor { get; init; } = RenderingColor.FromRgb(66, 128, 162);
     /// <summary>Depth tint color for standard inland lakes.</summary>
-    public RgbaColor LakeDepthColor { get; init; } = RenderingColor.FromRgb(27, 98, 136);
+    public RgbaColor LakeDepthColor { get; init; } = RenderingColor.FromRgb(27, 86, 128);
     /// <summary>Depth tint color for tectonic-origin lakes.</summary>
-    public RgbaColor TectonicLakeDepthColor { get; init; } = RenderingColor.FromRgb(20, 81, 132);
+    public RgbaColor TectonicLakeDepthColor { get; init; } = RenderingColor.FromRgb(19, 72, 120);
     /// <summary>Depth tint color for volcanic-origin lakes.</summary>
-    public RgbaColor VolcanicLakeDepthColor { get; init; } = RenderingColor.FromRgb(31, 88, 121);
+    public RgbaColor VolcanicLakeDepthColor { get; init; } = RenderingColor.FromRgb(29, 79, 114);
     /// <summary>Blend strength in <c>[0, 1]</c> for lake depth tinting (default: <c>0.26</c>).</summary>
     public double LakeDepthTintStrength { get; init; } = 0.26;
     /// <summary>Color for deep submarine channels.</summary>
-    public RgbaColor DeepChannelColor { get; init; } = RenderingColor.FromRgb(24, 78, 128);
+    public RgbaColor DeepChannelColor { get; init; } = RenderingColor.FromRgb(22, 68, 114);
     /// <summary>Color for shallow submarine banks.</summary>
-    public RgbaColor ShallowBankColor { get; init; } = RenderingColor.FromRgb(136, 213, 194);
+    public RgbaColor ShallowBankColor { get; init; } = RenderingColor.FromRgb(78, 138, 166);
     /// <summary>Color for abyssal ocean basins.</summary>
-    public RgbaColor AbyssalBasinColor { get; init; } = RenderingColor.FromRgb(12, 43, 92);
+    public RgbaColor AbyssalBasinColor { get; init; } = RenderingColor.FromRgb(12, 40, 86);
     /// <summary>Color for submarine mid-ocean ridges.</summary>
-    public RgbaColor SubmarineRidgeColor { get; init; } = RenderingColor.FromRgb(76, 168, 180);
+    public RgbaColor SubmarineRidgeColor { get; init; } = RenderingColor.FromRgb(48, 108, 148);
     /// <summary>Color for oceanic trenches.</summary>
-    public RgbaColor TrenchColor { get; init; } = RenderingColor.FromRgb(7, 26, 66);
+    public RgbaColor TrenchColor { get; init; } = RenderingColor.FromRgb(8, 26, 64);
     /// <summary>Color for submarine straits.</summary>
-    public RgbaColor StraitDepthColor { get; init; } = RenderingColor.FromRgb(28, 105, 151);
+    public RgbaColor StraitDepthColor { get; init; } = RenderingColor.FromRgb(30, 88, 132);
     /// <summary>Color for inland sea bathymetry.</summary>
-    public RgbaColor InlandSeaDepthColor { get; init; } = RenderingColor.FromRgb(73, 166, 181);
+    public RgbaColor InlandSeaDepthColor { get; init; } = RenderingColor.FromRgb(50, 112, 148);
     /// <summary>Color for coastal beach terrain.</summary>
     public RgbaColor BeachColor { get; init; } = RenderingColor.FromRgb(186, 206, 138);
     /// <summary>Base color for lowland elevation.</summary>

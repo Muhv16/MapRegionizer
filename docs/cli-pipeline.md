@@ -46,7 +46,7 @@ rivers.json
 summary.json
 ```
 
-`lakes.json` records inland lake and inland-sea classification, profile, surface, spill, margin, shoreline metrics, tectonic/volcanic influence, and maximum depth. `rivers.json` records river summaries, visible river segments, lake outlets, mouths, and drainage basins. `summary.json` records the input mask, generation options, output paths, entity counts, elevation range, and river statistics. `map-package.json` is the portable geometry package described in [`map-package.md`](map-package.md). Prefer setting `--seed` for agent checks so repeated runs are comparable.
+`lakes.json` records inland lake and inland-sea classification, profile, surface, spill, margin, shoreline metrics, tectonic/volcanic influence, and maximum depth. `rivers.json` records river summaries, visible river segments, lake outlets, mouths, and drainage basins. `summary.json` records the input mask, generation options, output paths, entity counts, calibrated elevation range (typically `-9000..8500 m` across deep oceanic trenches and alpine peaks), and river statistics. `map-package.json` is the portable geometry package described in [`map-package.md`](map-package.md). Prefer setting `--seed` for agent checks so repeated runs are comparable. Elevation-specific options such as `MinOceanDepthMeters` (default `-9000`), `PlateauInfluence` (default `1.0`), and `AncientOrogenReliefFactor` (default `1.0`) can be configured via `--config <json>` under `Elevation`.
 
 ## Editable region drafts
 

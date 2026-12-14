@@ -2177,6 +2177,10 @@ public sealed class ElevationGenerationContractTests
         var defaultRenderOptions = new ElevationRenderOptions();
         Assert.Equal(-9000.0, defaultRenderOptions.DeepOceanDepthMeters);
         Assert.Equal(4600.0, defaultRenderOptions.SnowElevationMeters);
+        var shallowLuma = 0.2126 * defaultRenderOptions.ShallowWaterColor.R +
+                          0.7152 * defaultRenderOptions.ShallowWaterColor.G +
+                          0.0722 * defaultRenderOptions.ShallowWaterColor.B;
+        Assert.InRange(shallowLuma, 95.0, 140.0);
 
         var coarse = RenderSlopeScenario(160, 80);
         var fine = RenderSlopeScenario(320, 160);
@@ -2196,5 +2200,327 @@ public sealed class ElevationGenerationContractTests
         // Snow line calibration: 2400 m mid-mountain remains rocky brown/grey while 5600 m summit is bright snow white.
         Assert.True(coarse.MidMountainColor.R < 170 && coarse.MidMountainColor.B < 150, $"Expected 2400 m rock color without snow washout, got {coarse.MidMountainColor}.");
         Assert.True(coarse.HighSummitColor.R > 215 && coarse.HighSummitColor.G > 215 && coarse.HighSummitColor.B > 215, $"Expected 5600 m snow summit, got {coarse.HighSummitColor}.");
+    }
+
+    [Fact]
+    public void EndToEndHypsometryRiftsAndOceanBathymetryMeetEarthLikeQualityContracts()
+    {
+        var mask = BuildTwoContinentGlobalMask(240, 120);
+        var session = MapGenerationSession.Create(mask, new MapGenerationOptions { Seed = 42 });
+        session.RunUntil(MapDataKeys.Elevation);
+
+        var elevation = session.Elevation!;
+        var crustFields = session.CrustFields!;
+        var riftProvinces = session.RiftProvinces!;
+
+        var landElevs = new List<double>();
+        var youngOcean = new List<double>();
+        var oldOcean = new List<double>();
+        var trenchElevs = new List<double>();
+        var abyssalElevs = new List<double>();
+        var plateauElevs = new List<double>();
+        var riftShoulderElevs = new List<double>();
+        var riftGrabenElevs = new List<double>();
+
+        var beachCount = 0;
+        var clampedLandCount = 0;
+        var highlandCount = 0;
+        var mountainCount = 0;
+
+        for (var y = 0; y < mask.Height; y++)
+        {
+            for (var x = 0; x < mask.Width; x++)
+            {
+                var pt = new GridPoint(x, y);
+                var h = elevation.GetElevation(x, y);
+                var tc = elevation.GetTerrainClass(x, y);
+                var zone = elevation.GetZone(x, y);
+                var prov = crustFields.GetProvinceKind(x, y);
+
+                Assert.True(double.IsFinite(h));
+
+                if (mask.IsLand(pt))
+                {
+                    landElevs.Add(h);
+                    if (h <= 1.01)
+                        clampedLandCount++;
+                    if (tc == TerrainClassKind.Beach)
+                        beachCount++;
+                    if (tc == TerrainClassKind.Highland)
+                        highlandCount++;
+                    if (tc == TerrainClassKind.Mountain)
+                        mountainCount++;
+
+                    if (h >= 4600.0)
+                        Assert.Equal(ElevationZoneKind.IceCapCandidate, zone);
+
+                    var shoulder = riftProvinces.GetShoulderUpliftMask(x, y);
+                    var graben = riftProvinces.GetGrabenMask(x, y);
+                    if (shoulder >= 0.35 && graben < 0.15)
+                        riftShoulderElevs.Add(h);
+                    if (graben >= 0.35 && shoulder < 0.15)
+                        riftGrabenElevs.Add(h);
+                }
+                else if (elevation.HasWaterSurface(x, y) && elevation.GetWaterSurface(x, y) <= 0.0)
+                {
+                    if (h <= -2200.0)
+                        Assert.Equal(ElevationZoneKind.DeepOcean, zone);
+
+                    var age = crustFields.GetOceanicAge(x, y);
+                    if (double.IsFinite(age) && prov is TectonicProvinceKind.OceanicAbyssal or TectonicProvinceKind.MidOceanRidge)
+                    {
+                        if (age < 25.0)
+                            youngOcean.Add(h);
+                        else if (age > 110.0)
+                            oldOcean.Add(h);
+                    }
+
+                    if (prov == TectonicProvinceKind.OceanicTrench)
+                        trenchElevs.Add(h);
+                    else if (prov == TectonicProvinceKind.OceanicAbyssal)
+                        abyssalElevs.Add(h);
+                    else if (prov == TectonicProvinceKind.OceanicPlateau)
+                        plateauElevs.Add(h);
+                }
+            }
+        }
+
+        landElevs.Sort();
+        var landTotal = (double)landElevs.Count;
+        var landMedian = landElevs[landElevs.Count / 2];
+        var landMax = landElevs[^1];
+        var beachShare = beachCount / landTotal;
+        var clampedShare = clampedLandCount / landTotal;
+        var highlandMountainShare = (highlandCount + mountainCount) / landTotal;
+        var mountainShare = mountainCount / landTotal;
+
+        // Hypsometry & landform contracts.
+        Assert.True(beachShare < 0.10, $"Expected Beach share < 10%, got {beachShare:P2}.");
+        Assert.True(clampedShare < 0.02, $"Expected clamped <=1 m land share < 2%, got {clampedShare:P2}.");
+        Assert.True(highlandMountainShare >= 0.15, $"Expected Highland+Mountain share >= 15%, got {highlandMountainShare:P2}.");
+        Assert.True(mountainShare >= 0.015, $"Expected Mountain share >= 1.5%, got {mountainShare:P2}.");
+        Assert.InRange(landMedian, 200.0, 900.0);
+        Assert.True(landMax >= 3000.0, $"Expected active continental summits >= 3000 m, got {landMax:F1} m.");
+
+        // Rift shoulder-vs-graben hierarchy when an active rift occurs on the continent.
+        if (riftShoulderElevs.Count >= 10 && riftGrabenElevs.Count >= 10)
+        {
+            riftShoulderElevs.Sort();
+            riftGrabenElevs.Sort();
+            var shoulderMed = riftShoulderElevs[riftShoulderElevs.Count / 2];
+            var grabenMed = riftGrabenElevs[riftGrabenElevs.Count / 2];
+            Assert.True(shoulderMed > grabenMed + 100.0, $"Expected RiftShoulder median ({shoulderMed:F1} m) > RiftGraben median ({grabenMed:F1} m) + 100 m.");
+        }
+
+        // Physical ocean bathymetry contracts: thermal cooling, deep trenches, and buoyant plateaus.
+        Assert.True(youngOcean.Count >= 30 && oldOcean.Count >= 30, $"Expected both young (<25 Ma) and old (>110 Ma) ocean floor cells, got {youngOcean.Count} and {oldOcean.Count}.");
+        var youngMean = youngOcean.Average();
+        var oldMean = oldOcean.Average();
+        Assert.True(youngMean > oldMean + 900.0, $"Expected young oceanic crust mean ({youngMean:F1} m) > old oceanic crust mean ({oldMean:F1} m) + 900 m.");
+
+        Assert.True(trenchElevs.Count >= 20 && abyssalElevs.Count >= 100);
+        trenchElevs.Sort();
+        var trenchP10 = trenchElevs[(int)(trenchElevs.Count * 0.10)];
+        var abyssalMean = abyssalElevs.Average();
+        Assert.True(trenchP10 < -5500.0, $"Expected OceanicTrench p10 < -5500 m, got {trenchP10:F1} m.");
+        Assert.True(trenchP10 < abyssalMean - 1200.0, $"Expected OceanicTrench p10 ({trenchP10:F1} m) << abyssal mean ({abyssalMean:F1} m).");
+
+        if (plateauElevs.Count >= 10)
+        {
+            var plateauMean = plateauElevs.Average();
+            Assert.True(plateauMean > abyssalMean + 1000.0, $"Expected OceanicPlateau mean ({plateauMean:F1} m) > abyssal mean ({abyssalMean:F1} m) + 1000 m.");
+        }
+    }
+
+    [Fact]
+    public void EndToEndMultiResolutionScaleInvariancePreservesQuantilesAndLandformShares()
+    {
+        static (double P50, double P90, double P95, double Max, double OceanP50, double OceanMin, double BeachShare, double ElevatedShare) RunAt(int width, int height)
+        {
+            var mask = BuildTwoContinentGlobalMask(width, height);
+            var session = MapGenerationSession.Create(mask, new MapGenerationOptions { Seed = 42 });
+            session.RunUntil(MapDataKeys.Elevation);
+
+            var elev = session.Elevation!;
+            var land = new List<double>();
+            var ocean = new List<double>();
+            var beach = 0;
+            var elevated = 0;
+
+            for (var y = 0; y < height; y++)
+            {
+                for (var x = 0; x < width; x++)
+                {
+                    var pt = new GridPoint(x, y);
+                    var h = elev.GetElevation(x, y);
+                    if (mask.IsLand(pt))
+                    {
+                        land.Add(h);
+                        var tc = elev.GetTerrainClass(x, y);
+                        if (tc == TerrainClassKind.Beach)
+                            beach++;
+                        if (tc is TerrainClassKind.Highland or TerrainClassKind.Mountain)
+                            elevated++;
+                    }
+                    else if (elev.HasWaterSurface(x, y) && elev.GetWaterSurface(x, y) <= 0.0)
+                    {
+                        ocean.Add(h);
+                    }
+                }
+            }
+
+            land.Sort();
+            ocean.Sort();
+            return (
+                land[land.Count / 2],
+                land[(int)(land.Count * 0.90)],
+                land[(int)(land.Count * 0.95)],
+                land[^1],
+                ocean[ocean.Count / 2],
+                ocean[0],
+                beach / (double)land.Count,
+                elevated / (double)land.Count);
+        }
+
+        var coarse = RunAt(160, 80);
+        var fine = RunAt(320, 160);
+
+        Assert.InRange(fine.P50 / Math.Max(1.0, coarse.P50), 0.72, 1.38);
+        Assert.InRange(fine.P90 / Math.Max(1.0, coarse.P90), 0.65, 1.50);
+        Assert.InRange(fine.P95 / Math.Max(1.0, coarse.P95), 0.65, 1.55);
+        Assert.True(coarse.Max >= 2800.0 && fine.Max >= 3000.0, $"Expected high summits at both resolutions: coarse={coarse.Max:F0} m, fine={fine.Max:F0} m.");
+        Assert.InRange(Math.Abs(fine.OceanP50 - coarse.OceanP50), 0.0, 450.0);
+        Assert.True(coarse.OceanMin < -5500.0 && fine.OceanMin < -5500.0, $"Expected deep trenches at both resolutions: coarse={coarse.OceanMin:F0} m, fine={fine.OceanMin:F0} m.");
+        Assert.True(coarse.BeachShare < 0.10 && fine.BeachShare < 0.10);
+        Assert.True(coarse.ElevatedShare >= 0.15 && fine.ElevatedShare >= 0.15);
+    }
+
+    [Fact]
+    public void EndToEndElevationGenerationIsByteForByteDeterministic()
+    {
+        var mask = BuildTwoContinentGlobalMask(120, 60);
+
+        var sessionA = MapGenerationSession.Create(mask, new MapGenerationOptions { Seed = 1337 });
+        sessionA.RunUntil(MapDataKeys.Elevation);
+
+        var sessionB = MapGenerationSession.Create(mask, new MapGenerationOptions { Seed = 1337 });
+        sessionB.RunUntil(MapDataKeys.Elevation);
+
+        var elevA = sessionA.Elevation!;
+        var elevB = sessionB.Elevation!;
+
+        static void AssertBitExact(ReadOnlySpan<double> a, ReadOnlySpan<double> b)
+        {
+            Assert.Equal(a.Length, b.Length);
+            for (var i = 0; i < a.Length; i++)
+                Assert.Equal(BitConverter.DoubleToInt64Bits(a[i]), BitConverter.DoubleToInt64Bits(b[i]));
+        }
+
+        AssertBitExact(elevA.ElevationMetersSpan, elevB.ElevationMetersSpan);
+        AssertBitExact(elevA.BedElevationMetersSpan, elevB.BedElevationMetersSpan);
+        AssertBitExact(elevA.WaterSurfaceMetersSpan, elevB.WaterSurfaceMetersSpan);
+        AssertBitExact(elevA.BaseElevationMetersSpan, elevB.BaseElevationMetersSpan);
+        AssertBitExact(elevA.TectonicElevationMetersSpan, elevB.TectonicElevationMetersSpan);
+        AssertBitExact(elevA.RoughnessSpan, elevB.RoughnessSpan);
+        AssertBitExact(elevA.ErosionMaskSpan, elevB.ErosionMaskSpan);
+        AssertBitExact(elevA.MountainPassPotentialSpan, elevB.MountainPassPotentialSpan);
+        AssertBitExact(elevA.RidgeContinuitySpan, elevB.RidgeContinuitySpan);
+        AssertBitExact(elevA.FoothillInfluenceSpan, elevB.FoothillInfluenceSpan);
+        AssertBitExact(elevA.BasinInfluenceSpan, elevB.BasinInfluenceSpan);
+        Assert.True(elevA.TerrainClassSpan.SequenceEqual(elevB.TerrainClassSpan));
+        Assert.Equal(elevA.WaterSurfaces!.Bodies.Count, elevB.WaterSurfaces!.Bodies.Count);
+    }
+
+    [Fact]
+    public void RegionalAndAutomaticCropContextProduceConsistentFiniteElevation()
+    {
+        var requested = new RequestedDomain(8, 6, 48, 28);
+        var working = WorkingDomain.ForRequested(requested, 8);
+        var source = new DelegateMapMaskSource(window => new MapMask(
+            window,
+            Enumerable.Range(0, window.Height)
+                .SelectMany(y => Enumerable.Range(0, window.Width).Select(x => new GridPoint(x, y)))
+                .Where(p => p.X >= 10 && p.X < window.Width - 10 && p.Y >= 6 && p.Y < window.Height - 6 &&
+                            !(p.X >= 26 && p.X <= 30 && p.Y >= 14 && p.Y <= 17))
+                .ToHashSet()));
+
+        var options = new MapGenerationOptions
+        {
+            Seed = 515,
+            WorldSeed = 515,
+            Spatial = new MapSpatialOptions
+            {
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-35, 35), -18, 22),
+                Topology = GridTopologyKind.OpenRectangular
+            },
+            TectonicPlates = new TectonicPlateGenerationOptions
+            {
+                PlateCount = 6,
+                MinPlateSize = 20
+            }
+        };
+
+        var request = MapGenerationRequest.Automatic(requested, working, source, options);
+        var session = MapGenerationSession.Create(request);
+        session.RunUntil(MapDataKeys.Elevation);
+
+        var workingElevation = session.Elevation!;
+        var croppedMap = session.CurrentMap;
+        var croppedElevation = croppedMap.Elevation!;
+
+        Assert.Equal(requested.Width, croppedElevation.Width);
+        Assert.Equal(requested.Height, croppedElevation.Height);
+
+        var offsetX = requested.X - working.X;
+        var offsetY = requested.Y - working.Y;
+
+        for (var y = 0; y < requested.Height; y++)
+        {
+            for (var x = 0; x < requested.Width; x++)
+            {
+                var cropH = croppedElevation.GetElevation(x, y);
+                var workH = workingElevation.GetElevation(x + offsetX, y + offsetY);
+                Assert.True(double.IsFinite(cropH));
+                Assert.Equal(BitConverter.DoubleToInt64Bits(workH), BitConverter.DoubleToInt64Bits(cropH));
+                Assert.Equal(workingElevation.GetTerrainClass(x + offsetX, y + offsetY), croppedElevation.GetTerrainClass(x, y));
+                Assert.Equal(
+                    BitConverter.DoubleToInt64Bits(workingElevation.GetWaterSurface(x + offsetX, y + offsetY)),
+                    BitConverter.DoubleToInt64Bits(croppedElevation.GetWaterSurface(x, y)));
+            }
+        }
+    }
+
+    private static MapMask BuildTwoContinentGlobalMask(int width, int height)
+    {
+        var land = new HashSet<GridPoint>();
+        for (var y = 0; y < height; y++)
+        {
+            var ny = (y + 0.5) / height;
+            for (var x = 0; x < width; x++)
+            {
+                var nx = (x + 0.5) / width;
+
+                // Two large irregular continents + one mid-ocean island + one inland lake on continent A.
+                var dxA = (nx - 0.27) / 0.16;
+                var dyA = (ny - 0.50) / 0.30;
+                var warpA = 0.14 * Math.Sin(ny * 17.0) + 0.10 * Math.Cos(nx * 23.0);
+                var inContA = dxA * dxA + dyA * dyA < 1.0 + warpA;
+                var inLakeA = Math.Abs(nx - 0.27) < 0.024 && Math.Abs(ny - 0.54) < 0.042;
+
+                var dxB = (nx - 0.72) / 0.17;
+                var dyB = (ny - 0.48) / 0.31;
+                var warpB = 0.13 * Math.Cos(ny * 19.0) - 0.09 * Math.Sin(nx * 21.0);
+                var inContB = dxB * dxB + dyB * dyB < 1.0 + warpB;
+
+                var dxI = (nx - 0.50) / 0.032;
+                var dyI = (ny - 0.36) / 0.055;
+                var inIsland = dxI * dxI + dyI * dyI < 1.0;
+
+                if ((inContA && !inLakeA) || inContB || inIsland)
+                    land.Add(new GridPoint(x, y));
+            }
+        }
+
+        return new MapMask(width, height, land);
     }
 }

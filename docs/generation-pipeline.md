@@ -470,9 +470,9 @@ The following sections describe the built-in Core pipeline. They are a reference
 | `RiftProvinces`            | Rift provinces.                                           |
 | `SedimentaryBasins`        | Genetic sedimentary basins, thickness, and thermal maturity. |
 | `TectonicFeatures`         | Derived tectonic features.                                |
-| `BaseTerrain`              | Terrain state before lake-level and hydrology processing. |
+| `BaseTerrain`              | Physical-kilometer isostatic land base, ocean bathymetry (`-9000..8500 m`), multi-age orogenic relief, rifts, and sedimentary basins prior to lake-level and hydrology processing. |
 | `GeneratedLakes`           | Lakes selected/generated from base terrain.               |
-| `Elevation`                | Final elevation data.                                     |
+| `Elevation`                | Final elevation, lake beds, physical-km terrain classes, and elevation zones. |
 | `WaterSurfaces`            | Generated water-surface data.                             |
 | `Hydrology`                | Hydrological generation result.                           |
 | `Climate`                  | Climate generation result.                                |

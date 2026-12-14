@@ -34,7 +34,7 @@ internal static class ColorBlending
     internal static Rgba32 GetDivergingHeightColor(double value, double low, double high)
     {
         if (value < 0)
-            return LerpColor(RenderingColor.FromRgb(105, 199, 198), RenderingColor.FromRgb(11, 44, 89), Math.Clamp(value / Math.Min(-1.0, low), 0, 1));
+            return LerpColor(RenderingColor.FromRgb(68, 134, 166), RenderingColor.FromRgb(11, 40, 84), Math.Clamp(value / Math.Min(-1.0, low), 0, 1));
 
         return LerpColor(RenderingColor.FromRgb(213, 200, 143), RenderingColor.FromRgb(126, 121, 116), Math.Clamp(value / Math.Max(1.0, high), 0, 1));
     }
