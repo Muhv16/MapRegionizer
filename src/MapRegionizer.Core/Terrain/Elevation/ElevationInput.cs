@@ -76,7 +76,7 @@ internal sealed record ElevationInput(
             ElevationGridMath.ComputeDistance(mask, sourceIsLand: false, effectiveTopology),
             distanceToLandKm,
             distanceToWaterKm,
-            ElevationGridMath.BuildLandEnclosureField(mask, effectiveTopology),
+            metrics.BuildLandEnclosureFieldKm(mask, sigmaKm: 320.0),
             plateDomains.Domains.ToDictionary(d => d.Id.Value),
             Math.Max(2.0, minDimension * 0.035 * options.ShelfWidthFactor),
             Math.Max(4.0, minDimension * 0.16),

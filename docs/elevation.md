@@ -140,6 +140,7 @@ The base-terrain workflow is:
 ElevationInput.Prepare
  -> TectonicFieldBuilder.Build
  -> CoastalFieldBuilder.Build
+ -> IsostaticBaseFieldBuilder.Build
  -> MountainFieldBuilder.Build
  -> BasinFieldBuilder.Build
  -> ElevationComposer.Compose
@@ -148,18 +149,17 @@ ElevationInput.Prepare
  -> ElevationMapFactory.CreateBaseTerrain
 ```
 
-`ElevationInput` owns shared dimensions, options, spatial/topology references, physical spatial metrics (`TerrainSpatialMetrics`), 3D spherical/planar procedural noise (`TerrainNoise3D`), tectonic architecture/history/basin layers (`CrustalArchitecture`, `TectonicHistory`, `SedimentaryBasins`), distance fields (in cells and kilometers), land enclosure, shelf width, and plate-domain lookup. `TectonicFieldBuilder` converts tectonic features, boundaries, orogen provinces, and rift provinces into smoothed influence rasters. `MountainFieldBuilder` builds ridge continuity, pass potential, and foothill fields. `BasinFieldBuilder` builds the low-relief basin signal. `ElevationComposer` combines base shape, tectonic contribution, procedural detail, bathymetry, island profiles, mountain cross-sections, and large basin shaping. `ErosionPass` owns smoothing, interior-lowland lift, and preservation constraints. `TerrainClassifier` writes derived terrain classes for the base terrain diagnostics. `ElevationMapFactory` creates the `BaseTerrain` map with bed elevation equal to terrain elevation and no water surfaces.
+`ElevationInput` owns shared dimensions, options, spatial/topology references, physical spatial metrics (`TerrainSpatialMetrics`), 3D spherical/planar procedural noise (`TerrainNoise3D`), tectonic architecture/history/basin layers (`CrustalArchitecture`, `TectonicHistory`, `SedimentaryBasins`), distance fields (in cells and kilometers), physical-km land enclosure, shelf width, and plate-domain lookup. `TectonicFieldBuilder` converts tectonic features, boundaries, orogen provinces, and rift provinces into smoothed influence rasters. `CoastalFieldBuilder` derives physical passive/active shelf width scales in kilometers. `IsostaticBaseFieldBuilder` synthesizes the physical isostatic continental base and continuous ocean bathymetry directly from crustal/lithospheric thickness, sedimentary basins, mantle plumes, large igneous provinces, oceanic crust age, mid-ocean ridges, subduction trenches, and volcanic arcs. `MountainFieldBuilder` builds ridge continuity, pass potential, and foothill fields. `BasinFieldBuilder` builds the low-relief basin signal. `ElevationComposer` combines the isostatic base, tectonic contribution, seam-free 3D procedural detail, residual bathymetric micro-structure, island profiles, mountain cross-sections, and large basin shaping. `ErosionPass` owns smoothing, interior-lowland lift, and preservation constraints. `TerrainClassifier` writes derived terrain classes for the base terrain diagnostics. `ElevationMapFactory` creates the `BaseTerrain` map with bed elevation equal to terrain elevation and no water surfaces.
 
 Lake-level shaping is intentionally not part of this base-terrain workflow. `GenerateSmallLakesStage` still runs after `BaseTerrain`, and `LakeLevelGenerator` inside `GenerateLakeLevelsStage` applies local water surfaces, shoreline rim fixes, and lake-bed shaping for both source water bodies and generated lakes.
 
-### 1. Base Shape
+### 1. Isostatic Base Shape and Ocean Bathymetry
 
-The generator computes distance-to-land and distance-to-water rasters with horizontal wrapping. Land starts low near coasts and rises inland. Oceanic water starts as shallow shelf near land and deepens into ocean basins. Inland water starts as a basin candidate rather than global sea: it uses land-like base terrain during the main terrain pass and is converted into a lake or inland-sea bed after the local water surface is known. Shelf distance is locally warped by smooth multi-scale noise, and the tectonic crust stage uses variable shelf, inner-shelf, and shallow-sea widths. This prevents isolated islands from receiving perfect circular shallow-water halos while preserving the original land/water mask. Crust and coastal-zone data nudge this base:
+`IsostaticBaseFieldBuilder` builds `BaseElevationMeters` using resolution-independent physical kilometer distances and seam-free 3D spherical/planar procedural noise (`TerrainNoise3D`):
 
-- shelf and passive margins stay lower and smoother;
-- active margins and arcs start higher;
-- oceanic age deepens old ocean floor with a deliberately small range so ridge age helps broad basin tone without drawing bright lines across the ocean;
-- rift crust lowers local terrain.
+- **Continental land base:** flexurally smoothed Airy isostasy from `CrustFields.CrustThicknessKm` (`T_ref = 36.5 km`, `h_ref = 235 m`, with concave root response above `46.5 km` so thickened Alpine roots form natural mountain pedestals) combined with Pratt lithospheric buoyancy from `LithosphereThicknessKm` (cold cratonic keels compensate thickened craton crust; hot thinned lithosphere adds buoyancy), `SedimentaryBasins` load adjustment (lowering `IntracratonicSag`, `Foreland`, `PassiveMargin`, and `Aulacogen` basins while preserving high `Intermontane` basin elevation), exposed `CratonShield` domes and rolling uplands, broad continental macro-watershed swells, young `PlumeTracks` thermal swells, and flat-topped stepped `ContinentalFloodBasalt` LIP trap plateaus (scaled by `PlateauInfluence`). A positive multiplicative coastal taper transitions smoothly from shoreline height (`~16..38 m` on wide passive margins, `~42..110 m` on steep active margins) up to inland equilibrium so passive margins form natural coastal lowlands without collapsing into `1 m` beach rings.
+- **Inland water:** uses land-like continental equilibrium during the base terrain pass and is shaped into a lake or inland-sea bed after local water surfaces are computed.
+- **Oceanic bathymetry:** Parsons-Sclater / Stein-Stein thermal cooling from `CrustFields.OceanicAge` (`-2550 m` at `0 Ma` ridge crests cooling smoothly to `-5100..-5800 m` on old abyssal plains), spreading-rate-dependent mid-ocean ridge axial morphology (slow-spreading flanked axial rift valley vs. fast-spreading dome), deep asymmetric subduction trenches (`-5800..-8800 m` driven by `SubductingOceanicAge` and `Convergence`, deepest along the axis and `SubductingPlate` with a subtle seaward outer flexural rise), broad submarine volcanic arc ridges along `VolcanicArcPoints`, lobate flat-topped `OceanicPlateau` LIP rises (`-1650..-520 m`), age-progressive oceanic `PlumeTracks` seamount/guyot chains, and continuous domain-warped continental shelves (`-15..-210 m`, wider on passive margins and narrower on active margins, scaled by `ShelfWidthFactor`) descending along a smooth sigmoidal continental slope without discrete `CoastalZoneKind` rings. Semi-enclosed seas are softly shallowed using physical-km `LandEnclosure` while preserving active trenches.
 
 ### 2. Tectonic Contribution
 
@@ -251,7 +251,7 @@ Maximum depth is derived from size, origin, shoreline relief, tectonic/volcanic 
 
 ### 8. Procedural Detail
 
-Multi-octave value noise adds local terrain variation without external dependencies. Noise amplitude is controlled by `Roughness`, local tectonic activity, crust type, and distance from the coastline. Ocean noise is lower than land noise so underwater relief remains a background signal. Ocean and shelf distances use weighted 8-neighbor distance so bathymetry changes in smoother rings rather than sharp Manhattan-distance steps.
+Seam-free 3D spherical / periodic-2D physical-wavelength multi-octave noise (`TerrainNoise3D`) adds zero-mean local terrain variation without external dependencies or antimeridian seams. Noise amplitude is controlled by `Roughness`, local tectonic activity, crust type, LIP/trench roughness cues, and physical distance from the coastline, with coastal downward damping so low coastal plains are not pulled to the minimum land clamp. Ocean noise is lower than land noise and scales with `SeaDepthScale` so underwater relief remains cohesive.
 
 ### 9. Smoothing and Constraints
 

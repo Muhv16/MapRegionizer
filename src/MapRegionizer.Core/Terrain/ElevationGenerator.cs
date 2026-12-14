@@ -9,6 +9,7 @@ internal sealed class ElevationGenerator
     private readonly int _seed;
     private readonly TectonicFieldBuilder _tectonicFieldBuilder = new();
     private readonly CoastalFieldBuilder _coastalFieldBuilder = new();
+    private readonly IsostaticBaseFieldBuilder _isostaticBaseFieldBuilder = new();
     private readonly MountainFieldBuilder _mountainFieldBuilder = new();
     private readonly BasinFieldBuilder _basinFieldBuilder = new();
     private readonly ElevationComposer _elevationComposer;
@@ -56,10 +57,11 @@ internal sealed class ElevationGenerator
 
         var tectonicFields = _tectonicFieldBuilder.Build(context);
         var coastalFields = _coastalFieldBuilder.Build(context);
+        var isostaticFields = _isostaticBaseFieldBuilder.Build(context, coastalFields);
         var mountainFields = _mountainFieldBuilder.Build(context, tectonicFields);
         var basinFields = _basinFieldBuilder.Build(context, tectonicFields, mountainFields);
 
-        var raw = _elevationComposer.Compose(context, tectonicFields, coastalFields, mountainFields, basinFields);
+        var raw = _elevationComposer.Compose(context, isostaticFields, tectonicFields, coastalFields, mountainFields, basinFields);
         var eroded = _erosionPass.Apply(raw, context, tectonicFields);
         _terrainClassifier.Classify(eroded, context, tectonicFields, basinFields, mountainFields);
 
