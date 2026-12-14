@@ -122,7 +122,7 @@ public sealed class MainViewModel : ReactiveObject, IDisposable
     private double _riftInfluence = 0.5;
     private bool _preserveMaskCoastline = true;
     private double _maxElevationMeters = 8500;
-    private double _minOceanDepthMeters = -7000;
+    private double _minOceanDepthMeters = -9000;
     private double _minLandElevationMeters = 1;
     private double _maxSeaElevationMeters = -1;
     private double _riverDensity = 1;

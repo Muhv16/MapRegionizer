@@ -18,9 +18,12 @@ public sealed class GenerateLakeLevelsStage : IMapGenerationStage
         MapDataKeys.GeneratedLakes,
         MapDataKeys.WaterBodies,
         MapDataKeys.WaterBodyTopology,
+        MapDataKeys.CrustalArchitecture,
         MapDataKeys.CrustFields,
         MapDataKeys.TectonicBoundaries,
+        MapDataKeys.OrogenProvinces,
         MapDataKeys.RiftProvinces,
+        MapDataKeys.SedimentaryBasins,
         MapDataKeys.TectonicFeatures,
         MapDataKeys.SpatialContext
     };
@@ -38,12 +41,29 @@ public sealed class GenerateLakeLevelsStage : IMapGenerationStage
         var baseTerrain = context.BaseTerrain ?? throw new InvalidOperationException("Base terrain is required.");
         var generatedLakes = context.GeneratedLakes ?? throw new InvalidOperationException("Generated lakes are required.");
         var waterBodyTopology = context.WaterBodyTopology ?? throw new InvalidOperationException("Water body topology is required.");
+        var crustalArchitecture = context.CrustalArchitecture ?? throw new InvalidOperationException("Crustal architecture is required.");
         var crustFields = context.CrustFields ?? throw new InvalidOperationException("Crust fields are required.");
         var boundaries = context.TectonicBoundaries ?? throw new InvalidOperationException("Tectonic boundaries are required.");
+        var orogenProvinces = context.OrogenProvinces ?? throw new InvalidOperationException("Orogen provinces are required.");
         var riftProvinces = context.RiftProvinces ?? throw new InvalidOperationException("Rift provinces are required.");
+        var sedimentaryBasins = context.SedimentaryBasins ?? throw new InvalidOperationException("Sedimentary basins are required.");
         var features = context.TectonicFeatures ?? throw new InvalidOperationException("Tectonic features are required.");
         var generator = new LakeLevelGenerator();
-        var elevation = generator.Generate(context.Mask, baseTerrain, crustFields, boundaries, riftProvinces, features, waterBodyTopology, generatedLakes, context.Options.Elevation, context.SpatialContext.GridTopology);
+        var elevation = generator.Generate(
+            context.Mask,
+            baseTerrain,
+            crustFields,
+            boundaries,
+            riftProvinces,
+            features,
+            waterBodyTopology,
+            generatedLakes,
+            context.Options.Elevation,
+            context.SpatialContext.GridTopology,
+            crustalArchitecture,
+            orogenProvinces,
+            sedimentaryBasins,
+            context.SpatialContext);
         context.Elevation = elevation;
         context.WaterSurfaces = elevation.WaterSurfaces ?? throw new InvalidOperationException("Lake level generation did not produce water surfaces.");
     }

@@ -21,7 +21,7 @@ public sealed class LegacySpatialRegressionTests
         var firstHash = RasterGoldenHash(first);
         Assert.Equal(firstHash, RasterGoldenHash(second));
         Assert.Equal(
-            "legacy-raster-golden:5E42402CC3F3CE5F812E77E556161D4D7C5D8A94CA7C1EC155E08BC7670A705D",
+            "legacy-raster-golden:1D3AEE6C2D5591B53C0B15B8EB1323742266D100D32585CCE9FA4337E8C589FE",
             firstHash);
     }
 

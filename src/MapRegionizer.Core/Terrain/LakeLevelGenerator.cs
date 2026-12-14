@@ -16,9 +16,13 @@ internal sealed class LakeLevelGenerator
         WaterBodyTopology waterBodyTopology,
         GeneratedLakeMap generatedLakes,
         ElevationGenerationOptions options,
-        IGridTopology? topology = null)
+        IGridTopology? topology = null,
+        CrustalArchitectureMap? crustalArchitecture = null,
+        OrogenProvinceMap? orogenProvinces = null,
+        SedimentaryBasinMap? sedimentaryBasins = null,
+        MapSpatialContext? spatialContext = null)
     {
-        topology ??= new CylindricalXTopology(mask.Width, mask.Height);
+        topology ??= spatialContext?.GridTopology ?? new CylindricalXTopology(mask.Width, mask.Height);
         var length = mask.Width * mask.Height;
         var elevation = baseTerrain.ElevationMetersSpan.ToArray();
         var baseElevation = baseTerrain.BaseElevationMetersSpan.ToArray();

@@ -250,6 +250,10 @@ public sealed class MapGenerationRunOptions
     public double SmallIslandReliefFactor { get; set; } = 0.55;
     /// <summary>Strength of rift graben subsidence and shoulder uplift in elevation generation.</summary>
     public double RiftInfluence { get; set; } = 0.5;
+    /// <summary>Prominence multiplier for high orogenic and flood-basalt trap plateaus in elevation generation.</summary>
+    public double PlateauInfluence { get; set; } = 1.0;
+    /// <summary>Relief multiplier for eroded pre-Alpine ancient fold belts in elevation generation.</summary>
+    public double AncientOrogenReliefFactor { get; set; } = 1.0;
     /// <summary>Whether to synthesize additional small inland lakes in depressions.</summary>
     public bool GenerateSmallLakes { get; set; } = false;
     /// <summary>Multiplier controlling the number of generated small lakes.</summary>
@@ -271,7 +275,7 @@ public sealed class MapGenerationRunOptions
     /// <summary>Maximum allowed land elevation in meters.</summary>
     public double MaxElevationMeters { get; set; } = 8500;
     /// <summary>Minimum allowed ocean depth in meters (negative).</summary>
-    public double MinOceanDepthMeters { get; set; } = -7000;
+    public double MinOceanDepthMeters { get; set; } = -9000;
     /// <summary>Minimum allowed land elevation in meters.</summary>
     public double MinLandElevationMeters { get; set; } = 1;
     /// <summary>Maximum allowed sea/ocean elevation in meters (negative).</summary>
@@ -527,6 +531,8 @@ public sealed class MapGenerationRunOptions
                 VolcanismInfluence = VolcanismInfluence,
                 SmallIslandReliefFactor = SmallIslandReliefFactor,
                 RiftInfluence = RiftInfluence,
+                PlateauInfluence = PlateauInfluence,
+                AncientOrogenReliefFactor = AncientOrogenReliefFactor,
                 GenerateSmallLakes = GenerateSmallLakes,
                 SmallLakeCountMultiplier = SmallLakeCountMultiplier,
                 SmallLakeScatterMultiplier = SmallLakeScatterMultiplier,

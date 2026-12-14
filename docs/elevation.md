@@ -11,12 +11,14 @@ Mask
  -> Landmasses
  -> WaterBodies
  -> WaterBodyTopology
- -> TectonicHistory
- -> CrustFields
+ -> CrustalArchitecture
  -> PlateDomains
  -> TectonicBoundaries
+ -> TectonicHistory
  -> OrogenProvinces
  -> RiftProvinces
+ -> SedimentaryBasins
+ -> CrustFields
  -> TectonicFeatures
  -> BaseTerrain
  -> GeneratedLakes
@@ -105,6 +107,8 @@ Elevation is configured through `ElevationGenerationOptions`.
 - `VolcanismInfluence`: strength of volcanic islands, arcs, and seamount-like uplift.
 - `SmallIslandReliefFactor`: relief multiplier for classified small islands. Default value reduces excessive volcanic and ridge relief on very small islands while allowing larger island landmasses to keep stronger mountains. Values near `1` also relax the small-island relief ceiling; lower values make the ceiling stricter.
 - `RiftInfluence`: strength of rift valleys and back-arc lowering.
+- `PlateauInfluence`: prominence multiplier for high orogenic and flood-basalt trap plateaus (default `1.0`).
+- `AncientOrogenReliefFactor`: relief multiplier for eroded pre-Alpine ancient fold belts (default `1.0`).
 - `GenerateSmallLakes`: enables small terrain-derived lakes after `BaseTerrain` generation. Enabled by default.
 - `SmallLakeCountMultiplier`: scales the number of generated small lakes. `1` keeps default density; `0` suppresses generated lakes while leaving the stage available.
 - `SmallLakeScatterMultiplier`: scales the extra budget for scattered standalone small lakes. `1` keeps default scatter density; `0` keeps clustered generation but disables the global standalone pass.
@@ -115,7 +119,7 @@ Elevation is configured through `ElevationGenerationOptions`.
 - `AllowLakeExpansion`: reserved for later hydrology; current defaults keep lake masks stable.
 - `AllowLakeDrainage`: reserved for later hydrology; current defaults keep lake masks stable.
 - `MaxElevationMeters`: upper clamp for final terrain.
-- `MinOceanDepthMeters`: lower clamp for final bathymetry.
+- `MinOceanDepthMeters`: lower clamp for final bathymetry (default `-9000` m to accommodate deep subduction trenches).
 - `MinLandElevationMeters`: minimum final height for land when coastline preservation is enabled.
 - `MaxSeaElevationMeters`: maximum final height for oceanic water when coastline preservation is enabled.
 - `LakeSurfacePercentile`: shoreline elevation percentile used as the stable spill-point estimate.
@@ -144,7 +148,7 @@ ElevationInput.Prepare
  -> ElevationMapFactory.CreateBaseTerrain
 ```
 
-`ElevationInput` owns shared dimensions, options, topology references, distance fields, land enclosure, shelf width, and plate-domain lookup. `TectonicFieldBuilder` converts tectonic features, boundaries, orogen provinces, and rift provinces into smoothed influence rasters. `MountainFieldBuilder` builds ridge continuity, pass potential, and foothill fields. `BasinFieldBuilder` builds the low-relief basin signal. `ElevationComposer` combines base shape, tectonic contribution, procedural detail, bathymetry, island profiles, mountain cross-sections, and large basin shaping. `ErosionPass` owns smoothing, interior-lowland lift, and preservation constraints. `TerrainClassifier` writes derived terrain classes for the base terrain diagnostics. `ElevationMapFactory` creates the `BaseTerrain` map with bed elevation equal to terrain elevation and no water surfaces.
+`ElevationInput` owns shared dimensions, options, spatial/topology references, physical spatial metrics (`TerrainSpatialMetrics`), 3D spherical/planar procedural noise (`TerrainNoise3D`), tectonic architecture/history/basin layers (`CrustalArchitecture`, `TectonicHistory`, `SedimentaryBasins`), distance fields (in cells and kilometers), land enclosure, shelf width, and plate-domain lookup. `TectonicFieldBuilder` converts tectonic features, boundaries, orogen provinces, and rift provinces into smoothed influence rasters. `MountainFieldBuilder` builds ridge continuity, pass potential, and foothill fields. `BasinFieldBuilder` builds the low-relief basin signal. `ElevationComposer` combines base shape, tectonic contribution, procedural detail, bathymetry, island profiles, mountain cross-sections, and large basin shaping. `ErosionPass` owns smoothing, interior-lowland lift, and preservation constraints. `TerrainClassifier` writes derived terrain classes for the base terrain diagnostics. `ElevationMapFactory` creates the `BaseTerrain` map with bed elevation equal to terrain elevation and no water surfaces.
 
 Lake-level shaping is intentionally not part of this base-terrain workflow. `GenerateSmallLakesStage` still runs after `BaseTerrain`, and `LakeLevelGenerator` inside `GenerateLakeLevelsStage` applies local water surfaces, shoreline rim fixes, and lake-bed shaping for both source water bodies and generated lakes.
 

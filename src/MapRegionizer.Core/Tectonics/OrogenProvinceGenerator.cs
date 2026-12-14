@@ -40,6 +40,8 @@ internal sealed class OrogenProvinceGenerator
         var meanCellKm = Math.Max(1e-3, Math.Sqrt(totalAreaKm2 / Math.Max(1, length)));
         var characteristicExtentKm = Math.Max(meanCellKm * 2.0, TectonicSpatialMath.ComputeCharacteristicExtentKm(rows, width));
         var minRunCells = Math.Clamp(Math.Min(width, height) / 18, 2, 4);
+        var maxRunGapKm = Math.Max(meanCellKm * 3.5, 210.0);
+        var coastalArcSnapRadiusKm = Math.Max(meanCellKm * 2.5, Math.Clamp(characteristicExtentKm * 0.045, 260.0, 460.0));
 
         var influence = new double[length];
         var strength = new double[length];
@@ -66,7 +68,7 @@ internal sealed class OrogenProvinceGenerator
             if (segment.BoundaryMode is not (BoundaryMode.ContinentContinentCollision or BoundaryMode.Transpression or BoundaryMode.AccretionaryBoundary))
                 continue;
 
-            var runs = ExtractContinentalRuns(mask, architecture, segment.Points, topology, minRunCells);
+            var runs = ExtractContinentalRuns(mask, architecture, segment.Points, topology, rows, minRunCells, maxRunGapKm);
             for (var runIdx = 0; runIdx < runs.Count; runIdx++)
             {
                 var run = runs[runIdx];
@@ -169,23 +171,34 @@ internal sealed class OrogenProvinceGenerator
             if (candidateArc is null || candidateArc.Count < minRunCells)
                 continue;
 
+            var slabDip = segment.SlabDipDegrees ?? 40.0;
+            // Shallower slab dip (flat-slab subduction) drives a broader Cordilleran/Andean orogenic belt inland.
+            var shallowFactor = Math.Clamp((70.0 - slabDip) / 50.0, 0.0, 1.0);
+
             // Keep runs of the volcanic arc that overlie continental land (Andean / Cordilleran or major arc islands).
-            var arcRuns = ExtractOverridingLandRuns(mask, plateDomains, candidateArc, overridingPlate, topology, minRunCells);
-            if (arcRuns.Count == 0 &&
-                segment.BoundaryMode is BoundaryMode.OceanContinentSubduction or BoundaryMode.ObliqueSubduction)
-            {
-                // When an active trench sits along the continental slope, snap coastal shelf arc segments onto adjacent overriding land.
-                arcRuns = ExtractNearbyOverridingLandRuns(mask, plateDomains, candidateArc, overridingPlate, topology, minRunCells);
-            }
+            // For active continental margins, snap offshore shelf/slope arc segments onto adjacent overriding land
+            // using a resolution-independent physical kilometer search radius and a gentle inland offset.
+            var arcRuns = segment.BoundaryMode is BoundaryMode.OceanContinentSubduction or BoundaryMode.ObliqueSubduction
+                ? ExtractCoastalSubductionLandRuns(
+                    mask,
+                    architecture,
+                    plateDomains,
+                    candidateArc,
+                    overridingPlate,
+                    topology,
+                    rows,
+                    meanCellKm,
+                    coastalArcSnapRadiusKm,
+                    Math.Clamp(55.0 + shallowFactor * 60.0, 45.0, 125.0),
+                    minRunCells,
+                    maxRunGapKm)
+                : ExtractOverridingLandRuns(mask, plateDomains, candidateArc, overridingPlate, topology, rows, minRunCells, maxRunGapKm);
 
             for (var runIdx = 0; runIdx < arcRuns.Count; runIdx++)
             {
                 var run = arcRuns[runIdx];
                 var hash = TectonicNoise.Hash01(segment.Id, runIdx, unchecked(spatialNoiseSeed ^ 0x52B7));
                 var segActivity = Math.Clamp(segment.Activity * Math.Clamp(options.Activity, 0.25, 2.0), 0.24, 1.35);
-                var slabDip = segment.SlabDipDegrees ?? 40.0;
-                // Shallower slab dip (flat-slab subduction) drives a broader Cordilleran/Andean orogenic belt inland.
-                var shallowFactor = Math.Clamp((70.0 - slabDip) / 50.0, 0.0, 1.0);
 
                 var beltAge = Math.Clamp(3.0 + (1.0 - Math.Min(1.0, segActivity)) * 18.0 + hash * 28.0, 2.0, 56.0);
                 var beltEpoch = TectonicChronology.EpochFromAge(beltAge);
@@ -248,7 +261,7 @@ internal sealed class OrogenProvinceGenerator
 
         foreach (var candidate in ancientCandidates)
         {
-            var runs = ExtractContinentalRuns(mask, architecture, candidate.Points, topology, minRunCells);
+            var runs = ExtractContinentalRuns(mask, architecture, candidate.Points, topology, rows, minRunCells, maxRunGapKm);
             for (var runIdx = 0; runIdx < runs.Count; runIdx++)
             {
                 var run = runs[runIdx];
@@ -674,7 +687,9 @@ internal sealed class OrogenProvinceGenerator
         CrustalArchitectureMap architecture,
         IReadOnlyList<GridPoint> points,
         IGridTopology topology,
-        int minRunCells)
+        CellMetricRow[] rows,
+        int minRunCells,
+        double maxGapKm)
     {
         var runs = new List<IReadOnlyList<GridPoint>>();
         var current = new List<GridPoint>();
@@ -684,7 +699,7 @@ internal sealed class OrogenProvinceGenerator
             var isContinentalContext = IsLandOrNearContinental(mask, architecture, point, topology);
             if (isContinentalContext)
             {
-                if (current.Count > 0 && IsSpatialGap(current[^1], point, topology))
+                if (current.Count > 0 && IsSpatialGapKm(current[^1], point, topology, rows, maxGapKm))
                 {
                     if (current.Count >= minRunCells)
                         runs.Add(current.ToArray());
@@ -713,7 +728,9 @@ internal sealed class OrogenProvinceGenerator
         IReadOnlyList<GridPoint> arcPoints,
         TectonicPlateId overridingPlate,
         IGridTopology topology,
-        int minRunCells)
+        CellMetricRow[] rows,
+        int minRunCells,
+        double maxGapKm)
     {
         var runs = new List<IReadOnlyList<GridPoint>>();
         var current = new List<GridPoint>();
@@ -743,7 +760,7 @@ internal sealed class OrogenProvinceGenerator
 
             if (landHit)
             {
-                if (current.Count > 0 && IsSpatialGap(current[^1], point, topology))
+                if (current.Count > 0 && IsSpatialGapKm(current[^1], point, topology, rows, maxGapKm))
                     FlushRun(runs, current, minRunCells);
 
                 if (current.Count == 0 || current[^1] != point)
@@ -759,25 +776,42 @@ internal sealed class OrogenProvinceGenerator
         return runs;
     }
 
-    private static List<IReadOnlyList<GridPoint>> ExtractNearbyOverridingLandRuns(
+    private static List<IReadOnlyList<GridPoint>> ExtractCoastalSubductionLandRuns(
         MapMask mask,
+        CrustalArchitectureMap architecture,
         PlateDomainMap plateDomains,
         IReadOnlyList<GridPoint> arcPoints,
         TectonicPlateId overridingPlate,
         IGridTopology topology,
-        int minRunCells)
+        CellMetricRow[] rows,
+        double meanCellKm,
+        double snapRadiusKm,
+        double inlandNudgeKm,
+        int minRunCells,
+        double maxGapKm)
     {
         var runs = new List<IReadOnlyList<GridPoint>>();
         var current = new List<GridPoint>();
 
         foreach (var point in arcPoints)
         {
-            if (TryFindNearestOverridingLand(mask, plateDomains, point, overridingPlate, topology, radius: 3, out var snapped))
+            if (TryProjectArcPointToOverridingLand(
+                mask,
+                architecture,
+                plateDomains,
+                point,
+                overridingPlate,
+                topology,
+                rows,
+                meanCellKm,
+                snapRadiusKm,
+                inlandNudgeKm,
+                out var projected))
             {
-                if (current.Count > 0 && IsSpatialGap(current[^1], snapped, topology))
+                if (current.Count > 0 && IsSpatialGapKm(current[^1], projected, topology, rows, maxGapKm))
                     FlushRun(runs, current, minRunCells);
-                if (current.Count == 0 || current[^1] != snapped)
-                    current.Add(snapped);
+
+                AppendBridgedLandPoint(current, projected, mask, plateDomains, overridingPlate, topology);
             }
             else
             {
@@ -789,50 +823,193 @@ internal sealed class OrogenProvinceGenerator
         return runs;
     }
 
-    private static bool TryFindNearestOverridingLand(
+    private static bool TryProjectArcPointToOverridingLand(
         MapMask mask,
+        CrustalArchitectureMap architecture,
         PlateDomainMap plateDomains,
         GridPoint origin,
         TectonicPlateId overridingPlate,
         IGridTopology topology,
-        int radius,
-        out GridPoint found)
+        CellMetricRow[] rows,
+        double meanCellKm,
+        double snapRadiusKm,
+        double inlandNudgeKm,
+        out GridPoint projected)
     {
         if (mask.IsLand(origin) && plateDomains.GetPlate(origin) == overridingPlate)
         {
-            found = origin;
+            projected = origin;
             return true;
         }
 
-        for (var r = 1; r <= radius; r++)
+        // Fast physical-distance rejection for open-ocean arc segments far from any continental margin.
+        if (architecture.GetDistanceToLandKm(origin) > snapRadiusKm)
         {
-            for (var dy = -r; dy <= r; dy++)
-            {
-                for (var dx = -r; dx <= r; dx++)
-                {
-                    if (Math.Max(Math.Abs(dx), Math.Abs(dy)) != r)
-                        continue;
+            projected = default;
+            return false;
+        }
 
-                    if (topology.TryResolve(origin, dx, dy, out var candidate) &&
-                        mask.IsLand(candidate) &&
-                        plateDomains.GetPlate(candidate) == overridingPlate)
-                    {
-                        found = candidate;
-                        return true;
-                    }
+        var stepX = Math.Max(1e-3, rows[origin.Y].StepXKm);
+        var stepY = Math.Max(1e-3, rows[origin.Y].StepYKm);
+        var radiusX = Math.Min(mask.Width / 2, Math.Max(1, (int)Math.Ceiling(snapRadiusKm / stepX)));
+        var radiusY = Math.Min(mask.Height - 1, Math.Max(1, (int)Math.Ceiling(snapRadiusKm / stepY)));
+        var snapRadiusSq = snapRadiusKm * snapRadiusKm;
+
+        var bestDistSq = double.PositiveInfinity;
+        var best = default(GridPoint);
+        var foundAny = false;
+
+        for (var dy = -radiusY; dy <= radiusY; dy++)
+        {
+            var dyKm = dy * stepY;
+            var dyKmSq = dyKm * dyKm;
+            if (dyKmSq > snapRadiusSq)
+                continue;
+
+            for (var dx = -radiusX; dx <= radiusX; dx++)
+            {
+                var dxKm = dx * stepX;
+                var dSq = dxKm * dxKm + dyKmSq;
+                if (dSq > snapRadiusSq || dSq >= bestDistSq)
+                    continue;
+
+                if (!topology.TryResolve(origin, dx, dy, out var candidate))
+                    continue;
+
+                if (!mask.IsLand(candidate) || plateDomains.GetPlate(candidate) != overridingPlate)
+                    continue;
+
+                bestDistSq = dSq;
+                best = candidate;
+                foundAny = true;
+            }
+        }
+
+        if (!foundAny)
+        {
+            projected = default;
+            return false;
+        }
+
+        // Nudge snapped shoreline points slightly inland so Andean/Cordilleran axes track inside the continent
+        // rather than hugging the 1-cell beach edge, while respecting narrow peninsulas and plate boundaries.
+        projected = NudgeInlandFromShore(
+            mask,
+            architecture,
+            plateDomains,
+            origin,
+            best,
+            overridingPlate,
+            topology,
+            rows,
+            meanCellKm,
+            inlandNudgeKm);
+        return true;
+    }
+
+    private static GridPoint NudgeInlandFromShore(
+        MapMask mask,
+        CrustalArchitectureMap architecture,
+        PlateDomainMap plateDomains,
+        GridPoint offshoreOrigin,
+        GridPoint shoreHit,
+        TectonicPlateId overridingPlate,
+        IGridTopology topology,
+        CellMetricRow[] rows,
+        double meanCellKm,
+        double inlandNudgeKm)
+    {
+        var baseDx = GridTopologyMath.WrappedDeltaX(topology, shoreHit.X - offshoreOrigin.X);
+        var baseDy = shoreHit.Y - offshoreOrigin.Y;
+        var row = rows[shoreHit.Y];
+        var dxKm = baseDx * row.StepXKm;
+        var dyKm = baseDy * row.StepYKm;
+        var lenKm = Math.Sqrt(dxKm * dxKm + dyKm * dyKm);
+        if (lenKm <= 1e-6 || inlandNudgeKm <= meanCellKm * 0.5)
+            return shoreHit;
+
+        var uxKm = dxKm / lenKm;
+        var uyKm = dyKm / lenKm;
+        var steps = Math.Clamp((int)Math.Ceiling(inlandNudgeKm / Math.Max(1e-3, meanCellKm * 0.65)), 1, 8);
+        var best = shoreHit;
+        var bestWaterKm = architecture.GetDistanceToWaterKm(shoreHit);
+
+        for (var s = 1; s <= steps; s++)
+        {
+            var distKm = inlandNudgeKm * (s / (double)steps);
+            var offX = (int)Math.Round((uxKm * distKm) / Math.Max(1e-3, row.StepXKm));
+            var offY = (int)Math.Round((uyKm * distKm) / Math.Max(1e-3, row.StepYKm));
+            if (!topology.TryResolve(shoreHit, offX, offY, out var candidate))
+                break;
+
+            if (!mask.IsLand(candidate) || plateDomains.GetPlate(candidate) != overridingPlate)
+                break;
+
+            var waterKm = architecture.GetDistanceToWaterKm(candidate);
+            if (waterKm + meanCellKm * 0.35 < bestWaterKm)
+                break;
+
+            best = candidate;
+            bestWaterKm = Math.Max(bestWaterKm, waterKm);
+        }
+
+        return best;
+    }
+
+    private static void AppendBridgedLandPoint(
+        List<GridPoint> current,
+        GridPoint next,
+        MapMask mask,
+        PlateDomainMap plateDomains,
+        TectonicPlateId overridingPlate,
+        IGridTopology topology)
+    {
+        if (current.Count == 0)
+        {
+            current.Add(next);
+            return;
+        }
+
+        var prev = current[^1];
+        if (prev == next)
+            return;
+
+        var dx = GridTopologyMath.WrappedDeltaX(topology, next.X - prev.X);
+        var dy = next.Y - prev.Y;
+        var steps = Math.Max(Math.Abs(dx), Math.Abs(dy));
+        if (steps > 1)
+        {
+            for (var s = 1; s < steps; s++)
+            {
+                var sx = (int)Math.Round(dx * (s / (double)steps));
+                var sy = (int)Math.Round(dy * (s / (double)steps));
+                if (topology.TryResolve(prev, sx, sy, out var mid) &&
+                    mask.IsLand(mid) &&
+                    plateDomains.GetPlate(mid) == overridingPlate &&
+                    current[^1] != mid)
+                {
+                    current.Add(mid);
                 }
             }
         }
 
-        found = default;
-        return false;
+        if (current[^1] != next)
+            current.Add(next);
     }
 
-    private static bool IsSpatialGap(GridPoint previous, GridPoint current, IGridTopology topology)
+    private static bool IsSpatialGapKm(
+        GridPoint previous,
+        GridPoint current,
+        IGridTopology topology,
+        CellMetricRow[] rows,
+        double maxGapKm)
     {
-        var dx = Math.Abs(GridTopologyMath.WrappedDeltaX(topology, current.X - previous.X));
-        var dy = Math.Abs(current.Y - previous.Y);
-        return Math.Max(dx, dy) > 3;
+        var dx = GridTopologyMath.WrappedDeltaX(topology, current.X - previous.X);
+        var dy = current.Y - previous.Y;
+        var midY = Math.Clamp((previous.Y + current.Y) / 2, 0, rows.Length - 1);
+        var dxKm = dx * rows[midY].StepXKm;
+        var dyKm = dy * rows[midY].StepYKm;
+        return Math.Sqrt(dxKm * dxKm + dyKm * dyKm) > maxGapKm;
     }
 
     private static void FlushRun(List<IReadOnlyList<GridPoint>> runs, List<GridPoint> current, int minRunCells)

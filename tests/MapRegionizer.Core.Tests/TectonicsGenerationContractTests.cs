@@ -3394,4 +3394,118 @@ public sealed class TectonicsGenerationContractTests
             Assert.True(endGap > 2.5, $"Expected accretionary belt {suture.Id} to be an open arc rather than a closed loop (gap={endGap:F2}).");
         }
     }
+
+    [Fact]
+    public void CoastalSubductionArcsSnapAcrossPhysicalShelfAtHigherResolution()
+    {
+        // At 512x256 on an Earth-sized sphere (~78 km/cell at the equator), placing a volcanic arc 5 cells (~300 km)
+        // offshore of the coastline exceeds the legacy 3-cell pixel limit while staying well within physical shelf width.
+        const int width = 512;
+        const int height = 256;
+        const int coastX = 240;
+        var land = new HashSet<GridPoint>();
+        for (var y = 64; y < 192; y++)
+        {
+            for (var x = coastX; x < 340; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var plates = new short[width * height];
+        var plate1Count = 0;
+        var plate2Count = 0;
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var isPlate2 = x >= 224 && x < 380;
+                plates[y * width + x] = isPlate2 ? (short)2 : (short)1;
+                if (isPlate2)
+                    plate2Count++;
+                else
+                    plate1Count++;
+            }
+        }
+
+        var plateDomains = new PlateDomainMap(
+            width,
+            height,
+            plates,
+            [
+                new PlateDomain(new TectonicPlateId(1), TectonicPlateKind.Oceanic, plate1Count, new GridPoint(100, 128), new GridVector(1.0, 0.0), 0.9, 1.0, 0.7, 90.0, false),
+                new PlateDomain(new TectonicPlateId(2), TectonicPlateKind.Mixed, plate2Count, new GridPoint(290, 128), new GridVector(-0.4, 0.0), 0.9, 0.6, 1.1, 45.0, false)
+            ]);
+
+        var trench = Enumerable.Range(88, 80).Select(y => new GridPoint(224, y)).ToArray();
+        // Arc sits 5 cells offshore of coastX (235 vs 240) on Plate 2's continental shelf.
+        var shelfArc = Enumerable.Range(88, 80).Select(y => new GridPoint(coastX - 5, y)).ToArray();
+
+        OrogenProvinceMap RunWithMode(BoundaryMode mode, out CrustFieldMap crustFields)
+        {
+            var seg = new PlateBoundarySegment(
+                1,
+                new TectonicPlateId(1),
+                new TectonicPlateId(2),
+                trench,
+                BoundarySegmentKind.Subduction,
+                mode,
+                Convergence: 1.05,
+                Divergence: 0.0,
+                Shear: 0.0,
+                Activity: 0.95,
+                MeanOceanicAge: 85.0,
+                SubductingOceanicAge: 85.0,
+                SubductingPlate: new TectonicPlateId(1),
+                OverridingPlate: new TectonicPlateId(2),
+                SlabDipDegrees: 32.0,
+                SpreadingRate: null,
+                VolcanicArcPoints: shelfArc);
+            var boundaryMap = new TectonicBoundaryMap(width, height, [seg]);
+            var pipeline = MapGenerationPipelineBuilder.CreateDefault()
+                .ReplaceStage(MapStageIds.GeneratePlateDomains, new SyntheticPlateDomainsStage(plateDomains))
+                .ReplaceStage(MapStageIds.GenerateTectonicBoundaries, new SyntheticBoundariesStage(boundaryMap))
+                .Build();
+            var session = MapGenerationSession.Create(mask, new MapGenerationOptions { Seed = 177 }, pipeline);
+            session.RunUntil(MapDataKeys.CrustFields);
+            crustFields = session.CrustFields!;
+            return session.OrogenProvinces!;
+        }
+
+        var continentalSubduction = RunWithMode(BoundaryMode.OceanContinentSubduction, out var crust);
+        var arcProvince = Assert.Single(
+            continentalSubduction.Provinces,
+            p => p.Epoch == OrogenicEpoch.Alpine && p.Style == OrogenStyle.SubductionArc);
+        Assert.True(arcProvince.AxisPoints.Count >= 40, $"Expected continuous Andean axis, got {arcProvince.AxisPoints.Count} points.");
+        Assert.All(arcProvince.AxisPoints, pt =>
+        {
+            Assert.True(mask.IsLand(pt));
+            Assert.Equal(new TectonicPlateId(2), plateDomains.GetPlate(pt));
+        });
+
+        // Axis should be nudged slightly inland from the 1-cell beach edge.
+        var meanAxisX = arcProvince.AxisPoints.Average(p => p.X);
+        Assert.True(meanAxisX > coastX + 0.5, $"Expected coastal Andean arc to nudge inland beyond coastX={coastX}, got meanX={meanAxisX:F2}.");
+
+        var activeSubductionCells = 0;
+        var maxArcCrustKm = 0.0;
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                if (crust.GetProvinceKind(x, y) != TectonicProvinceKind.ActiveSubductionOrogen)
+                    continue;
+                activeSubductionCells++;
+                maxArcCrustKm = Math.Max(maxArcCrustKm, crust.GetCrustThicknessKm(x, y));
+            }
+        }
+
+        Assert.True(activeSubductionCells >= 100, $"Expected substantial ActiveSubductionOrogen footprint, got {activeSubductionCells} cells.");
+        Assert.True(maxArcCrustKm >= 46.0, $"Expected thickened Andean arc crust >= 46 km, got {maxArcCrustKm:F1} km.");
+
+        // Open-ocean OceanOceanSubduction must NOT falsely snap across 5 ocean cells onto the continent.
+        var oceanicSubduction = RunWithMode(BoundaryMode.OceanOceanSubduction, out _);
+        Assert.DoesNotContain(
+            oceanicSubduction.Provinces,
+            p => p.Epoch == OrogenicEpoch.Alpine && p.Style == OrogenStyle.SubductionArc);
+    }
 }

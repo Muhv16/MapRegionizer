@@ -6,6 +6,7 @@ namespace MapRegionizer.Core.Terrain;
 
 internal sealed class ElevationGenerator
 {
+    private readonly int _seed;
     private readonly TectonicFieldBuilder _tectonicFieldBuilder = new();
     private readonly CoastalFieldBuilder _coastalFieldBuilder = new();
     private readonly MountainFieldBuilder _mountainFieldBuilder = new();
@@ -16,6 +17,7 @@ internal sealed class ElevationGenerator
 
     public ElevationGenerator(int seed)
     {
+        _seed = seed;
         _elevationComposer = new ElevationComposer(new ElevationNoise(seed));
     }
 
@@ -29,9 +31,28 @@ internal sealed class ElevationGenerator
         TectonicFeatureMap features,
         WaterBodyTopology? waterBodyTopology,
         ElevationGenerationOptions options,
-        IGridTopology? topology = null)
+        IGridTopology? topology = null,
+        CrustalArchitectureMap? crustalArchitecture = null,
+        TectonicHistory? tectonicHistory = null,
+        SedimentaryBasinMap? sedimentaryBasins = null,
+        MapSpatialContext? spatialContext = null)
     {
-        var context = ElevationInput.Prepare(mask, crustFields, plateDomains, boundaries, orogenProvinces, riftProvinces, features, waterBodyTopology, options, topology);
+        var context = ElevationInput.Prepare(
+            mask,
+            crustFields,
+            plateDomains,
+            boundaries,
+            orogenProvinces,
+            riftProvinces,
+            features,
+            waterBodyTopology,
+            options,
+            topology,
+            crustalArchitecture,
+            tectonicHistory,
+            sedimentaryBasins,
+            spatialContext,
+            _seed);
 
         var tectonicFields = _tectonicFieldBuilder.Build(context);
         var coastalFields = _coastalFieldBuilder.Build(context);

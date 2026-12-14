@@ -17,12 +17,20 @@ internal sealed record ElevationInput(
     int Length,
     double[] DistanceToLand,
     double[] DistanceToWater,
+    double[] DistanceToLandKm,
+    double[] DistanceToWaterKm,
     double[] LandEnclosure,
     IReadOnlyDictionary<int, PlateDomain> Domains,
     double ShelfWidth,
     double InlandScale,
     double DeepOceanScale,
-    IGridTopology GridTopology)
+    IGridTopology GridTopology,
+    TerrainSpatialMetrics Metrics,
+    TerrainNoise3D Noise3D,
+    CrustalArchitectureMap? CrustalArchitecture = null,
+    TectonicHistory? TectonicHistory = null,
+    SedimentaryBasinMap? SedimentaryBasins = null,
+    MapSpatialContext? SpatialContext = null)
 {
     public static ElevationInput Prepare(
         MapMask mask,
@@ -34,10 +42,25 @@ internal sealed record ElevationInput(
         TectonicFeatureMap features,
         WaterBodyTopology? waterBodyTopology,
         ElevationGenerationOptions options,
-        IGridTopology? topology = null)
+        IGridTopology? topology = null,
+        CrustalArchitectureMap? crustalArchitecture = null,
+        TectonicHistory? tectonicHistory = null,
+        SedimentaryBasinMap? sedimentaryBasins = null,
+        MapSpatialContext? spatialContext = null,
+        int seed = 0)
     {
-        topology ??= new CylindricalXTopology(mask.Width, mask.Height);
+        var effectiveTopology = topology ?? spatialContext?.GridTopology ?? new CylindricalXTopology(mask.Width, mask.Height);
+        var metrics = TerrainSpatialMetrics.Create(mask.Width, mask.Height, spatialContext, effectiveTopology);
+        var noise3D = new TerrainNoise3D(seed, metrics);
         var minDimension = Math.Max(1, Math.Min(mask.Width, mask.Height));
+
+        var distanceToLandKm = crustalArchitecture is not null
+            ? crustalArchitecture.DistanceToLandKmSpan.ToArray()
+            : metrics.ComputeDistanceKm(mask, sourceIsLand: true);
+        var distanceToWaterKm = crustalArchitecture is not null
+            ? crustalArchitecture.DistanceToWaterKmSpan.ToArray()
+            : metrics.ComputeDistanceKm(mask, sourceIsLand: false);
+
         return new ElevationInput(
             mask,
             crustFields,
@@ -49,13 +72,21 @@ internal sealed record ElevationInput(
             waterBodyTopology,
             options,
             mask.Width * mask.Height,
-            ElevationGridMath.ComputeDistance(mask, sourceIsLand: true, topology),
-            ElevationGridMath.ComputeDistance(mask, sourceIsLand: false, topology),
-            ElevationGridMath.BuildLandEnclosureField(mask, topology),
+            ElevationGridMath.ComputeDistance(mask, sourceIsLand: true, effectiveTopology),
+            ElevationGridMath.ComputeDistance(mask, sourceIsLand: false, effectiveTopology),
+            distanceToLandKm,
+            distanceToWaterKm,
+            ElevationGridMath.BuildLandEnclosureField(mask, effectiveTopology),
             plateDomains.Domains.ToDictionary(d => d.Id.Value),
             Math.Max(2.0, minDimension * 0.035 * options.ShelfWidthFactor),
             Math.Max(4.0, minDimension * 0.16),
             Math.Max(5.0, minDimension * 0.24),
-            topology);
+            effectiveTopology,
+            metrics,
+            noise3D,
+            crustalArchitecture,
+            tectonicHistory,
+            sedimentaryBasins,
+            spatialContext);
     }
 }

@@ -23,6 +23,10 @@ public sealed class ElevationGenerationOptions
     public double SmallIslandReliefFactor { get; init; } = 0.55;
     /// <summary>Strength of rift graben subsidence and shoulder uplift (&gt;= 0, default: <c>0.5</c>).</summary>
     public double RiftInfluence { get; init; } = 0.5;
+    /// <summary>Prominence multiplier for high orogenic and flood-basalt trap plateaus (&gt;= 0, default: <c>1.0</c>).</summary>
+    public double PlateauInfluence { get; init; } = 1.0;
+    /// <summary>Relief multiplier for eroded pre-Alpine ancient fold belts (&gt;= 0, default: <c>1.0</c>).</summary>
+    public double AncientOrogenReliefFactor { get; init; } = 1.0;
     /// <summary>Whether to synthesize additional small inland lakes in depressions (default: <see langword="false"/>).</summary>
     public bool GenerateSmallLakes { get; init; } = false;
     /// <summary>Multiplier controlling the count of generated small lakes (&gt;= 0, default: <c>0.3</c>).</summary>
@@ -43,8 +47,8 @@ public sealed class ElevationGenerationOptions
     public bool AllowLakeDrainage { get; init; } = false;
     /// <summary>Maximum allowed land elevation in meters (&gt; 0, default: <c>8500</c>).</summary>
     public double MaxElevationMeters { get; init; } = 8500;
-    /// <summary>Minimum allowed ocean depth in meters (&lt; 0, default: <c>-7000</c>).</summary>
-    public double MinOceanDepthMeters { get; init; } = -7000;
+    /// <summary>Minimum allowed ocean depth in meters (&lt; 0, default: <c>-9000</c>).</summary>
+    public double MinOceanDepthMeters { get; init; } = -9000;
     /// <summary>Minimum allowed land elevation in meters (&gt;= 0 and &lt;= <see cref="MaxElevationMeters"/>, default: <c>1</c>).</summary>
     public double MinLandElevationMeters { get; init; } = 1;
     /// <summary>Maximum allowed sea/ocean elevation in meters (&lt;= 0 and &gt;= <see cref="MinOceanDepthMeters"/>, default: <c>-1</c>).</summary>
@@ -95,6 +99,8 @@ public sealed class ElevationGenerationOptions
         if (VolcanismInfluence < 0) throw new ArgumentOutOfRangeException(nameof(VolcanismInfluence), "Volcanism influence cannot be negative.");
         if (SmallIslandReliefFactor < 0) throw new ArgumentOutOfRangeException(nameof(SmallIslandReliefFactor), "Small island relief factor cannot be negative.");
         if (RiftInfluence < 0) throw new ArgumentOutOfRangeException(nameof(RiftInfluence), "Rift influence cannot be negative.");
+        if (PlateauInfluence < 0) throw new ArgumentOutOfRangeException(nameof(PlateauInfluence), "Plateau influence cannot be negative.");
+        if (AncientOrogenReliefFactor < 0) throw new ArgumentOutOfRangeException(nameof(AncientOrogenReliefFactor), "Ancient orogen relief factor cannot be negative.");
         if (SmallLakeCountMultiplier < 0) throw new ArgumentOutOfRangeException(nameof(SmallLakeCountMultiplier), "Small lake count multiplier cannot be negative.");
         if (SmallLakeScatterMultiplier < 0) throw new ArgumentOutOfRangeException(nameof(SmallLakeScatterMultiplier), "Small lake scatter multiplier cannot be negative.");
         if (SmallLakeSizeMultiplier <= 0) throw new ArgumentOutOfRangeException(nameof(SmallLakeSizeMultiplier), "Small lake size multiplier must be greater than zero.");
