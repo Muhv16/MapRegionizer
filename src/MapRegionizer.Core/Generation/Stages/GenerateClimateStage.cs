@@ -15,6 +15,8 @@ public sealed class GenerateClimateStage : IMapGenerationStage, ISpatialBoundary
     public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey>
     {
         MapDataKeys.Mask,
+        MapDataKeys.CrustFields,
+        MapDataKeys.SedimentaryBasins,
         MapDataKeys.Elevation,
         MapDataKeys.WaterSurfaces,
         MapDataKeys.WaterBodyTopology,
@@ -52,6 +54,8 @@ public sealed class GenerateClimateStage : IMapGenerationStage, ISpatialBoundary
             context.Options.Climate,
             context.ClimateWorldContext?.Boundary ?? context.ClimateBoundary,
             context.WorldOriginX,
-            context.WorldOriginY);
+            context.WorldOriginY,
+            context.CrustFields,
+            context.SedimentaryBasins);
     }
 }

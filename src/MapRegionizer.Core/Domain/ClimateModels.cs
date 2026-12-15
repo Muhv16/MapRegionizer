@@ -26,11 +26,19 @@ public sealed class ClimateMap
     private readonly double[] _agriculturalPotential;
     private readonly byte[] _climateClasses;
     private readonly byte[] _biomes;
+    private readonly double[]? _chemicalWeathering;
+    private readonly double[]? _evaporitePotential;
+    private readonly double[]? _coastalUpwelling;
 
     /// <summary>Grid width in cells.</summary>
     public int Width { get; }
     /// <summary>Grid height in cells.</summary>
     public int Height { get; }
+    /// <summary>Whether optional ore-forming climate diagnostic indices (weathering, evaporites, upwelling) are populated.</summary>
+    public bool HasOreFormingIndices =>
+        _chemicalWeathering is not null ||
+        _evaporitePotential is not null ||
+        _coastalUpwelling is not null;
 
     /// <summary>Initializes a new <see cref="ClimateMap"/> from row-major arrays of length <c>width * height</c>.</summary>
     public ClimateMap(
@@ -55,7 +63,10 @@ public sealed class ClimateMap
         double[] habitability,
         double[] agriculturalPotential,
         byte[] climateClasses,
-        byte[] biomes)
+        byte[] biomes,
+        double[]? chemicalWeathering = null,
+        double[]? evaporitePotential = null,
+        double[]? coastalUpwelling = null)
     {
         var expectedLength = width * height;
         ValidateLength(latitudeNorm, expectedLength, nameof(latitudeNorm));
@@ -78,6 +89,12 @@ public sealed class ClimateMap
         ValidateLength(agriculturalPotential, expectedLength, nameof(agriculturalPotential));
         ValidateLength(climateClasses, expectedLength, nameof(climateClasses));
         ValidateLength(biomes, expectedLength, nameof(biomes));
+        if (chemicalWeathering is not null)
+            ValidateLength(chemicalWeathering, expectedLength, nameof(chemicalWeathering));
+        if (evaporitePotential is not null)
+            ValidateLength(evaporitePotential, expectedLength, nameof(evaporitePotential));
+        if (coastalUpwelling is not null)
+            ValidateLength(coastalUpwelling, expectedLength, nameof(coastalUpwelling));
 
         Width = width;
         Height = height;
@@ -101,6 +118,9 @@ public sealed class ClimateMap
         _agriculturalPotential = agriculturalPotential;
         _climateClasses = climateClasses;
         _biomes = biomes;
+        _chemicalWeathering = chemicalWeathering;
+        _evaporitePotential = evaporitePotential;
+        _coastalUpwelling = coastalUpwelling;
     }
 
     /// <summary>Returns normalized absolute latitude in <c>[0, 1]</c> (0 = equator, 1 = pole) at <c>(x, y)</c>.</summary>
@@ -163,6 +183,24 @@ public sealed class ClimateMap
     /// <summary>Returns the ecological <see cref="BiomeKind"/> at <c>(x, y)</c>.</summary>
     public BiomeKind GetBiome(int x, int y) => (BiomeKind)_biomes[y * Width + x];
 
+    /// <summary>Returns normalized chemical weathering / lateritization index (bauxite Al, lateritic Ni-Co, kaolin) in <c>[0, 1]</c> at <c>(x, y)</c> (<c>0</c> if unavailable).</summary>
+    public double GetChemicalWeathering(int x, int y) => _chemicalWeathering is null ? 0.0 : _chemicalWeathering[y * Width + x];
+
+    /// <summary>Returns normalized chemical weathering / lateritization index in <c>[0, 1]</c> at <paramref name="point"/> (<c>0</c> if unavailable).</summary>
+    public double GetChemicalWeathering(GridPoint point) => GetChemicalWeathering(point.X, point.Y);
+
+    /// <summary>Returns normalized evaporite accumulation potential (Li-brines, B, K, Na, gypsum) in <c>[0, 1]</c> at <c>(x, y)</c> (<c>0</c> if unavailable).</summary>
+    public double GetEvaporitePotential(int x, int y) => _evaporitePotential is null ? 0.0 : _evaporitePotential[y * Width + x];
+
+    /// <summary>Returns normalized evaporite accumulation potential in <c>[0, 1]</c> at <paramref name="point"/> (<c>0</c> if unavailable).</summary>
+    public double GetEvaporitePotential(GridPoint point) => GetEvaporitePotential(point.X, point.Y);
+
+    /// <summary>Returns normalized coastal Ekman upwelling / marine phosphorite potential in <c>[0, 1]</c> at <c>(x, y)</c> (<c>0</c> if unavailable).</summary>
+    public double GetCoastalUpwelling(int x, int y) => _coastalUpwelling is null ? 0.0 : _coastalUpwelling[y * Width + x];
+
+    /// <summary>Returns normalized coastal Ekman upwelling / marine phosphorite potential in <c>[0, 1]</c> at <paramref name="point"/> (<c>0</c> if unavailable).</summary>
+    public double GetCoastalUpwelling(GridPoint point) => GetCoastalUpwelling(point.X, point.Y);
+
     /// <summary>Row-major span of normalized latitudes.</summary>
     public ReadOnlySpan<double> LatitudeNormSpan => _latitudeNorm;
     /// <summary>Row-major span of mean annual temperatures (°C).</summary>
@@ -203,6 +241,12 @@ public sealed class ClimateMap
     public ReadOnlySpan<byte> ClimateClassSpan => _climateClasses;
     /// <summary>Row-major span of raw <see cref="BiomeKind"/> byte values.</summary>
     public ReadOnlySpan<byte> BiomeSpan => _biomes;
+    /// <summary>Optional row-major span of normalized chemical weathering values in <c>[0, 1]</c> (empty if unavailable).</summary>
+    public ReadOnlySpan<double> ChemicalWeatheringSpan => _chemicalWeathering;
+    /// <summary>Optional row-major span of normalized evaporite potential values in <c>[0, 1]</c> (empty if unavailable).</summary>
+    public ReadOnlySpan<double> EvaporitePotentialSpan => _evaporitePotential;
+    /// <summary>Optional row-major span of normalized coastal upwelling values in <c>[0, 1]</c> (empty if unavailable).</summary>
+    public ReadOnlySpan<double> CoastalUpwellingSpan => _coastalUpwelling;
 
     private static void ValidateLength<T>(T[] array, int expectedLength, string parameterName)
     {

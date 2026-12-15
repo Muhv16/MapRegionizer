@@ -199,6 +199,8 @@ public sealed class ClimateGenerator
     /// <param name="boundaryContext">Optional boundary provider supplying upwind moisture, elevation, and water influence for regional windows.</param>
     /// <param name="worldOriginX">World-grid X origin of the window passed to <paramref name="boundaryContext"/>.</param>
     /// <param name="worldOriginY">World-grid Y origin of the window passed to <paramref name="boundaryContext"/>.</param>
+    /// <param name="crustFields">Optional tectonic crust/province/magmatism field map used for ore-forming indices and volcanic badlands.</param>
+    /// <param name="sedimentaryBasins">Optional genetic sedimentary basin map used for evaporite basin trapping and salt flats.</param>
     /// <returns>The generated <see cref="ClimateMap"/>.</returns>
     public ClimateMap Generate(
         MapMask mask,
@@ -210,7 +212,9 @@ public sealed class ClimateGenerator
         ClimateGenerationOptions options,
         IClimateBoundaryContext? boundaryContext = null,
         int worldOriginX = 0,
-        int worldOriginY = 0)
+        int worldOriginY = 0,
+        CrustFieldMap? crustFields = null,
+        SedimentaryBasinMap? sedimentaryBasins = null)
     {
         ArgumentNullException.ThrowIfNull(mask);
         ArgumentNullException.ThrowIfNull(elevation);
@@ -362,6 +366,40 @@ public sealed class ClimateGenerator
             options,
             scales);
 
+        BuildIceScoreField(
+            elevation,
+            water,
+            summerTemperature,
+            precipitation,
+            snowOverlay,
+            iceScore,
+            options);
+
+        var oreIndices = ClimateOreIndicesBuilder.Build(
+            mask,
+            elevation,
+            waterBodyTopology,
+            hydrology,
+            water,
+            meanAnnualTemperature,
+            summerTemperature,
+            winterTemperature,
+            precipitation,
+            moisture,
+            rainShadow,
+            monsoonInfluence,
+            riverInfluence,
+            wetlandInfluence,
+            iceScore,
+            distanceToCoastKm,
+            signedLatitudes,
+            metrics,
+            leftX,
+            rightX,
+            scales.PlanetLengthScale,
+            crustFields,
+            sedimentaryBasins);
+
         ClassifyClimate(
             elevation,
             water,
@@ -379,6 +417,9 @@ public sealed class ClimateGenerator
             biomeMoisture,
             monsoonInfluence,
             iceScore,
+            oreIndices,
+            crustFields,
+            sedimentaryBasins,
             habitability,
             agriculturalPotential,
             climateClasses,
@@ -407,7 +448,10 @@ public sealed class ClimateGenerator
             habitability,
             agriculturalPotential,
             climateClasses,
-            biomes);
+            biomes,
+            oreIndices.ChemicalWeathering,
+            oreIndices.EvaporitePotential,
+            oreIndices.CoastalUpwelling);
     }
 
     private static double[] BuildSignedLatitudes(MapSpatialContext spatialContext, int rowCount, out double[] latitudeNormByRow)
@@ -1669,6 +1713,42 @@ public sealed class ClimateGenerator
         }
     }
 
+    private static void BuildIceScoreField(
+        ElevationMap elevation,
+        bool[] water,
+        double[] summerTemperature,
+        double[] precipitation,
+        double[] snowOverlay,
+        double[] iceScore,
+        ClimateGenerationOptions options)
+    {
+        var width = elevation.Width;
+        var height = elevation.Height;
+        for (var y = 0; y < height; y++)
+        {
+            var row = y * width;
+            for (var x = 0; x < width; x++)
+            {
+                var index = row + x;
+                if (water[index])
+                    continue;
+
+                var summer = summerTemperature[index];
+                var rain = precipitation[index];
+                var terrain = elevation.GetTerrainClass(x, y);
+                var coldness = Math.Clamp((options.SnowMeltThresholdCelsius - summer) / 14.0, 0.0, 1.0);
+                var snowAvailability = Math.Clamp(rain / options.SnowPrecipitationScale, 0.0, 1.0);
+                var localIce = Math.Max(coldness * (0.28 + snowAvailability * 0.72), snowOverlay[index] * 0.72);
+                if (terrain == TerrainClassKind.Mountain && summer < options.SnowMeltThresholdCelsius + 2.5)
+                    localIce = Math.Max(localIce, Math.Clamp((options.SnowMeltThresholdCelsius + 2.5 - summer) / 9.5 * (0.22 + snowAvailability * 0.78), 0.0, 1.0));
+                if (terrain is TerrainClassKind.DesertPlateauCandidate or TerrainClassKind.DryBasin && rain < options.SnowPrecipitationScale * 0.35)
+                    localIce *= 0.55;
+
+                iceScore[index] = Math.Clamp(localIce, 0.0, 1.0);
+            }
+        }
+    }
+
     private static void ClassifyClimate(
         ElevationMap elevation,
         bool[] water,
@@ -1686,6 +1766,9 @@ public sealed class ClimateGenerator
         double[] biomeMoisture,
         double[] monsoonInfluence,
         double[] iceScore,
+        ClimateOreIndicesResult oreIndices,
+        CrustFieldMap? crustFields,
+        SedimentaryBasinMap? sedimentaryBasins,
         double[] habitability,
         double[] agriculturalPotential,
         byte[] climateClasses,
@@ -1694,6 +1777,10 @@ public sealed class ClimateGenerator
     {
         var width = elevation.Width;
         var height = elevation.Height;
+        var evaporitePotential = oreIndices.EvaporitePotential;
+        var landSlopeMPerKm = oreIndices.LandSlopeMPerKm;
+        var isEndorheicLand = oreIndices.IsEndorheicLand;
+
         for (var y = 0; y < height; y++)
         {
             var row = y * width;
@@ -1717,15 +1804,7 @@ public sealed class ClimateGenerator
                 var rain = precipitation[index];
                 var elevationMeters = elevation.GetElevation(x, y);
                 var terrain = elevation.GetTerrainClass(x, y);
-                var coldness = Math.Clamp((options.SnowMeltThresholdCelsius - summer) / 14.0, 0.0, 1.0);
-                var snowAvailability = Math.Clamp(rain / options.SnowPrecipitationScale, 0.0, 1.0);
-                var localIce = Math.Max(coldness * (0.28 + snowAvailability * 0.72), snowOverlay[index] * 0.72);
-                if (terrain == TerrainClassKind.Mountain && summer < options.SnowMeltThresholdCelsius + 2.5)
-                    localIce = Math.Max(localIce, Math.Clamp((options.SnowMeltThresholdCelsius + 2.5 - summer) / 9.5 * (0.22 + snowAvailability * 0.78), 0.0, 1.0));
-                if (terrain is TerrainClassKind.DesertPlateauCandidate or TerrainClassKind.DryBasin && rain < options.SnowPrecipitationScale * 0.35)
-                    localIce *= 0.55;
-
-                iceScore[index] = Math.Clamp(localIce, 0.0, 1.0);
+                var localIce = iceScore[index];
                 var (climateClass, biome) = ClassifyCell(
                     meanTemp,
                     summer,
@@ -1746,6 +1825,61 @@ public sealed class ClimateGenerator
                 else if (snowOverlay[index] > 0.65 && mountainOverlay[index] > 0.42)
                     biome = BiomeKind.SnowyMountain;
 
+                // Activate SaltFlat on the floor of strongly evaporitic arid endorheic basins and
+                // hyper-arid tectonic playas (including high-altitude Andean/Qaidam salars).
+                var evap = evaporitePotential[index];
+                var slopeMPerKm = landSlopeMPerKm[index];
+                var sedKind = sedimentaryBasins?.GetBasinKind(x, y) ?? SedimentaryBasinKind.None;
+                var isProtectedWetOrIce = biome is BiomeKind.IceSheet or BiomeKind.SnowyMountain or BiomeKind.Mangrove or BiomeKind.Marsh or BiomeKind.Floodplain;
+                if (!isProtectedWetOrIce && localIce < 0.22 && evap >= 0.58)
+                {
+                    var isEndorheicSalar = isEndorheicLand[index] &&
+                                           evap >= 0.60 &&
+                                           slopeMPerKm < 2.8 &&
+                                           wetness < 0.26;
+                    var isAridTectonicPlaya = evap >= 0.66 &&
+                                              slopeMPerKm < 1.8 &&
+                                              wetness < 0.20 &&
+                                              (terrain == TerrainClassKind.DryBasin ||
+                                               sedKind is SedimentaryBasinKind.Intermontane or SedimentaryBasinKind.RiftGraben);
+                    if (isEndorheicSalar || isAridTectonicPlaya)
+                    {
+                        biome = BiomeKind.SaltFlat;
+                        climateClass = meanTemp >= 17.0 ? ClimateClassKind.HotArid : ClimateClassKind.SemiArid;
+                    }
+                }
+
+                // Activate VolcanicBadlands on young active magmatic centers (arcs, rifts, hotspots, young traps)
+                // in arid, cold, or high-altitude barren settings where dense forest does not cover lava fields.
+                if (!isProtectedWetOrIce && biome != BiomeKind.SaltFlat && localIce < 0.38 && wetlandInfluence[index] < 0.35 && riverInfluence[index] < 0.55)
+                {
+                    var isYoungVolcanic = false;
+                    if (crustFields is not null)
+                    {
+                        var magKind = crustFields.GetMagmatismKind(x, y);
+                        var magInt = crustFields.GetMagmatismIntensity(x, y);
+                        var volcAge = crustFields.GetLastVolcanismAge(x, y);
+                        var isVolcanicStyle = magKind is MagmatismKind.CalcAlkalineArc or
+                            MagmatismKind.OceanHotspot or
+                            MagmatismKind.TholeiiticRift or
+                            MagmatismKind.FloodBasaltLip;
+                        isYoungVolcanic = isVolcanicStyle &&
+                                          magInt >= 0.45 &&
+                                          double.IsFinite(volcAge) &&
+                                          volcAge <= 32.0;
+                    }
+
+                    if (isYoungVolcanic)
+                    {
+                        var isBarrenEnough = wetness < 0.24 ||
+                                             (wetness < 0.35 && (elevationMeters >= 450.0 || elevation.GetRoughness(x, y) >= 0.45)) ||
+                                             (summer < 10.5 && wetness < 0.48) ||
+                                             (elevationMeters >= 2100.0 && wetness < 0.44);
+                        if (isBarrenEnough)
+                            biome = BiomeKind.VolcanicBadlands;
+                    }
+                }
+
                 climateClasses[index] = (byte)climateClass;
                 biomes[index] = (byte)biome;
 
@@ -1754,11 +1888,11 @@ public sealed class ClimateGenerator
                 var elevationPenalty = Math.Clamp((elevationMeters - 1800.0) / 2800.0, 0.0, 1.0);
                 var icePenalty = Math.Clamp(localIce * 1.2, 0.0, 1.0);
                 var riverBonus = riverInfluence[index] * 0.22;
-                habitability[index] = Math.Clamp(temperatureComfort * 0.48 + moistureComfort * 0.38 + riverBonus - elevationPenalty * 0.28 - icePenalty * 0.55, 0.0, 1.0);
+                var localHabitability = Math.Clamp(temperatureComfort * 0.48 + moistureComfort * 0.38 + riverBonus - elevationPenalty * 0.28 - icePenalty * 0.55, 0.0, 1.0);
 
                 var agricultureTemp = 1.0 - Math.Clamp(Math.Abs(meanTemp - 18.0) / 24.0, 0.0, 1.0);
                 var agricultureWetness = wetness < 0.36 ? wetness / 0.36 : 1.0 - Math.Clamp((wetness - 0.78) / 0.22, 0.0, 1.0) * 0.28;
-                agriculturalPotential[index] = Math.Clamp(
+                var localAgriculture = Math.Clamp(
                     agricultureTemp * 0.36 +
                     agricultureWetness * 0.46 +
                     riverInfluence[index] * options.RiverAgricultureBonus -
@@ -1766,6 +1900,20 @@ public sealed class ClimateGenerator
                     icePenalty * 0.72,
                     0.0,
                     1.0);
+
+                if (biome == BiomeKind.SaltFlat)
+                {
+                    localHabitability *= 0.45;
+                    localAgriculture *= 0.25;
+                }
+                else if (biome == BiomeKind.VolcanicBadlands)
+                {
+                    localHabitability *= 0.55;
+                    localAgriculture *= 0.35;
+                }
+
+                habitability[index] = localHabitability;
+                agriculturalPotential[index] = localAgriculture;
             }
         }
 
@@ -1991,7 +2139,7 @@ public sealed class ClimateGenerator
         foreach (var candidate in candidates)
         {
             var currentBiome = (BiomeKind)biomes[candidate.Index];
-            if (currentBiome is BiomeKind.Ocean or BiomeKind.IceSheet or BiomeKind.SnowyMountain)
+            if (currentBiome is BiomeKind.Ocean or BiomeKind.IceSheet or BiomeKind.SnowyMountain or BiomeKind.SaltFlat or BiomeKind.VolcanicBadlands)
                 continue;
 
             biomes[candidate.Index] = (byte)chooseBiome(candidate.Index);

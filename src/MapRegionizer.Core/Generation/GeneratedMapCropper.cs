@@ -165,6 +165,7 @@ internal static class GeneratedMapCropper
         if (source is null)
             return null;
         var arrays = CropOffsets(source.Width, source.Height, context, requested);
+        var expectedSourceLength = source.Width * source.Height;
         return new ClimateMap(
             requested.Width, requested.Height,
             Crop(source.LatitudeNormSpan, source.Width, arrays),
@@ -186,7 +187,10 @@ internal static class GeneratedMapCropper
             Crop(source.HabitabilitySpan, source.Width, arrays),
             Crop(source.AgriculturalPotentialSpan, source.Width, arrays),
             Crop(source.ClimateClassSpan, source.Width, arrays),
-            Crop(source.BiomeSpan, source.Width, arrays));
+            Crop(source.BiomeSpan, source.Width, arrays),
+            source.ChemicalWeatheringSpan.Length == expectedSourceLength ? Crop(source.ChemicalWeatheringSpan, source.Width, arrays) : null,
+            source.EvaporitePotentialSpan.Length == expectedSourceLength ? Crop(source.EvaporitePotentialSpan, source.Width, arrays) : null,
+            source.CoastalUpwellingSpan.Length == expectedSourceLength ? Crop(source.CoastalUpwellingSpan, source.Width, arrays) : null);
     }
 
     private static HydrologyMap? CropHydrology(HydrologyMap? source, MapGenerationContext context, RequestedDomain requested)

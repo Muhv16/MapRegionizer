@@ -12,7 +12,7 @@ Elevation
  -> Climate (full climate with river corridors, wetlands, biomes)
 ```
 
-`GenerateClimateStage` depends on final terrain, water-body classification, water-surface metadata, and hydrology. It produces `ClimateMap`, which is exposed on `GeneratedMap.Climate` and `MapGenerationSession.Climate`. Before `GenerateClimateStage`, `GenerateHydrologyStage` invokes `ClimateGenerator.EstimatePreHydrologyClimate` (without river-corridor feedback) so river runoff, arid evaporation loss, lake outlets, and endorheic basins align with the world's physical precipitation, wind belts, and rain shadows.
+`GenerateClimateStage` depends on final terrain, water-body classification, water-surface metadata, hydrology, and tectonic crust/sedimentary basin layers (`CrustFields`, `SedimentaryBasins`, optional in standalone `ClimateGenerator.Generate(...)` calls). It produces `ClimateMap`, which is exposed on `GeneratedMap.Climate` and `MapGenerationSession.Climate`. Before `GenerateClimateStage`, `GenerateHydrologyStage` invokes `ClimateGenerator.EstimatePreHydrologyClimate` (without river-corridor feedback) so river runoff, arid evaporation loss, lake outlets, and endorheic basins align with the world's physical precipitation, wind belts, and rain shadows.
 
 ## Domain Model
 
@@ -38,6 +38,12 @@ Derived fields:
 - `MonsoonInfluence`
 - `IceScore`
 - `LatitudeNorm`
+
+Optional ore-forming climate diagnostic indices (`HasOreFormingIndices`, normalized to `[0, 1]`, returning `0.0` / empty spans when constructed without them, preserved across regional cropping):
+
+- `ChemicalWeathering` — tropical/subtropical lateritization and bauxite/lateritic Ni–Co weathering intensity on ice-free, warm, humid/monsoonal, low-gradient land (`m/km` physical slope stability, gently boosted on stable shields, LIPs, and ophiolites, damped in anoxic wetlands and steep mountains).
+- `EvaporitePotential` — continental and coastal sabkha evaporite accumulation (Li-brines, B, K potash, Na halite, gypsum) combining physical aridity (warmth, rain shadow, low physical precipitation/moisture) with hydrological closure (`Hydrology.Basins` endorheic dry sinks and closed lakes/inland seas), structural depressions (`Intermontane`, `RiftGraben`, `DryBasin`), and hyper-arid warm coastal sabkhas.
+- `CoastalUpwelling` — subtropical/tropical western-margin Ekman upwelling (`|lat| ~ 8°–38°`, oceanic shelf and upper slope `-10..-850 m` with land within `~150–460 km` east and open ocean west) identifying marine shelf phosphorite belts and nutrient-rich coasts.
 
 `LatitudeNorm` is derived from `MapSpatialContext.GridToGeographic` at each
 cell center, so it follows the configured `MapSpatialOptions.Coverage` rather
@@ -218,6 +224,11 @@ This allows:
 Habitability and agriculture are normalized `0..1` fields. Habitability favors moderate temperature, moderate moisture, rivers, and lower elevations. Agriculture favors warm temperatures, sufficient but not excessive moisture, and river corridors more strongly than biome moisture.
 
 `Moisture` remains the physical moisture field. `BiomeMoisture` is a presentation/classification field that applies a softened, aridity-gated land band normalization (`<= 32%` blend) plus coastal, windward, and river-valley adjustments so globally arid worlds stay visibly arid while preserving biome contrast. Snow overlays and mountain ice require both cold summers and snowfall supply, allowing dry high plateaus (Tibet/Altiplano analogs) to classify as `ColdDesert`, `Steppe`, or `AlpineTundra` rather than solid glaciers.
+
+Special geological/arid biomes are activated directly from physical climate and tectonic fields (and protected from soft-target overwrites):
+
+- `SaltFlat` is assigned on low-gradient arid endorheic basin floors and hyper-arid `DryBasin` / `Intermontane` / `RiftGraben` playas with high `EvaporitePotential` (including cool high-altitude salars such as Salar de Uyuni), reducing local habitability and agricultural potential.
+- `VolcanicBadlands` is assigned on young active volcanic centers (`CrustFields` arc, hotspot, rift, or young flood-basalt magmatism with `LastVolcanismAge <= 32 Ma` and strong intensity) in arid, cold, or high-altitude barren settings where dense vegetation does not blanket fresh lava fields.
 
 Overlay fields are not base biomes:
 
