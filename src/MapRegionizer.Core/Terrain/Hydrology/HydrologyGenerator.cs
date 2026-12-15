@@ -72,9 +72,15 @@ internal sealed class HydrologyGenerator
         int worldOriginX = 0,
         int worldOriginY = 0,
         ClimateRunoffEstimate? climate = null,
-        MaritimeZoneMap? maritimeZones = null)
+        MaritimeZoneMap? maritimeZones = null,
+        CrustFieldMap? crustFields = null,
+        SedimentaryBasinMap? sedimentaryBasins = null,
+        OrogenProvinceMap? orogenProvinces = null,
+        RiftProvinceMap? riftProvinces = null,
+        TectonicHistory? tectonicHistory = null)
     {
         ArgumentNullException.ThrowIfNull(spatialContext);
+        var fastGrid = HydrologyFastGrid.Create(mask, waterBodyTopology, generatedLakes, spatialContext, spatialContext.GridTopology);
         var context = new HydrologyGenerationContext(
             mask,
             elevation,
@@ -89,7 +95,14 @@ internal sealed class HydrologyGenerator
             worldOriginY,
             climate,
             maritimeZones,
-            spatialContext);
+            spatialContext,
+            crustFields,
+            sedimentaryBasins,
+            orogenProvinces,
+            riftProvinces,
+            tectonicHistory,
+            fastGrid);
+
         var lakes = new LakeConnector(_seed);
         var erosion = new FluvialErosionSolver(_seed);
         var basins = new BasinDelineator();
@@ -97,19 +110,19 @@ internal sealed class HydrologyGenerator
 
         var initialHydroSurface = HydrologyMapAssembler.BuildHydroSurface(context.Mask, context.Elevation, context.Topology, context.GeneratedLakes);
         var lakeIds = HydrologyMapAssembler.BuildLakeIdRaster(context.Mask, context.Topology, context.GeneratedLakes);
-        var landComponents = HydrologyMapAssembler.BuildLandComponents(context.Mask, context.GeneratedLakes, context.GridTopology);
+        var landComponents = HydrologyMapAssembler.BuildLandComponents(context.Mask, context.GeneratedLakes, context.GridTopology, fastGrid);
         var lakeCells = LakeConnector.BuildLakeCells(context.Width, context.Height, lakeIds, context.WaterSurfaces);
         var outlets = lakes.BuildLakeOutlets(context.Mask, context.Elevation, context.Topology, context.WaterSurfaces, lakeCells, context.Options, context.GridTopology, climate);
         var lakeNext = LakeConnector.BuildLakeRouting(context.Width, context.Height, lakeCells, outlets, context.GridTopology);
-        var localRunoff = FlowAccumulationSolver.BuildLocalRunoff(context.Mask, context.Elevation, context.Topology, context.GeneratedLakes, climate);
-        var transmissionRetention = FlowAccumulationSolver.BuildTransmissionRetention(context.Mask, lakeIds, climate);
+        var localRunoff = FlowAccumulationSolver.BuildLocalRunoff(context.Mask, context.Elevation, context.Topology, context.GeneratedLakes, climate, fastGrid);
+        var transmissionRetention = FlowAccumulationSolver.BuildTransmissionRetention(context.Mask, lakeIds, climate, fastGrid);
 
-        // Identify genuine arid/dry-basin endorheic sinks before Priority-Flood;
-        // all other depressions are breached cleanly in O(N log N) by Priority-Flood.
+        // Identify genuine arid/dry-basin endorheic sinks (favoring arid intermontane, rift-graben,
+        // and intracratonic sag basins) before Priority-Flood; all other depressions are breached in O(N log N).
         var endorheicSinks = erosion.FindEndorheicDrySinks(context, initialHydroSurface, lakeIds);
 
         // Coupled Priority-Flood + implicit Braun-Willett Stream Power fluvial erosion
-        // builds dendritic valleys and a guaranteed-acyclic flow graph.
+        // guided by tectonic bedrock erodibility builds dendritic valleys and a guaranteed-acyclic flow graph.
         var erosionResult = erosion.Simulate(
             context,
             initialHydroSurface,
@@ -155,7 +168,7 @@ internal sealed class HydrologyGenerator
         var acc = erosionResult.Accumulation;
 
         carvedElevation = options.AllowRiverCarving
-            ? FluvialErosionSolver.BuildCarvedElevation(context.Elevation, context.Mask, hydroSurface, lakeIds)
+            ? FluvialErosionSolver.BuildCarvedElevation(context.Elevation, context.Mask, hydroSurface, lakeIds, fastGrid.IsLand)
             : null;
         var effectiveElevation = carvedElevation ?? context.Elevation;
         var effectiveContext = carvedElevation is null ? context : context with { Elevation = effectiveElevation };
@@ -170,10 +183,20 @@ internal sealed class HydrologyGenerator
 
         var w = effectiveContext.Width;
         var h = effectiveContext.Height;
-        var upCache = BuildUpstreamLists(flowDir, w, h, effectiveContext.GridTopology);
+        var upCache = BuildUpstreamAdjacency(flowDir, w, h, fastGrid);
+        var physicalDischarge = ComputePhysicalDischargeM3PerSec(effectiveContext, flowDir, localRunoff, transmissionRetention, incomingBoundaryRunoff);
 
-        // Natural physical channel-initiation thresholding with hysteresis headwater tracing + leaf-twig pruning.
-        var riverCells = rivers.SelectRiverCells(effectiveContext, hydroSurface, acc, flowDir, basinState.BasinIds, allowedRiverBasins, lakeIds, landComponents, upCache);
+        // Resolution-invariant physical discharge thresholding (m^3/s) with hysteresis headwater tracing & km-scale twig pruning.
+        var riverCells = rivers.SelectRiverCells(
+            effectiveContext,
+            hydroSurface,
+            physicalDischarge,
+            flowDir,
+            basinState.BasinIds,
+            allowedRiverBasins,
+            lakeIds,
+            landComponents,
+            upCache);
 
         var riverTopology = rivers.BuildTopology(flowDir, riverCells, lakeIds, w, h);
         RiverTopologyPlanarityResolver.ResolveCrossingEdges(riverTopology, effectiveContext.Mask, effectiveContext.Elevation, effectiveHydroSurface, acc, basinState.BasinIds, lakeIds);
@@ -233,7 +256,11 @@ internal sealed class HydrologyGenerator
         if (context.Boundary is null || context.Boundary is IsolatedHydrologyBoundaryContext)
             return null;
 
+        var fastGrid = context.GetFastGrid();
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
         double[]? boundaryInjections = null;
+
         for (var y = 0; y < context.Height; y++)
         {
             for (var x = 0; x < context.Width; x++)
@@ -257,7 +284,7 @@ internal sealed class HydrologyGenerator
                 while (remaining > 0 && visited.Add(current))
                 {
                     accumulation[current] += remaining;
-                    var next = HydrologyGridMath.DownstreamIndex(current, flowDirections[current], context.GridTopology);
+                    var next = HydrologyGridMath.DownstreamIndexFast(current, flowDirections[current], context.Width, context.Height, leftX, rightX);
                     if (next < 0 || next == current)
                         break;
                     remaining *= Math.Min(0.995, transmissionRetention[current]);

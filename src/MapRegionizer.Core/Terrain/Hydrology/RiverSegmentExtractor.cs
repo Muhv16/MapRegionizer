@@ -222,6 +222,13 @@ internal sealed class RiverSegmentExtractor
         var maxDischarge = Math.Max(1.0, accepted.Max(r => r.Discharge));
         var maxLength = Math.Max(1, accepted.Max(r => r.Cells.Count));
         var shortLimit = Math.Clamp((int)Math.Round(Math.Sqrt(width * height) / 34.0), 5, 8);
+        var metrics = spatialContext is not null ? TerrainSpatialMetrics.Create(width, height, spatialContext, gridTopology) : null;
+        var lengthScale = metrics is not null ? Math.Clamp(metrics.PlanetRadiusKm / HydrologySpatialMetrics.DefaultPlanetRadiusKm, 0.25, 2.5) : 1.0;
+        var areaScale = lengthScale * lengthScale;
+        var shortLimitKm = metrics is not null ? 260.0 * lengthScale : 0.0;
+        var majorDischargeFloorQ = metrics is not null
+            ? Math.Max(2200.0 * areaScale, (metrics.TotalAreaKm2 / Math.Max(1, width * height)) * HydrologySpatialMetrics.SpecificRunoffM3PerSecPerKm2 * 12.0)
+            : 0.0;
 
         return normalizedById.Values
             .Select(r =>
@@ -233,14 +240,32 @@ internal sealed class RiverSegmentExtractor
                     Math.Clamp(order / 4.0, 0.0, 1.0) * 0.14,
                     0.0,
                     1.0);
-                var isMajor = r.Discharge >= 180.0 && r.Cells.Count > shortLimit && !(r.MeanSlope > 16.0 && r.Discharge < 240.0) || order >= 3 || rank >= 0.68;
+                var physicalDischarge = physicalDischargeById.GetValueOrDefault(r.Id);
+                bool isMajor;
+                if (metrics is not null && physicalDischarge.HasValue)
+                {
+                    var riverLengthKm = ComputeCellPathLengthKm(r.Cells, metrics);
+                    var meanSlopeMPerKm = riverLengthKm > 1e-3
+                        ? Math.Max(0.0, r.SourceElevationMeters - r.MouthElevationMeters) / riverLengthKm
+                        : 0.0;
+                    isMajor = (physicalDischarge.Value >= majorDischargeFloorQ &&
+                               r.Cells.Count > shortLimit &&
+                               riverLengthKm > shortLimitKm &&
+                               !(meanSlopeMPerKm > 0.50 && physicalDischarge.Value < majorDischargeFloorQ * 1.35)) ||
+                              order >= 3 ||
+                              rank >= 0.68;
+                }
+                else
+                {
+                    isMajor = r.Discharge >= 180.0 && r.Cells.Count > shortLimit && !(r.MeanSlope > 16.0 && r.Discharge < 240.0) || order >= 3 || rank >= 0.68;
+                }
+
                 var sourceElevation = hydroSurface is not null
                     ? SampleHydroElevation(hydroSurface, width, height, r.Source)
                     : r.SourceElevationMeters;
                 var mouthElevation = hydroSurface is not null
                     ? SampleHydroElevation(hydroSurface, width, height, r.Mouth)
                     : r.MouthElevationMeters;
-                var physicalDischarge = physicalDischargeById.GetValueOrDefault(r.Id);
                 var (estimatedWidth, estimatedDepth) = RiverChannelGeometryEstimator.Estimate(
                     r,
                     spatialContext,
@@ -285,12 +310,21 @@ internal sealed class RiverSegmentExtractor
         List<RiverMouth> mouths,
         IReadOnlyList<LakeOutlet> outlets,
         MaritimeZoneMap? maritimeZones = null,
-        HydrologyCatchmentRasters? catchmentRasters = null)
+        HydrologyCatchmentRasters? catchmentRasters = null,
+        HydrologyFastGrid? fastGrid = null)
     {
         var width = mask.Width;
         var height = mask.Height;
-        var upstream = riverTopology.BuildUpstreamLists();
+        var upstream = riverTopology.BuildUpstreamAdjacency();
         var upstreamDepths = riverTopology.BuildLongestUpstreamDepths(upstream);
+        var metrics = fastGrid?.Metrics;
+        var lengthScale = fastGrid?.PlanetLengthScale ?? 1.0;
+        var areaScale = fastGrid?.PlanetAreaScale ?? 1.0;
+        var dynamicShortLimitKm = metrics is not null ? 240.0 * lengthScale : 0.0;
+        var minEndorheicLengthKm = metrics is not null ? 260.0 * lengthScale : 0.0;
+        var shortDischargeFloorQ = metrics is not null
+            ? Math.Max(1150.0 * areaScale, (metrics.TotalAreaKm2 / Math.Max(1, width * height)) * HydrologySpatialMetrics.SpecificRunoffM3PerSecPerKm2 * 6.0)
+            : 0.0;
         var mouthsByTerminal = Enumerable.Range(0, riverTopology.CellsSpan.Length)
             .Where(riverTopology.Contains)
             .Where(i => riverTopology.GetDownstream(i) < 0)
@@ -438,20 +472,40 @@ internal sealed class RiverSegmentExtractor
                 return false;
 
             var preliminarySourceLakeId = ResolveSourceLakeId(source, flowDirections, accumulation, lakeIds, outlets, width, riverTopology.GridTopology);
+            var pathLengthKm = metrics is not null ? ComputeCellPathLengthKm(cells, metrics) : 0.0;
             var minLength = target.Kind == DrainageTargetKind.EndorheicDryBasin ? 8 : 12;
-            if (cells.Count < minLength && target.Kind == DrainageTargetKind.EndorheicDryBasin && !EndsInWater(dryMouthCell, mask, topology, lakeIds))
+            var tooShortEndorheic = metrics is not null
+                ? pathLengthKm < minEndorheicLengthKm
+                : cells.Count < minLength;
+            if (tooShortEndorheic && target.Kind == DrainageTargetKind.EndorheicDryBasin && !EndsInWater(dryMouthCell, mask, topology, lakeIds))
                 return false;
             if (isTributary && cells.Count < 4 && !segmentEndsInWater && !preliminarySourceLakeId.HasValue)
                 return false;
-            if (cells.Count < 3 && segmentEndsInWater && accumulation[mouthIndex] < 60.0 && !preliminarySourceLakeId.HasValue)
+            var mouthPhysicalQ = catchmentRasters?.PhysicalDischargeM3PerSec[mouthIndex];
+            if (cells.Count < 3 && segmentEndsInWater &&
+                (mouthPhysicalQ.HasValue ? mouthPhysicalQ.Value < shortDischargeFloorQ * 0.70 : accumulation[mouthIndex] < 60.0) &&
+                !preliminarySourceLakeId.HasValue)
                 return false;
             if (cells.Count < 3 && !segmentEndsInWater && !segmentEndsInConfluence && !preliminarySourceLakeId.HasValue)
                 return false;
             if (cells.Count <= 2 && Distance(source, segmentOutlet, riverTopology.GridTopology) > 2.25)
                 return false;
             var dynamicShortLimit = Math.Clamp((int)Math.Round(Math.Sqrt(width * height) / 38.0), 4, 8);
-            if (cells.Count <= dynamicShortLimit && accumulation[mouthIndex] < 85.0 && !segmentEndsInConfluence && !preliminarySourceLakeId.HasValue)
-                return false;
+            if (metrics is not null && mouthPhysicalQ.HasValue)
+            {
+                if ((cells.Count <= dynamicShortLimit || pathLengthKm <= dynamicShortLimitKm) &&
+                    mouthPhysicalQ.Value < shortDischargeFloorQ &&
+                    !segmentEndsInConfluence &&
+                    !preliminarySourceLakeId.HasValue)
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                if (cells.Count <= dynamicShortLimit && accumulation[mouthIndex] < 85.0 && !segmentEndsInConfluence && !preliminarySourceLakeId.HasValue)
+                    return false;
+            }
 
             var discharge = accumulation[mouthIndex];
             if (!RiverPathGeometryValidator.IsSimpleCellPath(cells, width, riverTopology.GridTopology))
@@ -462,11 +516,14 @@ internal sealed class RiverSegmentExtractor
 
             source = cells[0];
             dryMouthCell = cells[^1];
-            if (target.Kind == DrainageTargetKind.EndorheicDryBasin && cells.Count < minLength && !EndsInWater(dryMouthCell, mask, topology, lakeIds))
+            var postCleanupTooShortEndorheic = metrics is not null
+                ? ComputeCellPathLengthKm(cells, metrics) < minEndorheicLengthKm
+                : cells.Count < minLength;
+            if (target.Kind == DrainageTargetKind.EndorheicDryBasin && postCleanupTooShortEndorheic && !EndsInWater(dryMouthCell, mask, topology, lakeIds))
                 return false;
 
             var componentId = landComponents.ComponentIds[source.Y * width + source.X];
-            if (!CanAddRiverForComponent(componentId, componentById, componentCounts, options))
+            if (!CanAddRiverForComponent(componentId, componentById, componentCounts, options, areaScale))
                 return false;
 
             var meanSlope = ComputeMeanSlopeFromHydro(hydroSurface, width, cells, terminal, target.Kind);
@@ -1102,7 +1159,7 @@ internal sealed class RiverSegmentExtractor
 
     internal static List<int> BuildMainstemPath(
         int mouthIndex,
-        List<int>[] upstream,
+        UpstreamAdjacency upstream,
         int[] upstreamDepths,
         double[] accumulation,
         int[] cellOwnerRiverId,
@@ -1117,20 +1174,36 @@ internal sealed class RiverSegmentExtractor
         var path = new List<int>();
         var current = mouthIndex;
         var guard = 0;
-        while (current >= 0 && current < upstream.Length && guard++ < upstream.Length)
+        var cellCount = upstream.CellCount;
+        while (current >= 0 && current < cellCount && guard++ < cellCount)
         {
             if (cellOwnerRiverId[current] > 0 && current != mouthIndex)
                 break;
 
             path.Add(current);
-            var next = SelectPrimaryUpstream(
-                upstream[current]
-                    .Where(i => cellOwnerRiverId[i] == 0)
-                    .Where(i => riverTopology.Contains(i) && lakeIds[i] <= 0)
-                    .Where(i => accumulation[i] >= minSourceAccumulation),
-                upstreamDepths,
-                accumulation,
-                preferDepth);
+            var next = -1;
+            var bestPrimary = double.NegativeInfinity;
+            var bestSecondary = double.NegativeInfinity;
+            foreach (var candidate in upstream.GetUpstream(current))
+            {
+                if (cellOwnerRiverId[candidate] != 0 || !riverTopology.Contains(candidate) || lakeIds[candidate] > 0)
+                    continue;
+                if (accumulation[candidate] < minSourceAccumulation)
+                    continue;
+
+                var primary = preferDepth ? upstreamDepths[candidate] : accumulation[candidate];
+                var secondary = preferDepth ? accumulation[candidate] : upstreamDepths[candidate];
+                if (next < 0 ||
+                    primary > bestPrimary ||
+                    (primary == bestPrimary && secondary > bestSecondary) ||
+                    (primary == bestPrimary && secondary == bestSecondary && candidate < next))
+                {
+                    next = candidate;
+                    bestPrimary = primary;
+                    bestSecondary = secondary;
+                }
+            }
+
             if (next < 0)
                 break;
 
@@ -1177,23 +1250,41 @@ internal sealed class RiverSegmentExtractor
         int componentId,
         Dictionary<int, LandComponent> componentById,
         Dictionary<int, int> componentCounts,
-        HydrologyGenerationOptions options)
+        HydrologyGenerationOptions options,
+        double planetAreaScale = 1.0)
     {
         if (componentId <= 0 || !componentById.TryGetValue(componentId, out var component))
             return true;
 
-        var cap = component.CellCount switch
+        // Scale landmass river quota by physical area (km^2 normalized to Earth scale) instead of pixel count
+        // so islands and continents receive consistent river counts across resolutions.
+        var normalizedAreaKm2 = component.AreaKm2 > 0.0
+            ? component.AreaKm2 / Math.Max(0.05, planetAreaScale)
+            : component.CellCount * 1000.0;
+
+        var cap = normalizedAreaKm2 switch
         {
-            < 160 => 1,
-            < 750 => 6,
-            < 2400 => 14,
-            < 9000 => 32,
-            _ => Math.Clamp(18 + component.CellCount / 1400, 48, 120)
+            < 160_000.0 => 1,
+            < 750_000.0 => 6,
+            < 2_400_000.0 => 14,
+            < 9_000_000.0 => 32,
+            _ => Math.Clamp(18 + (int)(normalizedAreaKm2 / 1_400_000.0), 48, 120)
         };
         var densityCapFactor = Math.Clamp(Math.Sqrt(Math.Max(0.25, options.RiverDensity)), 0.5, 2.2);
         cap = Math.Max(1, (int)Math.Round(cap * densityCapFactor * (1.0 + Math.Max(0.0, options.MajorRiverTributaryMultiplier) * 0.35)));
 
         return componentCounts.GetValueOrDefault(componentId) < cap;
+    }
+
+    private static double ComputeCellPathLengthKm(IReadOnlyList<GridPoint> cells, TerrainSpatialMetrics metrics)
+    {
+        if (cells.Count < 2)
+            return 0.0;
+
+        var totalKm = 0.0;
+        for (var i = 1; i < cells.Count; i++)
+            totalKm += metrics.DistanceKm(cells[i - 1], cells[i]);
+        return totalKm;
     }
 
     internal static bool IsClosedLakeTarget(TargetRef target, HashSet<int> outletLakeIds) =>

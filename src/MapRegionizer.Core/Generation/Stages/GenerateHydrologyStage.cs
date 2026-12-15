@@ -75,7 +75,12 @@ public sealed class GenerateHydrologyStage : IMapGenerationStage, ISpatialBounda
             context.WorldOriginX,
             context.WorldOriginY,
             climateEstimate,
-            context.MaritimeZones);
+            context.MaritimeZones,
+            context.CrustFields,
+            context.SedimentaryBasins,
+            context.OrogenProvinces,
+            context.RiftProvinces,
+            context.TectonicHistory);
 
         context.Elevation = carvedElevation ?? baseElevation;
     }

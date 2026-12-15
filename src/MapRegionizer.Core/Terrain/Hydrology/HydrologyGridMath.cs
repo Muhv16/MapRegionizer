@@ -11,6 +11,52 @@ internal static class HydrologyGridMath
         (-1, 0), (-1, -1), (0, -1), (1, -1)
     ];
 
+    public static readonly int[] DirDx = [1, 1, 0, -1, -1, -1, 0, 1];
+    public static readonly int[] DirDy = [0, 1, 1, 1, 0, -1, -1, -1];
+
+    public static void BuildHorizontalNeighbors(int width, IGridTopology topology, out int[] leftX, out int[] rightX)
+    {
+        leftX = new int[width];
+        rightX = new int[width];
+        for (var x = 0; x < width; x++)
+        {
+            leftX[x] = topology.TryResolve(new GridPoint(x, 0), -1, 0, out var left) ? left.X : -1;
+            rightX[x] = topology.TryResolve(new GridPoint(x, 0), 1, 0, out var right) ? right.X : -1;
+        }
+    }
+
+    public static int DownstreamIndexFast(int index, int direction, int width, int height, int[] leftX, int[] rightX)
+    {
+        if ((uint)direction >= 8u)
+            return -1;
+
+        var y = index / width;
+        var x = index - y * width;
+        var dx = DirDx[direction];
+        var dy = DirDy[direction];
+        var ny = y + dy;
+        if ((uint)ny >= (uint)height)
+            return -1;
+
+        var nx = dx == 0 ? x : (dx < 0 ? leftX[x] : rightX[x]);
+        return nx < 0 ? -1 : ny * width + nx;
+    }
+
+    public static bool TryStepFast(int x, int y, int direction, int width, int height, int[] leftX, int[] rightX, out int nx, out int ny)
+    {
+        var dx = DirDx[direction];
+        var dy = DirDy[direction];
+        ny = y + dy;
+        if ((uint)ny >= (uint)height)
+        {
+            nx = -1;
+            return false;
+        }
+
+        nx = dx == 0 ? x : (dx < 0 ? leftX[x] : rightX[x]);
+        return nx >= 0;
+    }
+
     public static int ChebyshevDistance(GridPoint a, GridPoint b) =>
         Math.Max(Math.Abs(a.X - b.X), Math.Abs(a.Y - b.Y));
 
@@ -128,5 +174,115 @@ internal static class HydrologyGridMath
 
         path.Reverse();
         return path;
+    }
+}
+
+/// <summary>
+/// Compact Compressed-Sparse-Row (CSR) representation of upstream cell links in a drainage graph.
+/// Eliminates millions of per-cell <see cref="List{T}"/> allocations on high-resolution grids while
+/// preserving exact deterministic ascending-index iteration order.
+/// </summary>
+internal readonly struct UpstreamAdjacency
+{
+    private readonly int[] _offsets;
+    private readonly int[] _sources;
+
+    public int CellCount => _offsets is null || _offsets.Length == 0 ? 0 : _offsets.Length - 1;
+
+    public UpstreamAdjacency(int[] offsets, int[] sources)
+    {
+        _offsets = offsets;
+        _sources = sources;
+    }
+
+    public ReadOnlySpan<int> GetUpstream(int index)
+    {
+        var start = _offsets[index];
+        var end = _offsets[index + 1];
+        return _sources.AsSpan(start, end - start);
+    }
+
+    public int GetUpstreamCount(int index) => _offsets[index + 1] - _offsets[index];
+
+    public static UpstreamAdjacency BuildFromFlowDirections(int[] flowDirections, int width, int height, int[] leftX, int[] rightX)
+    {
+        var length = flowDirections.Length;
+        var counts = new int[length];
+        var totalEdges = 0;
+
+        for (var i = 0; i < length; i++)
+        {
+            var dir = flowDirections[i];
+            if (dir < 0)
+                continue;
+
+            var next = HydrologyGridMath.DownstreamIndexFast(i, dir, width, height, leftX, rightX);
+            if (next >= 0 && next < length)
+            {
+                counts[next]++;
+                totalEdges++;
+            }
+        }
+
+        var offsets = new int[length + 1];
+        for (var i = 0; i < length; i++)
+            offsets[i + 1] = offsets[i] + counts[i];
+
+        var sources = new int[totalEdges];
+        var cursor = new int[length];
+        Array.Copy(offsets, cursor, length);
+
+        for (var i = 0; i < length; i++)
+        {
+            var dir = flowDirections[i];
+            if (dir < 0)
+                continue;
+
+            var next = HydrologyGridMath.DownstreamIndexFast(i, dir, width, height, leftX, rightX);
+            if (next >= 0 && next < length)
+                sources[cursor[next]++] = i;
+        }
+
+        return new UpstreamAdjacency(offsets, sources);
+    }
+
+    public static UpstreamAdjacency BuildFromDownstream(int[] downstream, byte[] activeCells)
+    {
+        var length = downstream.Length;
+        var counts = new int[length];
+        var totalEdges = 0;
+
+        for (var i = 0; i < length; i++)
+        {
+            if (activeCells[i] == 0)
+                continue;
+
+            var next = downstream[i];
+            if (next >= 0 && next < length && activeCells[next] != 0)
+            {
+                counts[next]++;
+                totalEdges++;
+            }
+        }
+
+        var offsets = new int[length + 1];
+        for (var i = 0; i < length; i++)
+            offsets[i + 1] = offsets[i] + counts[i];
+
+        var sources = new int[totalEdges];
+        var cursor = new int[length];
+        Array.Copy(offsets, cursor, length);
+
+        for (var i = 0; i < length; i++)
+        {
+            if (activeCells[i] == 0)
+                continue;
+
+            var next = downstream[i];
+            if (next >= 0 && next < length && activeCells[next] != 0)
+                sources[cursor[next]++] = i;
+        }
+
+        return new UpstreamAdjacency(offsets, sources);
     }
 }

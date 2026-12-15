@@ -2,15 +2,14 @@ using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
 using static MapRegionizer.Core.Terrain.HydrologyGridMath;
-using static MapRegionizer.Core.Terrain.HydrologyTerrainRules;
 
 namespace MapRegionizer.Core.Terrain;
 
 /// <summary>
 /// Simulates coupled fluvial valley incision (implicit Braun-Willett Stream Power Law)
-/// and valley-widening hillslope diffusion over iterative Priority-Flood drainage passes.
-/// Produces carved dendritic valleys, breaks mountain straight-line artifacts, and
-/// returns the final globally acyclic flow graph and drainage accumulation.
+/// and valley-widening hillslope diffusion over iterative Priority-Flood drainage passes,
+/// guided by physical tectonic bedrock erodibility (shields, LIP traps, orogens, sedimentary basins,
+/// active rifts, and aulacogens) in resolution-independent kilometer units.
 /// </summary>
 internal sealed class FluvialErosionSolver
 {
@@ -21,6 +20,8 @@ internal sealed class FluvialErosionSolver
     private const double HillslopeDiffusivity = 0.18;
     private const double MaxValleyCarveMeters = 520.0;
     private const double MinCarvedLandMeters = 1.0;
+    private const double ReferenceCellAreaKm2 = 1000.0;
+    private const double ReferenceStepKm = 31.6227766;
 
     private readonly int _seed;
     private readonly PriorityFloodFlowSolver _priorityFlood;
@@ -42,20 +43,35 @@ internal sealed class FluvialErosionSolver
         double[] transmissionRetention,
         IReadOnlySet<int> endorheicSinks)
     {
+        var fastGrid = context.GetFastGrid();
         var width = context.Width;
         var height = context.Height;
         var length = width * height;
         var gridTopology = context.GridTopology;
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
+        var isLand = fastGrid.IsLand;
+        var metrics = fastGrid.Metrics;
+        var rows = metrics.Rows;
+        var refCellAreaKm2 = ReferenceCellAreaKm2 * fastGrid.PlanetAreaScale;
+        var refStepKm = ReferenceStepKm * fastGrid.PlanetLengthScale;
 
         BuildJitteredCenters(width, height, context.WorldOriginX, context.WorldOriginY, out var jitterX, out var jitterY);
-        var erodibility = BuildErodibilityField(context, lakeIds);
-        var minFloor = BuildLandElevationFloor(context, initialHydroSurface, lakeIds);
-        var maxCarve = BuildMaxCarveBudget(context, initialHydroSurface, minFloor, lakeIds);
-        var zWork = BuildInitialErosionSurface(context, initialHydroSurface, minFloor, lakeIds);
+        var erodibility = BuildErodibilityField(context, fastGrid, lakeIds);
+        var minFloor = BuildLandElevationFloor(context, fastGrid, initialHydroSurface, lakeIds);
+        var maxCarve = BuildMaxCarveBudget(context, fastGrid, initialHydroSurface, minFloor, lakeIds);
+        var zWork = BuildInitialErosionSurface(context, fastGrid, initialHydroSurface, minFloor, lakeIds);
 
         var zTemp = new double[length];
         var accumulation = new double[length];
         PriorityFloodResult flood = null!;
+
+        // Scale hillslope diffusion sub-steps mildly with physical grid resolution so valley width stays consistent.
+        var diffusionSubSteps = metrics.MeanCellKm < 22.0 * fastGrid.PlanetLengthScale ? 2 : 1;
+        var effectiveDiffusivity = Math.Clamp(
+            HillslopeDiffusivity * Math.Pow(ReferenceStepKm * fastGrid.PlanetLengthScale / Math.Max(10.0, metrics.MeanCellKm), 0.72) / diffusionSubSteps,
+            0.09,
+            0.34);
 
         for (var iter = 0; iter < ErosionIterations; iter++)
         {
@@ -87,11 +103,13 @@ internal sealed class FluvialErosionSolver
                 context.Boundary,
                 context.WorldOriginX,
                 context.WorldOriginY,
-                endorheicSinks);
+                endorheicSinks,
+                fastGrid);
 
-            AccumulateFromPopOrder(flood.FlowDirections, flood.PopOrder, flood.PopCount, localRunoff, transmissionRetention, accumulation, gridTopology);
+            AccumulateFromPopOrder(flood.FlowDirections, flood.PopOrder, flood.PopCount, localRunoff, transmissionRetention, accumulation, width, height, leftX, rightX);
 
-            // Implicit Braun-Willett Stream Power incision along downstream-before-upstream popOrder.
+            // Implicit Braun-Willett Stream Power incision along downstream-before-upstream popOrder
+            // normalized to physical drainage area (km^2) and physical step length (km).
             for (var p = 0; p < flood.PopCount; p++)
             {
                 var u = flood.PopOrder[p];
@@ -102,7 +120,7 @@ internal sealed class FluvialErosionSolver
                 if (dir < 0)
                     continue;
 
-                var v = DownstreamIndex(u, dir, gridTopology);
+                var v = DownstreamIndexFast(u, dir, width, height, leftX, rightX);
                 if (v < 0)
                     continue;
 
@@ -111,12 +129,19 @@ internal sealed class FluvialErosionSolver
                 if (zu <= zv)
                     continue;
 
-                var ptU = new GridPoint(u % width, u / width);
-                var ptV = new GridPoint(v % width, v / width);
-                var dist = PriorityFloodFlowSolver.JitteredDistance(ptU, ptV, u, v, jitterX, jitterY, gridTopology);
+                var uy = u / width;
+                var vy = v / width;
+                var dy = DirDy[dir];
+                var jdx = DirDx[dir] + (jitterX[v] - jitterX[u]);
+                var jdy = dy + (jitterY[v] - jitterY[u]);
+                var stepXKm = dy == 0 ? rows[uy].StepXKm : 0.5 * (rows[uy].StepXKm + rows[vy].StepXKm);
+                var stepYKm = dy == 0 ? rows[uy].StepYKm : 0.5 * (rows[uy].StepYKm + rows[vy].StepYKm);
+                var distKm = Math.Max(1.0, Math.Sqrt((jdx * stepXKm) * (jdx * stepXKm) + (jdy * stepYKm) * (jdy * stepYKm)));
+                var distNorm = Math.Max(0.18, distKm / refStepKm);
 
-                var areaTerm = Math.Pow(Math.Max(0.25, accumulation[u]), AreaExponentM);
-                var coeff = BaseErosionDt * erodibility[u] * areaTerm / dist;
+                var physAcc = Math.Max(0.25, accumulation[u] * (rows[uy].AreaKm2 / refCellAreaKm2));
+                var areaTerm = Math.Pow(physAcc, AreaExponentM);
+                var coeff = BaseErosionDt * erodibility[u] * areaTerm / distNorm;
                 var zIncised = (zu + coeff * zv) / (1.0 + coeff);
 
                 var floor = Math.Max(minFloor[u], initialHydroSurface[u] - maxCarve[u]);
@@ -125,24 +150,27 @@ internal sealed class FluvialErosionSolver
 
             // Downward-biased hillslope diffusion widens incised canyons into V-shaped valleys
             // so adjacent parallel streams are captured into a dendritic watershed on the next pass.
-            ApplyHillslopeDiffusion(
-                context,
-                zWork,
-                zTemp,
-                initialHydroSurface,
-                minFloor,
-                maxCarve,
-                lakeIds,
-                gridTopology);
-
-            (zWork, zTemp) = (zTemp, zWork);
+            for (var s = 0; s < diffusionSubSteps; s++)
+            {
+                ApplyHillslopeDiffusion(
+                    context,
+                    fastGrid,
+                    zWork,
+                    zTemp,
+                    initialHydroSurface,
+                    minFloor,
+                    maxCarve,
+                    lakeIds,
+                    effectiveDiffusivity);
+                (zWork, zTemp) = (zTemp, zWork);
+            }
         }
 
         // Clamp final land elevations cleanly to [minFloor, initialHydroSurface] (pure valley incision).
         var finalHydroSurface = new double[length];
         for (var i = 0; i < length; i++)
         {
-            if (lakeIds[i] > 0 || !context.Mask.IsLand(new GridPoint(i % width, i / width)))
+            if (lakeIds[i] > 0 || !isLand[i])
             {
                 finalHydroSurface[i] = initialHydroSurface[i];
                 continue;
@@ -170,9 +198,10 @@ internal sealed class FluvialErosionSolver
             context.Boundary,
             context.WorldOriginX,
             context.WorldOriginY,
-            endorheicSinks);
+            endorheicSinks,
+            fastGrid);
 
-        AccumulateFromPopOrder(flood.FlowDirections, flood.PopOrder, flood.PopCount, localRunoff, transmissionRetention, accumulation, gridTopology);
+        AccumulateFromPopOrder(flood.FlowDirections, flood.PopOrder, flood.PopCount, localRunoff, transmissionRetention, accumulation, width, height, leftX, rightX);
 
         return new FluvialErosionResult(
             finalHydroSurface,
@@ -196,6 +225,7 @@ internal sealed class FluvialErosionSolver
         double[] jitterY,
         IReadOnlySet<int> endorheicSinks)
     {
+        var fastGrid = context.GetFastGrid();
         var flood = _priorityFlood.Solve(
             context.Mask,
             context.Elevation,
@@ -213,10 +243,21 @@ internal sealed class FluvialErosionSolver
             context.Boundary,
             context.WorldOriginX,
             context.WorldOriginY,
-            endorheicSinks);
+            endorheicSinks,
+            fastGrid);
 
         var accumulation = new double[hydroSurface.Length];
-        AccumulateFromPopOrder(flood.FlowDirections, flood.PopOrder, flood.PopCount, localRunoff, transmissionRetention, accumulation, context.GridTopology);
+        AccumulateFromPopOrder(
+            flood.FlowDirections,
+            flood.PopOrder,
+            flood.PopCount,
+            localRunoff,
+            transmissionRetention,
+            accumulation,
+            context.Width,
+            context.Height,
+            fastGrid.LeftX,
+            fastGrid.RightX);
 
         return new FluvialErosionResult(
             hydroSurface,
@@ -240,26 +281,32 @@ internal sealed class FluvialErosionSolver
             lakeIds,
             context.Options,
             context.GridTopology,
-            context.Climate);
+            context.Climate,
+            context.GetFastGrid(),
+            context.SedimentaryBasins,
+            context.RiftProvinces);
 
     internal static ElevationMap BuildCarvedElevation(
         ElevationMap original,
         MapMask mask,
         double[] carvedHydroSurface,
-        int[] lakeIds)
+        int[] lakeIds,
+        bool[]? isLandMask = null)
     {
-        var length = original.Width * original.Height;
+        var width = original.Width;
+        var height = original.Height;
         var elevationMeters = original.ElevationMetersSpan.ToArray();
         var bedElevationMeters = original.BedElevationMetersSpan.ToArray();
         var erosionMask = original.ErosionMaskSpan.ToArray();
 
-        for (var y = 0; y < original.Height; y++)
+        for (var y = 0; y < height; y++)
         {
-            var row = y * original.Width;
-            for (var x = 0; x < original.Width; x++)
+            var row = y * width;
+            for (var x = 0; x < width; x++)
             {
                 var idx = row + x;
-                if (lakeIds[idx] > 0 || !mask.IsLand(new GridPoint(x, y)) || original.HasWaterSurface(x, y))
+                var isLand = isLandMask is not null ? isLandMask[idx] : mask.IsLand(new GridPoint(x, y));
+                if (lakeIds[idx] > 0 || !isLand || original.HasWaterSurface(x, y))
                     continue;
 
                 var originalHeight = elevationMeters[idx];
@@ -318,38 +365,121 @@ internal sealed class FluvialErosionSolver
         }
     }
 
-    private double[] BuildErodibilityField(HydrologyGenerationContext context, int[] lakeIds)
+    /// <summary>
+    /// Builds physical bedrock erodibility in km-scale: crystalline shields, greenstone belts,
+    /// basaltic LIP traps, and ophiolites strongly resist incision, whereas thick sedimentary basins,
+    /// active rift grabens, and ancient aulacogens erode readily and capture major drainage corridors.
+    /// </summary>
+    private double[] BuildErodibilityField(HydrologyGenerationContext context, HydrologyFastGrid fastGrid, int[] lakeIds)
     {
         var width = context.Width;
         var height = context.Height;
         var erodibility = new double[width * height];
+        var isLand = fastGrid.IsLand;
+        var lengthScale = fastGrid.PlanetLengthScale;
+        var noise = new TerrainNoise3D(_seed, fastGrid.Metrics);
+
+        var crustFields = context.CrustFields;
+        var sedBasins = context.SedimentaryBasins;
+        var riftProvinces = context.RiftProvinces;
+        var orogenProvinces = context.OrogenProvinces;
+
+        var lithoWaveKm = Math.Max(fastGrid.Metrics.MeanCellKm * 6.0, 420.0 * lengthScale);
+        var warpWaveKm = Math.Max(fastGrid.Metrics.MeanCellKm * 11.0, 760.0 * lengthScale);
+        var warpAmpKm = Math.Max(fastGrid.Metrics.MeanCellKm * 3.5, 250.0 * lengthScale);
 
         for (var y = 0; y < height; y++)
         {
-            var wy = context.WorldOriginY + y;
             var row = y * width;
             for (var x = 0; x < width; x++)
             {
                 var idx = row + x;
-                var pt = new GridPoint(x, y);
-                if (!context.Mask.IsLand(pt) || lakeIds[idx] > 0)
+                if (!isLand[idx] || lakeIds[idx] > 0)
                     continue;
 
-                var wx = context.WorldOriginX + x;
-                var warpX = (SmoothNoise(wx + 19, wy - 13, _seed + 8209, 24.0) - 0.5) * 14.0;
-                var warpY = (SmoothNoise(wx - 29, wy + 31, _seed + 8219, 24.0) - 0.5) * 14.0;
-                var lithoFine = SmoothNoise(wx + warpX, wy + warpY, _seed + 8231, 11.0);
-                var lithoBroad = SmoothNoise(wx + warpX * 0.6, wy + warpY * 0.6, _seed + 8243, 28.0);
-                var lithology = lithoFine * 0.62 + lithoBroad * 0.38;
+                var lithology = noise.DomainWarpedFbm(x, y, lithoWaveKm, warpWaveKm, warpAmpKm, salt: 0x2027, octaves: 3);
+                var pass = context.Elevation.GetMountainPassPotential(x, y);
+                var basin = context.Elevation.GetBasinInfluence(x, y);
+                var ridgeCore = Math.Max(0.0, context.Elevation.GetRidgeContinuity(x, y) - pass * 0.5);
 
-                // Harder bedrock resists incision; fractured/soft strata erode faster.
-                var rockFactor = 0.28 + lithology * 1.65;
-                var pass = context.Elevation.GetMountainPassPotential(pt);
-                var basin = context.Elevation.GetBasinInfluence(pt);
-                var ridgeCore = Math.Max(0.0, context.Elevation.GetRidgeContinuity(pt) - pass * 0.5);
-                var terrainFactor = Math.Clamp(1.0 + pass * 0.55 + basin * 0.25 - ridgeCore * 0.42, 0.45, 1.75);
+                double rockFactor;
+                if (crustFields is not null)
+                {
+                    var province = crustFields.GetProvinceKind(x, y);
+                    var baseRock = province switch
+                    {
+                        TectonicProvinceKind.GreenstoneBelt => 0.34,
+                        TectonicProvinceKind.CratonShield => 0.38,
+                        TectonicProvinceKind.LargeIgneousProvince => 0.40,
+                        TectonicProvinceKind.OphioliteSuture => 0.42,
+                        TectonicProvinceKind.ActiveCollisionalOrogen => 0.62,
+                        TectonicProvinceKind.ActiveSubductionOrogen => 0.66,
+                        TectonicProvinceKind.AncientFoldBelt => 0.70,
+                        TectonicProvinceKind.ActiveMargin => 0.74,
+                        TectonicProvinceKind.CratonPlatform => 0.82,
+                        TectonicProvinceKind.PassiveMarginShelf => 1.24,
+                        TectonicProvinceKind.IntracratonicBasin => 1.30,
+                        TectonicProvinceKind.IntermontaneBasin => 1.32,
+                        TectonicProvinceKind.BackArcBasin => 1.36,
+                        TectonicProvinceKind.ForelandBasin => 1.40,
+                        TectonicProvinceKind.Aulacogen => 1.62,
+                        TectonicProvinceKind.ContinentalRift => 1.76,
+                        _ => 0.92
+                    };
 
-                erodibility[idx] = rockFactor * terrainFactor;
+                    var ophiolite = crustFields.GetOphioliteIntensity(x, y);
+                    if (ophiolite > 0.05)
+                        baseRock *= 1.0 - Math.Clamp(ophiolite, 0.0, 1.0) * 0.28;
+
+                    var magKind = crustFields.GetMagmatismKind(x, y);
+                    var magIntensity = crustFields.GetMagmatismIntensity(x, y);
+                    if (magIntensity > 0.05 && magKind is MagmatismKind.FloodBasaltLip or MagmatismKind.CalcAlkalineArc or MagmatismKind.FelsicCollision)
+                        baseRock *= 1.0 - Math.Clamp(magIntensity, 0.0, 1.0) * 0.22;
+
+                    if (sedBasins is not null)
+                    {
+                        var sedKind = sedBasins.GetBasinKind(x, y);
+                        var thicknessKm = sedBasins.GetSedimentThicknessKm(x, y);
+                        if (sedKind != SedimentaryBasinKind.None && thicknessKm > 0.2)
+                        {
+                            var coverFactor = Math.Clamp(thicknessKm / 6.0, 0.0, 1.0);
+                            var kindSoftening = sedKind is SedimentaryBasinKind.RiftGraben or SedimentaryBasinKind.Aulacogen
+                                ? 0.24
+                                : sedKind is SedimentaryBasinKind.Foreland or SedimentaryBasinKind.PassiveMargin or SedimentaryBasinKind.BackArc
+                                    ? 0.16
+                                    : 0.10;
+                            baseRock *= 1.0 + coverFactor * (0.18 + kindSoftening);
+                        }
+                    }
+
+                    if (riftProvinces is not null)
+                    {
+                        var graben = riftProvinces.GetGrabenMask(x, y);
+                        var riftAxis = riftProvinces.GetRiftAxis(x, y);
+                        var shoulder = riftProvinces.GetShoulderUpliftMask(x, y);
+                        baseRock *= 1.0 + graben * 0.42 + riftAxis * 0.28 - shoulder * 0.14;
+                    }
+
+                    if (orogenProvinces is not null)
+                    {
+                        var exhumation = orogenProvinces.GetExhumationLevel(x, y);
+                        if (exhumation > 0.25)
+                            baseRock *= 1.0 - (exhumation - 0.25) * 0.22;
+                    }
+
+                    // Smooth natural physical-km heterogeneity within each geological province.
+                    rockFactor = baseRock * (0.74 + lithology * 0.52);
+                }
+                else
+                {
+                    rockFactor = 0.28 + lithology * 1.65;
+                }
+
+                var terrainClass = context.Elevation.GetTerrainClass(x, y);
+                var alluvialBoost = terrainClass is TerrainClassKind.AlluvialPlain or TerrainClassKind.DeltaCandidate or TerrainClassKind.CoastalPlain ? 0.15 : 0.0;
+                var terrainFactor = Math.Clamp(1.0 + pass * 0.55 + basin * 0.25 + alluvialBoost - ridgeCore * 0.40, 0.45, 1.80);
+
+                erodibility[idx] = Math.Clamp(rockFactor * terrainFactor, 0.24, 2.55);
             }
         }
 
@@ -358,11 +488,15 @@ internal sealed class FluvialErosionSolver
 
     private static double[] BuildLandElevationFloor(
         HydrologyGenerationContext context,
+        HydrologyFastGrid fastGrid,
         double[] initialHydroSurface,
         int[] lakeIds)
     {
         var width = context.Width;
         var height = context.Height;
+        var isLand = fastGrid.IsLand;
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
         var floor = new double[width * height];
 
         for (var y = 0; y < height; y++)
@@ -371,17 +505,19 @@ internal sealed class FluvialErosionSolver
             for (var x = 0; x < width; x++)
             {
                 var idx = row + x;
-                var pt = new GridPoint(x, y);
-                if (!context.Mask.IsLand(pt) || lakeIds[idx] > 0)
+                if (!isLand[idx] || lakeIds[idx] > 0)
                 {
                     floor[idx] = initialHydroSurface[idx];
                     continue;
                 }
 
                 var minAllowed = Math.Min(initialHydroSurface[idx], MinCarvedLandMeters);
-                foreach (var neighbor in context.GridTopology.GetNeighbors8(pt))
+                for (var dir = 0; dir < 8; dir++)
                 {
-                    var nIdx = neighbor.Y * width + neighbor.X;
+                    if (!TryStepFast(x, y, dir, width, height, leftX, rightX, out var nx, out var ny))
+                        continue;
+
+                    var nIdx = ny * width + nx;
                     if (lakeIds[nIdx] > 0)
                     {
                         // Never carve a lake shoreline rim below the adjacent lake's water surface.
@@ -398,12 +534,14 @@ internal sealed class FluvialErosionSolver
 
     private static double[] BuildMaxCarveBudget(
         HydrologyGenerationContext context,
+        HydrologyFastGrid fastGrid,
         double[] initialHydroSurface,
         double[] minFloor,
         int[] lakeIds)
     {
         var width = context.Width;
         var height = context.Height;
+        var isLand = fastGrid.IsLand;
         var budget = new double[width * height];
 
         for (var y = 0; y < height; y++)
@@ -412,8 +550,7 @@ internal sealed class FluvialErosionSolver
             for (var x = 0; x < width; x++)
             {
                 var idx = row + x;
-                var pt = new GridPoint(x, y);
-                if (!context.Mask.IsLand(pt) || lakeIds[idx] > 0)
+                if (!isLand[idx] || lakeIds[idx] > 0)
                     continue;
 
                 var available = Math.Max(0.0, initialHydroSurface[idx] - minFloor[idx]);
@@ -422,7 +559,7 @@ internal sealed class FluvialErosionSolver
 
                 // Deep V-shaped valley incision in mountains and highlands; shallow floodplain shaping on flat plains
                 // so alluvial rivers retain broad floodplains instead of carving artificial slot canyons.
-                var terrain = context.Elevation.GetTerrainClass(pt);
+                var terrain = context.Elevation.GetTerrainClass(x, y);
                 var (carveRatio, carveCap) = terrain switch
                 {
                     TerrainClassKind.Mountain => (0.48, MaxValleyCarveMeters),
@@ -440,33 +577,49 @@ internal sealed class FluvialErosionSolver
 
     private double[] BuildInitialErosionSurface(
         HydrologyGenerationContext context,
+        HydrologyFastGrid fastGrid,
         double[] initialHydroSurface,
         double[] minFloor,
         int[] lakeIds)
     {
         var width = context.Width;
         var height = context.Height;
+        var isLand = fastGrid.IsLand;
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
+        var rows = fastGrid.Metrics.Rows;
+        var lengthScale = fastGrid.PlanetLengthScale;
+        var noise = new TerrainNoise3D(_seed, fastGrid.Metrics);
+        var riftProvinces = context.RiftProvinces;
+
         var surface = initialHydroSurface.ToArray();
+        var spurWaveKm = Math.Max(fastGrid.Metrics.MeanCellKm * 5.0, 320.0 * lengthScale);
+        var warpWaveKm = Math.Max(fastGrid.Metrics.MeanCellKm * 10.0, 680.0 * lengthScale);
+        var warpAmpKm = Math.Max(fastGrid.Metrics.MeanCellKm * 3.0, 210.0 * lengthScale);
 
         for (var y = 0; y < height; y++)
         {
-            var wy = context.WorldOriginY + y;
             var row = y * width;
+            var localStepKm = Math.Max(4.0, 0.5 * (rows[y].StepXKm + rows[y].StepYKm));
+            var stepRatio = Math.Clamp(36.0 * lengthScale / localStepKm, 0.75, 2.4);
+
             for (var x = 0; x < width; x++)
             {
                 var idx = row + x;
-                var pt = new GridPoint(x, y);
-                if (!context.Mask.IsLand(pt) || lakeIds[idx] > 0)
+                if (!isLand[idx] || lakeIds[idx] > 0)
                     continue;
 
                 // Keep immediate water shorelines locked so coastal elevations stay clean.
                 var adjacentWater = false;
                 var minN = initialHydroSurface[idx];
                 var maxN = initialHydroSurface[idx];
-                foreach (var neighbor in context.GridTopology.GetNeighbors8(pt))
+                for (var dir = 0; dir < 8; dir++)
                 {
-                    var nIdx = neighbor.Y * width + neighbor.X;
-                    if (!context.Mask.IsLand(neighbor) || lakeIds[nIdx] > 0)
+                    if (!TryStepFast(x, y, dir, width, height, leftX, rightX, out var nx, out var ny))
+                        continue;
+
+                    var nIdx = ny * width + nx;
+                    if (!isLand[nIdx] || lakeIds[nIdx] > 0)
                     {
                         adjacentWater = true;
                         break;
@@ -481,17 +634,14 @@ internal sealed class FluvialErosionSolver
                     continue;
 
                 var localRelief = maxN - minN;
-                var wx = context.WorldOriginX + x;
-                var warpX = (SmoothNoise(wx + 41, wy - 17, _seed + 8419, 20.0) - 0.5) * 9.0;
-                var warpY = (SmoothNoise(wx - 23, wy + 37, _seed + 8423, 20.0) - 0.5) * 9.0;
-                var spurFine = SmoothNoise(wx + warpX, wy + warpY, _seed + 8431, 8.5) - 0.5;
-                var spurMid = SmoothNoise(wx + warpX * 0.5, wy + warpY * 0.5, _seed + 8443, 18.0) - 0.5;
-                var spurSignal = spurFine * 0.60 + spurMid * 0.40;
+                var effectiveRelief = localRelief * stepRatio;
+                var spurSignal = noise.DomainWarpedFbm(x, y, spurWaveKm, warpWaveKm, warpAmpKm, salt: 0x20F1, octaves: 3) - 0.5;
 
-                // Cross-slope structural strata heterogeneity gives fluvial erosion realistic
+                // Cross-slope physical-km structural strata heterogeneity gives fluvial erosion realistic
                 // bedrock spurs and fractures to incise around instead of cutting straight cones.
-                var amplitude = Math.Clamp(localRelief * 0.85 + 5.5, 4.0, 95.0);
-                surface[idx] = Math.Max(minFloor[idx], initialHydroSurface[idx] + spurSignal * amplitude);
+                var amplitude = Math.Clamp(effectiveRelief * 0.72 + 4.2, 3.2, 78.0);
+                var riftBias = riftProvinces is not null ? riftProvinces.GetGrabenMask(x, y) * 14.0 : 0.0;
+                surface[idx] = Math.Max(minFloor[idx], initialHydroSurface[idx] + spurSignal * amplitude - riftBias);
             }
         }
 
@@ -500,16 +650,20 @@ internal sealed class FluvialErosionSolver
 
     private static void ApplyHillslopeDiffusion(
         HydrologyGenerationContext context,
+        HydrologyFastGrid fastGrid,
         double[] source,
         double[] target,
         double[] initialHydroSurface,
         double[] minFloor,
         double[] maxCarve,
         int[] lakeIds,
-        IGridTopology gridTopology)
+        double baseDiffusivity)
     {
         var width = context.Width;
         var height = context.Height;
+        var isLand = fastGrid.IsLand;
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
 
         for (var y = 0; y < height; y++)
         {
@@ -517,8 +671,7 @@ internal sealed class FluvialErosionSolver
             for (var x = 0; x < width; x++)
             {
                 var idx = row + x;
-                var pt = new GridPoint(x, y);
-                if (lakeIds[idx] > 0 || maxCarve[idx] <= 0.0 || !context.Mask.IsLand(pt))
+                if (lakeIds[idx] > 0 || maxCarve[idx] <= 0.0 || !isLand[idx])
                 {
                     target[idx] = source[idx];
                     continue;
@@ -529,18 +682,16 @@ internal sealed class FluvialErosionSolver
                 var weightSum = 0.0;
                 var hasLower = false;
 
-                for (var dir = 0; dir < Directions.Length; dir++)
+                for (var dir = 0; dir < 8; dir++)
                 {
-                    var moved = Move(pt, dir, gridTopology);
-                    if (!moved.HasValue)
+                    if (!TryStepFast(x, y, dir, width, height, leftX, rightX, out var nx, out var ny))
                         continue;
 
-                    var n = moved.Value;
-                    var nIdx = n.Y * width + n.X;
-                    if (!context.Mask.IsLand(n) || lakeIds[nIdx] > 0)
+                    var nIdx = ny * width + nx;
+                    if (!isLand[nIdx] || lakeIds[nIdx] > 0)
                         continue;
 
-                    var w = Directions[dir].Dx != 0 && Directions[dir].Dy != 0 ? 0.7071 : 1.0;
+                    var w = (dir & 1) != 0 ? 0.7071 : 1.0;
                     var nh = source[nIdx];
                     if (nh < center)
                         hasLower = true;
@@ -563,8 +714,8 @@ internal sealed class FluvialErosionSolver
                 }
 
                 // Protect solid ridge crests slightly more than soft valley walls.
-                var ridgeCore = Math.Max(0.0, context.Elevation.GetRidgeContinuity(pt) - context.Elevation.GetMountainPassPotential(pt) * 0.5);
-                var diffusivity = HillslopeDiffusivity * (1.0 - ridgeCore * 0.55);
+                var ridgeCore = Math.Max(0.0, context.Elevation.GetRidgeContinuity(x, y) - context.Elevation.GetMountainPassPotential(x, y) * 0.5);
+                var diffusivity = baseDiffusivity * (1.0 - ridgeCore * 0.55);
                 var diffused = center + (average - center) * diffusivity;
                 var floor = Math.Max(minFloor[idx], initialHydroSurface[idx] - maxCarve[idx]);
                 target[idx] = Math.Max(floor, diffused);
@@ -579,7 +730,10 @@ internal sealed class FluvialErosionSolver
         double[] localRunoff,
         double[] transmissionRetention,
         double[] accumulation,
-        IGridTopology gridTopology)
+        int width,
+        int height,
+        int[] leftX,
+        int[] rightX)
     {
         Array.Copy(localRunoff, accumulation, localRunoff.Length);
 
@@ -590,30 +744,10 @@ internal sealed class FluvialErosionSolver
             if (dir < 0)
                 continue;
 
-            var v = DownstreamIndex(u, dir, gridTopology);
+            var v = DownstreamIndexFast(u, dir, width, height, leftX, rightX);
             if (v >= 0)
                 accumulation[v] += accumulation[u] * transmissionRetention[u];
         }
-    }
-
-    private static double SmoothNoise(double x, double y, int seed, double scale)
-    {
-        var sx = x / Math.Max(1.0, scale);
-        var sy = y / Math.Max(1.0, scale);
-        var x0 = (int)Math.Floor(sx);
-        var y0 = (int)Math.Floor(sy);
-        var tx = sx - x0;
-        var ty = sy - y0;
-        tx = tx * tx * (3.0 - 2.0 * tx);
-        ty = ty * ty * (3.0 - 2.0 * ty);
-
-        var a = Hash01(x0, y0, seed);
-        var b = Hash01(x0 + 1, y0, seed);
-        var c = Hash01(x0, y0 + 1, seed);
-        var d = Hash01(x0 + 1, y0 + 1, seed);
-        var top = a + (b - a) * tx;
-        var bottom = c + (d - c) * tx;
-        return Math.Clamp(((top + (bottom - top) * ty) + 1.0) * 0.5, 0.0, 1.0);
     }
 }
 

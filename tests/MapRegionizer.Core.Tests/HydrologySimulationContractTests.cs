@@ -917,6 +917,164 @@ public sealed class HydrologySimulationContractTests
             $"Expected river source to sit in highlands (SourceElevationMeters={main.SourceElevationMeters}).");
     }
 
+    [Fact]
+    public void ClimateOceanBathymetryDoesNotCreateSubmarineRainAndCirculationHasNoHardWindSeams()
+    {
+        const int width = 96;
+        const int height = 48;
+        var flatOcean = new double[width * height];
+        var trenchOcean = new double[width * height];
+        var classes = new byte[width * height];
+        var waterIds = new int[width * height];
+        var waterKinds = new byte[width * height];
+        var waterSurface = new double[width * height];
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var idx = y * width + x;
+                flatOcean[idx] = -200.0;
+                // Dramatic -8800 m trench wall stepping up to -120 m continental shelf in the middle of the ocean.
+                trenchOcean[idx] = x is >= 36 and <= 44 ? -8800.0 : x is >= 45 and <= 54 ? -120.0 : -4200.0;
+                classes[idx] = (byte)TerrainClassKind.Ocean;
+                waterIds[idx] = 1;
+                waterKinds[idx] = (byte)WaterBodyKind.Ocean;
+                waterSurface[idx] = 0.0;
+            }
+        }
+
+        var mask = new MapMask(width, height, new HashSet<GridPoint>());
+        var waterSurfaces = new WaterSurfaceMap(width, height, waterSurface, []);
+        var waterTopology = new WaterBodyTopology(
+            width,
+            height,
+            waterIds,
+            waterKinds,
+            [new WaterBodyClassification(new WaterBodyId(1), WaterBodyKind.Ocean, width * height, true, 1.0)]);
+        var spatial = MapSpatialContext.Create(width, height, MapSpatialOptions.LegacyDefault());
+        var emptyHydro = new HydrologyMap(
+            width,
+            height,
+            new double[width * height],
+            Enumerable.Repeat(-1, width * height).ToArray(),
+            new double[width * height],
+            new int[width * height],
+            new byte[width * height],
+            [],
+            [],
+            [],
+            []);
+        var climateOptions = new ClimateGenerationOptions();
+
+        ElevationMap MakeElevation(double[] bed) => new(
+            width,
+            height,
+            bed.ToArray(),
+            bed.ToArray(),
+            new double[width * height],
+            new double[width * height],
+            new double[width * height],
+            classes.ToArray(),
+            new double[width * height],
+            new double[width * height],
+            new double[width * height],
+            new double[width * height],
+            bed.ToArray(),
+            waterSurface.ToArray(),
+            waterSurfaces);
+
+        var flatClimate = new Core.Climate.ClimateGenerator(42)
+            .Generate(mask, MakeElevation(flatOcean), waterTopology, waterSurfaces, emptyHydro, spatial, climateOptions);
+        var trenchClimate = new Core.Climate.ClimateGenerator(42)
+            .Generate(mask, MakeElevation(trenchOcean), waterTopology, waterSurfaces, emptyHydro, spatial, climateOptions);
+
+        // Submarine trenches and continental slopes must have zero effect on atmospheric precipitation or rain shadow.
+        Assert.Equal(flatClimate.PrecipitationSpan.ToArray(), trenchClimate.PrecipitationSpan.ToArray());
+        Assert.Equal(flatClimate.RainShadowSpan.ToArray(), trenchClimate.RainShadowSpan.ToArray());
+        Assert.All(trenchClimate.RainShadowSpan.ToArray(), shadow => Assert.Equal(0.0, shadow, 6));
+
+        // Smooth cylindrical X-wrap: X=0 and X=width-1 must match seamlessly, and wind-belt transition rows
+        // around +/-30 deg and +/-60 deg must have no discontinuous step jump.
+        for (var y = 0; y < height; y++)
+        {
+            var seamDelta = Math.Abs(flatClimate.GetPrecipitation(0, y) - flatClimate.GetPrecipitation(width - 1, y));
+            Assert.True(seamDelta < 0.015, $"Expected seamless cylindrical wrap at row {y}, got delta {seamDelta:F4}.");
+        }
+
+        for (var y = 1; y < height; y++)
+        {
+            var latA = Math.Abs(spatial.GridToGeographic(new GridCoordinate(0.5, y - 0.5)).LatitudeDegrees);
+            var latB = Math.Abs(spatial.GridToGeographic(new GridCoordinate(0.5, y + 0.5)).LatitudeDegrees);
+            var rowDelta = Math.Abs(flatClimate.GetPrecipitation(width / 2, y) - flatClimate.GetPrecipitation(width / 2, y - 1));
+            var maxAllowed = (Math.Min(latA, latB) <= 32.0 && Math.Max(latA, latB) >= 28.0) ||
+                             (Math.Min(latA, latB) <= 62.0 && Math.Max(latA, latB) >= 58.0)
+                ? 0.055
+                : 0.11;
+            Assert.True(rowDelta < maxAllowed, $"Expected smooth meridional precipitation transition between rows {y - 1} and {y}, got delta {rowDelta:F4} (limit {maxAllowed:F3}).");
+        }
+    }
+
+    [Fact]
+    public void PhysicalScaleClimateAndHydrologyRemainConsistentAcrossDoubledResolution()
+    {
+        var coarseMask = CreateContinentMask(160, 80);
+        var fineMask = CreateContinentMask(320, 160);
+        var options = new MapGenerationOptions
+        {
+            Seed = 701,
+            Spatial = new MapSpatialOptions
+            {
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-45, 45), -22.5, 22.5),
+                Topology = GridTopologyKind.OpenRectangular
+            }
+        };
+
+        var coarseSession = MapGenerationSession.Create(coarseMask, options);
+        coarseSession.RunUntil(MapDataKeys.Climate);
+        var fineSession = MapGenerationSession.Create(fineMask, options);
+        fineSession.RunUntil(MapDataKeys.Climate);
+
+        var coarseClimate = coarseSession.Climate!;
+        var fineClimate = fineSession.Climate!;
+
+        double MedianLandMoisture(MapMask mask, ClimateMap climate)
+        {
+            var values = new List<double>();
+            for (var y = 0; y < mask.Height; y++)
+            {
+                for (var x = 0; x < mask.Width; x++)
+                {
+                    if (mask.IsLand(new GridPoint(x, y)))
+                        values.Add(climate.GetMoisture(x, y));
+                }
+            }
+
+            values.Sort();
+            return values[values.Count / 2];
+        }
+
+        var coarseMedianMoisture = MedianLandMoisture(coarseMask, coarseClimate);
+        var fineMedianMoisture = MedianLandMoisture(fineMask, fineClimate);
+        Assert.InRange(Math.Abs(coarseMedianMoisture - fineMedianMoisture), 0.0, 0.12);
+
+        var coarseHydro = coarseSession.Hydrology!;
+        var fineHydro = fineSession.Hydrology!;
+        Assert.NotEmpty(coarseHydro.Rivers);
+        Assert.NotEmpty(fineHydro.Rivers);
+
+        // Doubling resolution (4x cell count) in the physical regime must keep river count well-bounded.
+        Assert.True(
+            fineHydro.Rivers.Count <= Math.Max(coarseHydro.Rivers.Count * 1.9, coarseHydro.Rivers.Count + 12),
+            $"Expected river count to stay bounded across 2x resolution (coarse={coarseHydro.Rivers.Count}, fine={fineHydro.Rivers.Count}).");
+
+        using var fineJson = JsonDocument.Parse(RiverJsonWriter.Write(fineHydro));
+        var quality = fineJson.RootElement.GetProperty("Quality");
+        Assert.Equal(0, quality.GetProperty("SelfCrossingPolylineCount").GetInt32());
+        Assert.Equal(0, quality.GetProperty("PolylineCrossingCount").GetInt32());
+        Assert.Equal(0, quality.GetProperty("ParentRiverCycleCount").GetInt32());
+    }
+
     private static MapGenerationSession RunHydrology(MapMask mask, MapGenerationOptions options)
     {
         var session = MapGenerationSession.Create(mask, options);

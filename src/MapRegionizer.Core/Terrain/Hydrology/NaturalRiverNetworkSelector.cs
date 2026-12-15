@@ -1,6 +1,7 @@
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
+using MapRegionizer.Core.Tectonics;
 using static MapRegionizer.Core.Terrain.FlowAccumulationSolver;
 using static MapRegionizer.Core.Terrain.HydrologyGridMath;
 using static MapRegionizer.Core.Terrain.HydrologyTerrainRules;
@@ -8,51 +9,89 @@ using static MapRegionizer.Core.Terrain.HydrologyTerrainRules;
 namespace MapRegionizer.Core.Terrain;
 
 /// <summary>
-/// Extracts the visible river network directly from physical discharge accumulation
-/// (climate-driven runoff minus arid transmission loss) using Montgomery-Dietrich
-/// channel-initiation thresholding followed by topological leaf-twig pruning.
-/// Replaces manual mountain slope quotas, forced long-river planners, and tributary injectors.
+/// Extracts the visible river network directly from area-weighted physical discharge (m^3/s,
+/// climate-driven runoff minus physical-km arid transmission loss) using Montgomery-Dietrich
+/// channel-initiation thresholding followed by hysteresis headwater tracing and km-scale leaf-twig pruning.
 /// </summary>
 internal sealed class NaturalRiverNetworkSelector
 {
+    private const double PhysicalDischargeScaleFactor = 0.115;
+    private const double ReferenceTributaryLengthKm = 190.0;
+    private const double ReferenceStandaloneLengthKm = 290.0;
+    private const double ReferenceInlandSeaFeederKm = 280.0;
+
     internal byte[] SelectRiverCells(
         HydrologyGenerationContext context,
         double[] hydroSurface,
-        double[] accumulation,
+        double[] physicalDischarge,
         int[] flowDirections,
         int[] basinIds,
         HashSet<int> allowedRiverBasins,
         int[] lakeIds,
         LandComponentMap landComponents,
-        List<int>[] upstream)
+        UpstreamAdjacency upstream)
     {
+        var fastGrid = context.GetFastGrid();
         var width = context.Width;
         var height = context.Height;
         var length = width * height;
         var riverCells = new byte[length];
         var options = context.Options;
-        var gridTopology = context.GridTopology;
+        var isLand = fastGrid.IsLand;
+        var isOcean = fastGrid.IsOcean;
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
+        var rows = fastGrid.Metrics.Rows;
+        var lengthScale = fastGrid.PlanetLengthScale;
+        var areaScale = fastGrid.PlanetAreaScale;
 
         if (options.RiverDensity <= 0.0 || options.TributaryDensity <= 0.0)
             return riverCells;
 
         var landCellCount = 0;
+        var totalLandAreaKm2 = 0.0;
         for (var y = 0; y < height; y++)
         {
+            var row = y * width;
+            var cellAreaKm2 = rows[y].AreaKm2;
             for (var x = 0; x < width; x++)
             {
-                if (IsRenderableRiverLand(new GridPoint(x, y), context.Mask, context.Topology, lakeIds))
+                var idx = row + x;
+                if (isLand[idx] && !isOcean[idx] && lakeIds[idx] <= 0)
+                {
                     landCellCount++;
+                    totalLandAreaKm2 += cellAreaKm2;
+                }
             }
         }
 
-        if (landCellCount == 0)
+        if (landCellCount == 0 || totalLandAreaKm2 <= 0.0)
             return riverCells;
 
-        // Global physical channel-initiation discharge scale, modulated by map land area and user density.
+        var meanLandCellAreaKm2 = totalLandAreaKm2 / landCellCount;
+        var meanLandCellQ = meanLandCellAreaKm2 * HydrologySpatialMetrics.SpecificRunoffM3PerSecPerKm2;
+
+        // Global physical channel-initiation threshold in m^3/s:
+        // - High-res & standard maps (400x200..4096x2048) lock onto the physical continental scale sqrt(A_land_km2) * 0.115
+        //   without any cell-count saturation cap, preventing river explosion at high resolution.
+        // - Very coarse grids (e.g. 64x32..112x64) respect a Nyquist grid-resolvability floor so single giant cells
+        //   never flood the landmass.
         var densityScale = Math.Max(0.15, options.RiverDensity) * Math.Clamp(Math.Sqrt(Math.Max(0.25, options.MajorRiverCountMultiplier)), 0.5, 2.0);
-        var globalThreshold = Math.Clamp(Math.Sqrt(landCellCount) * 0.25, 10.0, 92.0) / densityScale;
-        var componentThresholds = BuildComponentThresholds(context, accumulation, flowDirections, lakeIds, landComponents, globalThreshold);
+        var physThresholdQ = Math.Sqrt(totalLandAreaKm2) * PhysicalDischargeScaleFactor;
+        var nyquistCells = Math.Clamp(Math.Sqrt(landCellCount) * 0.25, 8.0, 16.0);
+        var gridFloorQ = meanLandCellQ * nyquistCells;
+        var globalThreshold = Math.Max(physThresholdQ, gridFloorQ) / densityScale;
+        var minLocalThresholdQ = Math.Max(meanLandCellQ * 2.5, globalThreshold * 0.04);
+
+        var componentThresholds = BuildComponentThresholds(
+            context,
+            fastGrid,
+            physicalDischarge,
+            flowDirections,
+            lakeIds,
+            landComponents,
+            globalThreshold,
+            areaScale);
 
         var tributaryScale = Math.Clamp(
             options.TributaryDensity * (0.72 + Math.Max(0.0, options.MajorRiverTributaryMultiplier) * 0.28),
@@ -68,32 +107,35 @@ internal sealed class NaturalRiverNetworkSelector
             for (var x = 0; x < width; x++)
             {
                 var idx = row + x;
-                var pt = new GridPoint(x, y);
-                if (flowDirections[idx] < 0 || !IsRenderableRiverLand(pt, context.Mask, context.Topology, lakeIds))
+                if (flowDirections[idx] < 0 || !isLand[idx] || isOcean[idx] || lakeIds[idx] > 0)
                     continue;
                 if (!allowedRiverBasins.Contains(basinIds[idx]))
                     continue;
 
                 var threshold = ComputeLocalInitiationThreshold(
                     idx,
-                    pt,
+                    x,
+                    y,
                     context,
+                    fastGrid,
                     hydroSurface,
                     flowDirections,
                     landComponents,
                     componentThresholds,
                     globalThreshold,
+                    minLocalThresholdQ,
                     tributaryInitiationFactor);
 
-                if (accumulation[idx] < threshold)
+                if (physicalDischarge[idx] < threshold)
                     continue;
 
                 TraceChannelDownstream(
                     idx,
                     threshold,
                     context,
+                    fastGrid,
                     flowDirections,
-                    accumulation,
+                    physicalDischarge,
                     basinIds,
                     allowedRiverBasins,
                     lakeIds,
@@ -102,91 +144,108 @@ internal sealed class NaturalRiverNetworkSelector
         }
 
         // 2. Ensure large inland seas keep their primary physical feeder river when a viable catchment exists.
+        var upstreamDepths = BuildLongestUpstreamDepths(
+            flowDirections,
+            upstream,
+            lakeIds,
+            fastGrid,
+            out var upstreamLengthKm);
+
+        var minInlandSeaCells = 8;
+        var minInlandSeaLengthKm = ReferenceInlandSeaFeederKm * lengthScale;
         EnsureMajorInlandSeaInflows(
             context,
+            fastGrid,
             flowDirections,
-            accumulation,
+            physicalDischarge,
             basinIds,
             allowedRiverBasins,
             lakeIds,
             riverCells,
             upstream,
-            globalThreshold);
+            upstreamDepths,
+            upstreamLengthKm,
+            globalThreshold,
+            minInlandSeaCells,
+            minInlandSeaLengthKm);
 
         // 3. Two-threshold hysteresis: activate significant tributaries entering confirmed trunks
         //    and trace every confirmed headwater tip upstream to its physical source (respecting open lakes)
         //    so major rivers start in uplands/divides rather than abruptly mid-plain.
         var minTributaryCells = Math.Clamp((int)Math.Round(5.0 / Math.Sqrt(tributaryScale)), 3, 12);
+        var minTributaryLengthKm = (ReferenceTributaryLengthKm * lengthScale) / Math.Sqrt(tributaryScale);
         var minStandaloneCells = Math.Clamp((int)Math.Round(Math.Sqrt(width * height) / 34.0) + 1, 6, 10);
-        var upstreamDepths = BuildLongestUpstreamDepths(
-            flowDirections,
-            upstream,
-            lakeIds,
-            context.Mask,
-            context.Topology,
-            width,
-            height,
-            gridTopology);
+        var minStandaloneLengthKm = ReferenceStandaloneLengthKm * lengthScale;
+
         var densityFloorScale = Math.Clamp(Math.Sqrt(Math.Max(0.35, options.RiverDensity)), 0.6, 1.8);
-        var baseHeadwaterFloor = Math.Clamp(globalThreshold * 0.11, 2.2 / densityFloorScale, 8.5 / densityFloorScale);
+        var baseHeadwaterFloor = Math.Max(
+            globalThreshold * 0.11,
+            Math.Min(globalThreshold * 0.45, meanLandCellQ * 2.1 / densityFloorScale));
+        var minHeadwaterFloorQ = Math.Max(meanLandCellQ * 1.6, baseHeadwaterFloor * 0.35);
 
         ExtendHeadwatersUpstream(
             context,
+            fastGrid,
             hydroSurface,
             flowDirections,
-            accumulation,
+            physicalDischarge,
             basinIds,
             allowedRiverBasins,
             lakeIds,
             upstream,
             upstreamDepths,
             riverCells,
-            baseHeadwaterFloor);
+            baseHeadwaterFloor,
+            minHeadwaterFloorQ);
 
         if (ActivateMajorTributaryJunctions(
                 context,
+                fastGrid,
                 hydroSurface,
                 flowDirections,
-                accumulation,
+                physicalDischarge,
                 basinIds,
                 allowedRiverBasins,
                 lakeIds,
                 landComponents,
                 componentThresholds,
                 upstreamDepths,
+                upstreamLengthKm,
                 riverCells,
                 globalThreshold,
+                minLocalThresholdQ,
                 tributaryInitiationFactor,
-                minTributaryCells))
+                minTributaryCells,
+                minTributaryLengthKm))
         {
             ExtendHeadwatersUpstream(
                 context,
+                fastGrid,
                 hydroSurface,
                 flowDirections,
-                accumulation,
+                physicalDischarge,
                 basinIds,
                 allowedRiverBasins,
                 lakeIds,
                 upstream,
                 upstreamDepths,
                 riverCells,
-                baseHeadwaterFloor);
+                baseHeadwaterFloor,
+                minHeadwaterFloorQ);
         }
 
-        // 4. Prune short noisy headwater leaf twigs and tiny low-discharge coastal stubs using pure tree topology.
+        // 4. Prune short noisy headwater leaf twigs and tiny low-discharge coastal stubs using physical length (km).
         PruneShortTwigs(
             riverCells,
             flowDirections,
-            accumulation,
+            physicalDischarge,
             lakeIds,
             upstream,
-            context.Mask,
-            context.Topology,
-            gridTopology,
-            width,
-            height,
+            fastGrid,
             minTributaryCells,
+            minTributaryLengthKm,
             minStandaloneCells,
+            minStandaloneLengthKm,
             globalThreshold);
 
         return riverCells;
@@ -194,13 +253,16 @@ internal sealed class NaturalRiverNetworkSelector
 
     private static double ComputeLocalInitiationThreshold(
         int index,
-        GridPoint point,
+        int x,
+        int y,
         HydrologyGenerationContext context,
+        HydrologyFastGrid fastGrid,
         double[] hydroSurface,
         int[] flowDirections,
         LandComponentMap landComponents,
         Dictionary<int, double> componentThresholds,
         double globalThreshold,
+        double minLocalThresholdQ,
         double tributaryInitiationFactor)
     {
         var componentId = landComponents.ComponentIds[index];
@@ -208,13 +270,25 @@ internal sealed class NaturalRiverNetworkSelector
             ? Math.Min(globalThreshold, localThreshold)
             : globalThreshold;
 
-        // Montgomery-Dietrich slope contribution: steeper terrain initiates channels slightly earlier.
-        var downstream = DownstreamIndex(index, flowDirections[index], context.GridTopology);
-        var drop = downstream >= 0 ? Math.Max(0.0, hydroSurface[index] - hydroSurface[downstream]) : 0.0;
-        var slopeBoost = 1.0 + 0.22 * Math.Sqrt(drop / 18.0);
+        // Montgomery-Dietrich physical slope contribution (m/km): steeper terrain initiates channels slightly earlier.
+        var dir = flowDirections[index];
+        var downstream = DownstreamIndexFast(index, dir, fastGrid.Width, fastGrid.Height, fastGrid.LeftX, fastGrid.RightX);
+        var slopeMPerKm = 0.0;
+        if (downstream >= 0)
+        {
+            var drop = Math.Max(0.0, hydroSurface[index] - hydroSurface[downstream]);
+            if (drop > 0.0)
+            {
+                var ny = downstream / fastGrid.Width;
+                var stepKm = Math.Max(1.0, TectonicSpatialMath.StepCostKm(fastGrid.Metrics.Rows, y, ny, DirDx[dir], DirDy[dir]));
+                slopeMPerKm = drop / stepKm;
+            }
+        }
+
+        var slopeBoost = 1.0 + 0.22 * Math.Sqrt(slopeMPerKm / 0.50);
         var threshold = baseThreshold / slopeBoost;
 
-        var terrain = context.Elevation.GetTerrainClass(point);
+        var terrain = context.Elevation.GetTerrainClass(x, y);
         if (terrain is TerrainClassKind.Mountain or TerrainClassKind.Highland)
         {
             var mountainScale = Math.Clamp(context.Options.MountainRiverDensity * 1.45, 0.20, 2.5);
@@ -225,22 +299,27 @@ internal sealed class NaturalRiverNetworkSelector
             threshold *= 0.80;
         }
 
-        return Math.Max(2.5, threshold / tributaryInitiationFactor);
+        return Math.Max(minLocalThresholdQ, threshold / tributaryInitiationFactor);
     }
 
     private static void TraceChannelDownstream(
         int start,
         double initiationThreshold,
         HydrologyGenerationContext context,
+        HydrologyFastGrid fastGrid,
         int[] flowDirections,
-        double[] accumulation,
+        double[] physicalDischarge,
         int[] basinIds,
         HashSet<int> allowedRiverBasins,
         int[] lakeIds,
         byte[] riverCells)
     {
-        var width = context.Width;
-        var gridTopology = context.GridTopology;
+        var width = fastGrid.Width;
+        var height = fastGrid.Height;
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
+        var isLand = fastGrid.IsLand;
+        var isOcean = fastGrid.IsOcean;
         var extinctionFloor = initiationThreshold * 0.20;
         var current = start;
         var guard = 0;
@@ -250,8 +329,7 @@ internal sealed class NaturalRiverNetworkSelector
             if (riverCells[current] != 0)
                 break;
 
-            var pt = new GridPoint(current % width, current / width);
-            if (!IsRenderableRiverLand(pt, context.Mask, context.Topology, lakeIds))
+            if (!isLand[current] || isOcean[current] || lakeIds[current] > 0)
                 break;
             if (!allowedRiverBasins.Contains(basinIds[current]))
                 break;
@@ -260,13 +338,13 @@ internal sealed class NaturalRiverNetworkSelector
             if (current != start &&
                 context.Climate is not null &&
                 context.Climate.GetAridity(current) > 0.55 &&
-                accumulation[current] < extinctionFloor)
+                physicalDischarge[current] < extinctionFloor)
             {
                 break;
             }
 
             riverCells[current] = 1;
-            var next = DownstreamIndex(current, flowDirections[current], gridTopology);
+            var next = DownstreamIndexFast(current, flowDirections[current], width, height, leftX, rightX);
             if (next < 0)
                 break;
 
@@ -276,29 +354,34 @@ internal sealed class NaturalRiverNetworkSelector
 
     private static void EnsureMajorInlandSeaInflows(
         HydrologyGenerationContext context,
+        HydrologyFastGrid fastGrid,
         int[] flowDirections,
-        double[] accumulation,
+        double[] physicalDischarge,
         int[] basinIds,
         HashSet<int> allowedRiverBasins,
         int[] lakeIds,
         byte[] riverCells,
-        List<int>[] upstream,
-        double globalThreshold)
+        UpstreamAdjacency upstream,
+        int[] upstreamDepths,
+        double[] upstreamLengthKm,
+        double globalThreshold,
+        int minInlandSeaCells,
+        double minInlandSeaLengthKm)
     {
-        var width = context.Width;
-        var height = context.Height;
-        var gridTopology = context.GridTopology;
-        int[]? upstreamDepths = null;
+        var width = fastGrid.Width;
+        var height = fastGrid.Height;
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
+        var isLand = fastGrid.IsLand;
+        var isOcean = fastGrid.IsOcean;
 
         foreach (var body in context.WaterSurfaces.Bodies
                      .Where(b => b.Kind == WaterBodyKind.InlandSea)
                      .OrderByDescending(b => b.CellCount))
         {
             var lakeId = body.Id.Value;
-            if (HasVisibleLakeInflow(lakeId, riverCells, flowDirections, lakeIds, gridTopology))
+            if (HasVisibleLakeInflow(lakeId, riverCells, flowDirections, lakeIds, width, height, leftX, rightX))
                 continue;
-
-            upstreamDepths ??= BuildLongestUpstreamDepths(flowDirections, upstream, lakeIds, context.Mask, context.Topology, width, height, gridTopology);
 
             var bestMouth = -1;
             var bestScore = double.NegativeInfinity;
@@ -306,17 +389,16 @@ internal sealed class NaturalRiverNetworkSelector
             {
                 if (!allowedRiverBasins.Contains(basinIds[i]))
                     continue;
-                var pt = new GridPoint(i % width, i / width);
-                if (!IsRenderableRiverLand(pt, context.Mask, context.Topology, lakeIds))
+                if (!isLand[i] || isOcean[i] || lakeIds[i] > 0)
                     continue;
 
-                var downstream = DownstreamIndex(i, flowDirections[i], gridTopology);
+                var downstream = DownstreamIndexFast(i, flowDirections[i], width, height, leftX, rightX);
                 if (downstream < 0 || lakeIds[downstream] != lakeId)
                     continue;
-                if (upstreamDepths[i] < 8 || accumulation[i] < globalThreshold * 0.22)
+                if (upstreamDepths[i] < minInlandSeaCells || upstreamLengthKm[i] < minInlandSeaLengthKm || physicalDischarge[i] < globalThreshold * 0.22)
                     continue;
 
-                var score = accumulation[i] * 2.0 + upstreamDepths[i] * 3.0;
+                var score = physicalDischarge[i] * 2.0 + upstreamLengthKm[i] * 3.0;
                 if (score > bestScore)
                 {
                     bestScore = score;
@@ -327,7 +409,7 @@ internal sealed class NaturalRiverNetworkSelector
             if (bestMouth < 0)
                 continue;
 
-            var path = BuildLongestUpstreamPath(bestMouth, upstream, upstreamDepths, accumulation, lakeIds, context.Mask, context.Topology, width, gridTopology);
+            var path = BuildLongestUpstreamPath(bestMouth, upstream, upstreamDepths, physicalDischarge, lakeIds, fastGrid);
             foreach (var cell in path)
             {
                 if (lakeIds[cell] <= 0)
@@ -341,14 +423,17 @@ internal sealed class NaturalRiverNetworkSelector
         byte[] riverCells,
         int[] flowDirections,
         int[] lakeIds,
-        IGridTopology gridTopology)
+        int width,
+        int height,
+        int[] leftX,
+        int[] rightX)
     {
         for (var i = 0; i < riverCells.Length; i++)
         {
             if (riverCells[i] == 0)
                 continue;
 
-            var downstream = DownstreamIndex(i, flowDirections[i], gridTopology);
+            var downstream = DownstreamIndexFast(i, flowDirections[i], width, height, leftX, rightX);
             if (downstream >= 0 && lakeIds[downstream] == lakeId)
                 return true;
         }
@@ -358,19 +443,23 @@ internal sealed class NaturalRiverNetworkSelector
 
     private static void ExtendHeadwatersUpstream(
         HydrologyGenerationContext context,
+        HydrologyFastGrid fastGrid,
         double[] hydroSurface,
         int[] flowDirections,
-        double[] accumulation,
+        double[] physicalDischarge,
         int[] basinIds,
         HashSet<int> allowedRiverBasins,
         int[] lakeIds,
-        List<int>[] upstream,
+        UpstreamAdjacency upstream,
         int[] upstreamDepths,
         byte[] riverCells,
-        double baseHeadwaterFloor)
+        double baseHeadwaterFloor,
+        double minHeadwaterFloorQ)
     {
-        var width = context.Width;
-        var gridTopology = context.GridTopology;
+        var width = fastGrid.Width;
+        var isLand = fastGrid.IsLand;
+        var isOcean = fastGrid.IsOcean;
+        var rows = fastGrid.Metrics.Rows;
         var length = riverCells.Length;
 
         var tips = new List<int>();
@@ -380,7 +469,7 @@ internal sealed class NaturalRiverNetworkSelector
                 continue;
 
             var hasUpstreamRiver = false;
-            foreach (var prev in upstream[i])
+            foreach (var prev in upstream.GetUpstream(i))
             {
                 if (riverCells[prev] != 0)
                 {
@@ -395,7 +484,7 @@ internal sealed class NaturalRiverNetworkSelector
 
         tips.Sort((a, b) =>
         {
-            var cmp = accumulation[b].CompareTo(accumulation[a]);
+            var cmp = physicalDischarge[b].CompareTo(physicalDischarge[a]);
             return cmp != 0 ? cmp : a.CompareTo(b);
         });
 
@@ -405,26 +494,54 @@ internal sealed class NaturalRiverNetworkSelector
             var guard = 0;
             while (current >= 0 && guard++ < length)
             {
-                var next = SelectPrimaryUpstream(
-                    upstream[current]
-                        .Where(i => riverCells[i] == 0 && lakeIds[i] <= 0)
-                        .Where(i => allowedRiverBasins.Contains(basinIds[i]))
-                        .Where(i => IsRenderableRiverLand(new GridPoint(i % width, i / width), context.Mask, context.Topology, lakeIds)),
-                    upstreamDepths,
-                    accumulation,
-                    preferDepth: false);
+                var next = -1;
+                var bestPrimary = double.NegativeInfinity;
+                var bestSecondary = double.NegativeInfinity;
+                foreach (var candidate in upstream.GetUpstream(current))
+                {
+                    if (riverCells[candidate] != 0 || lakeIds[candidate] > 0)
+                        continue;
+                    if (!allowedRiverBasins.Contains(basinIds[candidate]))
+                        continue;
+                    if (!isLand[candidate] || isOcean[candidate])
+                        continue;
+
+                    var primary = physicalDischarge[candidate];
+                    var secondary = (double)upstreamDepths[candidate];
+                    if (next < 0 ||
+                        primary > bestPrimary ||
+                        (primary == bestPrimary && secondary > bestSecondary) ||
+                        (primary == bestPrimary && secondary == bestSecondary && candidate < next))
+                    {
+                        next = candidate;
+                        bestPrimary = primary;
+                        bestSecondary = secondary;
+                    }
+                }
+
                 if (next < 0)
                     break;
 
                 // Stop at open-lake outlets when the lake supplies more discharge than any land stream,
                 // keeping lake-fed rivers rooted at their lake outlet (SourceLakeId).
-                var incomingLakeFlow = ComputeIncomingLakeFlow(current, upstream, accumulation, lakeIds);
-                if (incomingLakeFlow > accumulation[next])
+                var incomingLakeFlow = ComputeIncomingLakeFlow(current, upstream, physicalDischarge, lakeIds);
+                if (incomingLakeFlow > physicalDischarge[next])
                     break;
 
                 var drop = Math.Max(0.0, hydroSurface[next] - hydroSurface[current]);
-                var slopeBoost = 1.0 + 0.25 * Math.Sqrt(drop / 18.0);
-                var localFloor = Math.Max(1.8, baseHeadwaterFloor / slopeBoost);
+                var slopeMPerKm = 0.0;
+                if (drop > 0.0)
+                {
+                    var dir = flowDirections[next];
+                    if ((uint)dir < 8u)
+                    {
+                        var stepKm = Math.Max(1.0, TectonicSpatialMath.StepCostKm(rows, next / width, current / width, DirDx[dir], DirDy[dir]));
+                        slopeMPerKm = drop / stepKm;
+                    }
+                }
+
+                var slopeBoost = 1.0 + 0.25 * Math.Sqrt(slopeMPerKm / 0.50);
+                var localFloor = Math.Max(minHeadwaterFloorQ, baseHeadwaterFloor / slopeBoost);
 
                 if (context.Climate is not null)
                 {
@@ -433,7 +550,7 @@ internal sealed class NaturalRiverNetworkSelector
                         localFloor *= 1.0 + (aridity - 0.55) / 0.45 * 1.4;
                 }
 
-                if (accumulation[next] < localFloor)
+                if (physicalDischarge[next] < localFloor)
                     break;
 
                 riverCells[next] = 1;
@@ -444,23 +561,30 @@ internal sealed class NaturalRiverNetworkSelector
 
     private static bool ActivateMajorTributaryJunctions(
         HydrologyGenerationContext context,
+        HydrologyFastGrid fastGrid,
         double[] hydroSurface,
         int[] flowDirections,
-        double[] accumulation,
+        double[] physicalDischarge,
         int[] basinIds,
         HashSet<int> allowedRiverBasins,
         int[] lakeIds,
         LandComponentMap landComponents,
         Dictionary<int, double> componentThresholds,
         int[] upstreamDepths,
+        double[] upstreamLengthKm,
         byte[] riverCells,
         double globalThreshold,
+        double minLocalThresholdQ,
         double tributaryInitiationFactor,
-        int minTributaryCells)
+        int minTributaryCells,
+        double minTributaryLengthKm)
     {
-        var width = context.Width;
-        var height = context.Height;
-        var gridTopology = context.GridTopology;
+        var width = fastGrid.Width;
+        var height = fastGrid.Height;
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
+        var isLand = fastGrid.IsLand;
+        var isOcean = fastGrid.IsOcean;
         var candidates = new List<int>();
 
         for (var y = 0; y < height; y++)
@@ -473,32 +597,33 @@ internal sealed class NaturalRiverNetworkSelector
                     continue;
                 if (!allowedRiverBasins.Contains(basinIds[idx]))
                     continue;
-                if (upstreamDepths[idx] < minTributaryCells)
+                if (upstreamDepths[idx] < minTributaryCells || upstreamLengthKm[idx] < minTributaryLengthKm)
+                    continue;
+                if (!isLand[idx] || isOcean[idx])
                     continue;
 
-                var pt = new GridPoint(x, y);
-                if (!IsRenderableRiverLand(pt, context.Mask, context.Topology, lakeIds))
-                    continue;
-
-                var downstream = DownstreamIndex(idx, flowDirections[idx], gridTopology);
+                var downstream = DownstreamIndexFast(idx, flowDirections[idx], width, height, leftX, rightX);
                 if (downstream < 0 || riverCells[downstream] == 0 || lakeIds[downstream] > 0)
                     continue;
 
                 var localThreshold = ComputeLocalInitiationThreshold(
                     idx,
-                    pt,
+                    x,
+                    y,
                     context,
+                    fastGrid,
                     hydroSurface,
                     flowDirections,
                     landComponents,
                     componentThresholds,
                     globalThreshold,
+                    minLocalThresholdQ,
                     tributaryInitiationFactor);
-                var tributaryThreshold = Math.Max(3.5, localThreshold * 0.45);
+                var tributaryThreshold = Math.Max(minLocalThresholdQ * 1.3, localThreshold * 0.45);
                 if (context.Climate is not null && context.Climate.GetAridity(idx) > 0.60)
                     tributaryThreshold *= 1.25;
 
-                if (accumulation[idx] >= tributaryThreshold)
+                if (physicalDischarge[idx] >= tributaryThreshold)
                     candidates.Add(idx);
             }
         }
@@ -508,7 +633,7 @@ internal sealed class NaturalRiverNetworkSelector
 
         candidates.Sort((a, b) =>
         {
-            var cmp = accumulation[b].CompareTo(accumulation[a]);
+            var cmp = physicalDischarge[b].CompareTo(physicalDischarge[a]);
             return cmp != 0 ? cmp : a.CompareTo(b);
         });
 
@@ -520,15 +645,15 @@ internal sealed class NaturalRiverNetworkSelector
 
     private static double ComputeIncomingLakeFlow(
         int cellIndex,
-        List<int>[] upstream,
-        double[] accumulation,
+        UpstreamAdjacency upstream,
+        double[] physicalDischarge,
         int[] lakeIds)
     {
         var total = 0.0;
-        foreach (var prev in upstream[cellIndex])
+        foreach (var prev in upstream.GetUpstream(cellIndex))
         {
             if (lakeIds[prev] > 0)
-                total += accumulation[prev];
+                total += physicalDischarge[prev];
         }
 
         return total;
@@ -537,24 +662,28 @@ internal sealed class NaturalRiverNetworkSelector
     private static void PruneShortTwigs(
         byte[] riverCells,
         int[] flowDirections,
-        double[] accumulation,
+        double[] physicalDischarge,
         int[] lakeIds,
-        List<int>[] upstream,
-        MapMask mask,
-        WaterBodyTopology topology,
-        IGridTopology gridTopology,
-        int width,
-        int height,
+        UpstreamAdjacency upstream,
+        HydrologyFastGrid fastGrid,
         int minTributaryCells,
+        double minTributaryLengthKm,
         int minStandaloneCells,
+        double minStandaloneLengthKm,
         double globalThreshold)
     {
+        var width = fastGrid.Width;
+        var height = fastGrid.Height;
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
+        var rows = fastGrid.Metrics.Rows;
         var length = riverCells.Length;
+        var upstreamCount = new int[length];
+        var downstreamCell = new int[length];
 
         for (var pass = 0; pass < 3; pass++)
         {
-            var upstreamCount = new int[length];
-            var downstreamCell = new int[length];
+            Array.Clear(upstreamCount);
             Array.Fill(downstreamCell, -1);
 
             for (var i = 0; i < length; i++)
@@ -562,7 +691,7 @@ internal sealed class NaturalRiverNetworkSelector
                 if (riverCells[i] == 0)
                     continue;
 
-                var next = DownstreamIndex(i, flowDirections[i], gridTopology);
+                var next = DownstreamIndexFast(i, flowDirections[i], width, height, leftX, rightX);
                 if (next >= 0 && riverCells[next] != 0 && lakeIds[next] <= 0)
                 {
                     downstreamCell[i] = next;
@@ -571,16 +700,19 @@ internal sealed class NaturalRiverNetworkSelector
             }
 
             var prunedAny = false;
+            var chain = new List<int>();
             for (var head = 0; head < length; head++)
             {
                 if (riverCells[head] == 0 || upstreamCount[head] != 0)
                     continue;
-                if (ComputeIncomingLakeFlow(head, upstream, accumulation, lakeIds) > 0.0)
+                if (ComputeIncomingLakeFlow(head, upstream, physicalDischarge, lakeIds) > 0.0)
                     continue;
 
-                // Walk down this unbranched Order-1 headwater chain until a confluence or terminal.
-                var chain = new List<int>();
+                // Walk down this unbranched Order-1 headwater chain until a confluence or terminal,
+                // measuring its true physical length in kilometers.
+                chain.Clear();
                 var current = head;
+                var chainLengthKm = 0.0;
                 var endsAtConfluence = false;
                 var guard = 0;
 
@@ -590,6 +722,10 @@ internal sealed class NaturalRiverNetworkSelector
                     var next = downstreamCell[current];
                     if (next < 0)
                         break;
+
+                    var dir = flowDirections[current];
+                    if ((uint)dir < 8u)
+                        chainLengthKm += TectonicSpatialMath.StepCostKm(rows, current / width, next / width, DirDx[dir], DirDy[dir]);
 
                     if (upstreamCount[next] >= 2)
                     {
@@ -601,7 +737,7 @@ internal sealed class NaturalRiverNetworkSelector
                 }
 
                 var mouthCell = chain[^1];
-                var mouthDischarge = accumulation[mouthCell];
+                var mouthDischarge = physicalDischarge[mouthCell];
 
                 bool shouldPrune;
                 if (endsAtConfluence)
@@ -609,14 +745,18 @@ internal sealed class NaturalRiverNetworkSelector
                     // Never prune the stronger trunk branch at a confluence; only prune short side twigs.
                     var confluence = downstreamCell[mouthCell];
                     var isStrongestInflow = true;
-                    var confPoint = new GridPoint(confluence % width, confluence / width);
-                    foreach (var n in gridTopology.GetNeighbors8(confPoint))
+                    var cy = confluence / width;
+                    var cx = confluence - cy * width;
+                    for (var dir = 0; dir < 8; dir++)
                     {
-                        var nIdx = n.Y * width + n.X;
+                        if (!TryStepFast(cx, cy, dir, width, height, leftX, rightX, out var nx, out var ny))
+                            continue;
+
+                        var nIdx = ny * width + nx;
                         if (nIdx == mouthCell || riverCells[nIdx] == 0 || downstreamCell[nIdx] != confluence)
                             continue;
 
-                        if (accumulation[nIdx] >= mouthDischarge)
+                        if (physicalDischarge[nIdx] >= mouthDischarge)
                         {
                             isStrongestInflow = false;
                             break;
@@ -624,12 +764,12 @@ internal sealed class NaturalRiverNetworkSelector
                     }
 
                     shouldPrune = !isStrongestInflow &&
-                                  chain.Count < minTributaryCells &&
+                                  (chain.Count < minTributaryCells || chainLengthKm < minTributaryLengthKm) &&
                                   mouthDischarge < globalThreshold * 2.2;
                 }
                 else
                 {
-                    shouldPrune = chain.Count < minStandaloneCells &&
+                    shouldPrune = (chain.Count < minStandaloneCells || chainLengthKm < minStandaloneLengthKm) &&
                                   mouthDischarge < globalThreshold * 1.45;
                 }
 
@@ -648,15 +788,19 @@ internal sealed class NaturalRiverNetworkSelector
 
     private static Dictionary<int, double> BuildComponentThresholds(
         HydrologyGenerationContext context,
-        double[] accumulation,
+        HydrologyFastGrid fastGrid,
+        double[] physicalDischarge,
         int[] flowDirections,
         int[] lakeIds,
         LandComponentMap landComponents,
-        double globalThreshold)
+        double globalThreshold,
+        double areaScale)
     {
         var valuesByComponent = new Dictionary<int, List<double>>();
-        var width = context.Width;
-        var height = context.Height;
+        var width = fastGrid.Width;
+        var height = fastGrid.Height;
+        var isLand = fastGrid.IsLand;
+        var isOcean = fastGrid.IsOcean;
 
         for (var y = 0; y < height; y++)
         {
@@ -667,7 +811,7 @@ internal sealed class NaturalRiverNetworkSelector
                 var componentId = landComponents.ComponentIds[idx];
                 if (componentId <= 0 || flowDirections[idx] < 0)
                     continue;
-                if (!IsRenderableRiverLand(new GridPoint(x, y), context.Mask, context.Topology, lakeIds))
+                if (!isLand[idx] || isOcean[idx] || lakeIds[idx] > 0)
                     continue;
 
                 if (!valuesByComponent.TryGetValue(componentId, out var list))
@@ -676,23 +820,26 @@ internal sealed class NaturalRiverNetworkSelector
                     valuesByComponent[componentId] = list;
                 }
 
-                list.Add(accumulation[idx]);
+                list.Add(physicalDischarge[idx]);
             }
         }
 
         var thresholds = new Dictionary<int, double>();
         foreach (var component in landComponents.Components)
         {
-            if (component.CellCount >= 2800)
+            var normalizedAreaKm2 = component.AreaKm2 > 0.0
+                ? component.AreaKm2 / Math.Max(0.05, areaScale)
+                : component.CellCount * 1000.0;
+            if (normalizedAreaKm2 >= 2_800_000.0)
                 continue;
             if (!valuesByComponent.TryGetValue(component.Id, out var values) || values.Count == 0)
                 continue;
 
             values.Sort();
-            var percentile = component.CellCount switch
+            var percentile = normalizedAreaKm2 switch
             {
-                < 220 => 0.96,
-                < 850 => 0.94,
+                < 220_000.0 => 0.96,
+                < 850_000.0 => 0.94,
                 _ => 0.91
             };
             var local = PercentileSorted(values, percentile);

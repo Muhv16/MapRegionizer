@@ -14,8 +14,8 @@ public sealed class ClimateGenerationOptions
     public double PoleCoolingCelsius { get; init; } = 55.0;
     /// <summary>Exponent (&gt; 0) shaping the latitude-to-temperature cooling curve (default: <c>1.35</c>).</summary>
     public double LatitudeCurveExponent { get; init; } = 1.35;
-    /// <summary>Vertical temperature lapse rate in °C per meter of elevation (&gt;= 0, default: <c>0.0045</c>).</summary>
-    public double LapseRateCelsiusPerMeter { get; init; } = 0.0045;
+    /// <summary>Vertical temperature lapse rate in °C per meter of elevation (&gt;= 0, default: <c>0.0056</c>).</summary>
+    public double LapseRateCelsiusPerMeter { get; init; } = 0.0056;
     /// <summary>Baseline annual temperature seasonality amplitude in °C (default: <c>6.0</c>).</summary>
     public double BaseSeasonalityCelsius { get; init; } = 6.0;
     /// <summary>Additional seasonality amplitude contributed by high latitude in °C (default: <c>18.0</c>).</summary>

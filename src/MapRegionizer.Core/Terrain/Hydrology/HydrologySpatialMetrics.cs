@@ -132,17 +132,20 @@ internal static class HydrologySpatialMetrics
         int[] lakeIds,
         double[]? incomingBoundaryRunoff = null)
     {
+        var fastGrid = context.GetFastGrid();
         var width = context.Width;
         var height = context.Height;
         var length = width * height;
-        var gridTopology = context.GridTopology;
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
+        var isOceanMask = fastGrid.IsOcean;
         var rowAreaKm2 = BuildRowCellAreaKm2(context.SpatialContext, width, height);
 
         // Build effective downstream index per cell, incorporating any cycle-free planarity
         // redirections from RiverTopologyGraph so tributaries always drain into their parent.
         var downstream = new int[length];
         for (var i = 0; i < length; i++)
-            downstream[i] = DownstreamIndex(i, flowDirections[i], gridTopology);
+            downstream[i] = DownstreamIndexFast(i, flowDirections[i], width, height, leftX, rightX);
 
         if (riverTopology is not null)
         {
@@ -169,9 +172,7 @@ internal static class HydrologySpatialMetrics
             for (var x = 0; x < width; x++)
             {
                 var idx = row + x;
-                var pt = new GridPoint(x, y);
-                var isOcean = !context.Mask.IsLand(pt) && context.Topology.IsOceanicWater(pt);
-                if (!isOcean)
+                if (!isOceanMask[idx])
                 {
                     catchmentCells[idx] = 1;
                     catchmentAreaKm2[idx] = cellArea;

@@ -71,13 +71,13 @@ Defaults:
 EquatorTemperatureCelsius = 28
 PoleCoolingCelsius = 55
 LatitudeCurveExponent = 1.35
-LapseRateCelsiusPerMeter = 0.0045
+LapseRateCelsiusPerMeter = 0.0056
 ```
 
-Land temperature is cooled by elevation:
+Land temperature is cooled by elevation (using sea level `0 m` on oceans/shelves and positive surface elevation on elevated inland lakes and land):
 
 ```text
-temp -= elevationMeters * LapseRateCelsiusPerMeter
+temp -= surfaceElevationMeters * LapseRateCelsiusPerMeter
 ```
 
 Terrain classes then add small local modifiers. Mountains and highlands cool the cell; dry basins and desert plateau candidates warm it slightly. Large water bodies reduce seasonality, while inland distance increases seasonal range:
@@ -91,58 +91,36 @@ summerTemp += continentality * ContinentalSummerBoost
 winterTemp -= continentality * ContinentalWinterPenalty
 ```
 
-`continentality` is based on distance to ocean, ocean-sea, inland sea, or a lake above `LargeLakeMinCellCount`.
+`continentality` is computed from spherical physical-kilometer distance (weighted Dijkstra via `TerrainSpatialMetrics`, ~`3100 km` full-strength reference scaled by `ContinentalityDistanceCells / 96` and planet radius) to ocean, ocean-sea, inland sea, or large lakes (`~80,000 km²` reference scaled by `LargeLakeMinCellCount / 220`).
 
 ## Moisture And Winds
 
-The generator builds moisture from sources and a wind march rather than pure noise.
+The generator builds moisture from sources and a resolution-invariant physical-kilometer wind march rather than pure pixel-scale noise.
 
 Large sources:
 
 - ocean;
 - ocean seas;
 - inland seas;
-- large lakes.
+- large lakes (by physical area in km²).
 
 Local sources:
 
 - smaller lakes;
-- visible rivers;
+- visible rivers (physical km²-equivalent drainage with ~`75 km` exponential corridor spread);
 - deltas and river mouths;
-- modest land evapotranspiration in warm cells.
+- land evapotranspiration and partial precipitation recycling in warm cells.
 
-For each latitude row, the stage selects an earth-like prevailing wind:
+Prevailing planetary circulation uses smooth $C^1$ transitions across the subtropical horse latitudes (`21°–39°`) and subpolar fronts (`51°–69°`), blending easterly trade winds, mid-latitude westerlies, and polar easterlies with symmetric meridional drift and lateral eddy mixing so no hard horizontal wind seams form at `±30°` or `±60°`. Zonal vertical-motion belts modulate rainfall and drying: equatorial ITCZ ascent (`|lat| < ~12°`), subtropical high-pressure subsidence (`|lat| ~ 18°–36°`), and mid-latitude stormtracks (`~42°–62°`).
 
-```text
-Tropics:        east -> west
-Midlatitudes:   west -> east
-Polar:          east -> west
-```
-
-It also adds a small north-south component:
-
-- Hadley belt moves toward the equator;
-- midlatitudes drift weakly poleward;
-- polar air drifts toward lower latitudes.
-
-Cells are processed from upwind edge to downwind edge. Incoming moisture combines the previous upwind cell, a small vertical wind component, and local evaporation. Rainfall removes moisture from the air parcel.
+Advection uses an exact exponential integrator normalized to physical step distance (`StepXKm` vs a `680 km` reference length) and executes two passes so global `CylindricalXTopology` grids wrap seamlessly across `X = 0 / W - 1` while open regional windows strictly honor `IClimateBoundaryContext`. Fine precipitation variation uses seamless 3D spherical `TerrainNoise3D` instead of per-cell `Random`.
 
 ## Orography And Rain Shadow
 
-Orographic rainfall is based on upwind slope:
+Orographic rainfall and leeward descent drying are evaluated strictly on the **atmospheric surface elevation** (`0 m` over oceans and continental shelves, positive surface height over mountain lakes, exposed elevation on land), so submarine trenches and continental slopes never generate fictitious oceanic rainfall or rain shadows.
 
-```text
-slopeUpwind = elevation[cell] - elevation[upwindCell]
-orographicRain += max(0, slopeUpwind) * OrographicStrength
-```
-
-The effect is strengthened by `Mountain`, `Highland`, `RidgeContinuity`, and `FoothillInfluence`. When air descends, the stage adds drying:
-
-```text
-descentDrying += max(0, elevation[upwindCell] - elevation[cell]) * DescentDrying
-```
-
-This feeds `RainShadow`, which reduces later precipitation and final moisture. Dry terrain classes such as `DryBasin` and `DesertPlateauCandidate` add a smaller local drying signal.
+- Windward climbs remove moisture multiplicatively (`1 - exp(-dz / 1800 * strength)`) and emit precipitation intensity proportional to physical slope (`m/km`), keeping moisture depletion and windward rainfall consistent across grid resolutions.
+- Leeward descent builds `RainShadow`, which decays exponentially in physical kilometers (`~560 km` over land, `~220 km` over large water) and is laterally smoothed in km to prevent single-row horizontal streaks behind isolated peaks. Dry terrain classes (`DryBasin`, `DesertPlateauCandidate`) add a smaller local drying signal.
 
 ## Continental Drying
 
@@ -239,7 +217,7 @@ This allows:
 
 Habitability and agriculture are normalized `0..1` fields. Habitability favors moderate temperature, moderate moisture, rivers, and lower elevations. Agriculture favors warm temperatures, sufficient but not excessive moisture, and river corridors more strongly than biome moisture.
 
-`Moisture` remains the physical-ish moisture field. `BiomeMoisture` is a presentation/classification field. It is land-normalized separately inside broad temperature bands, then nudged by wet coasts, windward rainfall, and small river-valley bonuses. This keeps a dry world from losing all rainforests and wet forests, while still letting physical moisture stay available for diagnostics.
+`Moisture` remains the physical moisture field. `BiomeMoisture` is a presentation/classification field that applies a softened, aridity-gated land band normalization (`<= 32%` blend) plus coastal, windward, and river-valley adjustments so globally arid worlds stay visibly arid while preserving biome contrast. Snow overlays and mountain ice require both cold summers and snowfall supply, allowing dry high plateaus (Tibet/Altiplano analogs) to classify as `ColdDesert`, `Steppe`, or `AlpineTundra` rather than solid glaciers.
 
 Overlay fields are not base biomes:
 

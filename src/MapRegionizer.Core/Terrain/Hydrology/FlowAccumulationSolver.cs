@@ -1,6 +1,7 @@
 using MapRegionizer.Core.Climate;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Spatial;
+using MapRegionizer.Core.Tectonics;
 using static MapRegionizer.Core.Terrain.HydrologyGridMath;
 using static MapRegionizer.Core.Terrain.HydrologyTerrainRules;
 
@@ -8,24 +9,41 @@ namespace MapRegionizer.Core.Terrain;
 
 internal sealed class FlowAccumulationSolver
 {
+    private const double ExtremeAridEvaporationLengthKm = 1750.0;
+
     internal static double[] BuildLocalRunoff(
         MapMask mask,
         ElevationMap elevation,
         WaterBodyTopology topology,
         GeneratedLakeMap generatedLakes,
-        ClimateRunoffEstimate? climate = null)
+        ClimateRunoffEstimate? climate = null,
+        HydrologyFastGrid? fastGrid = null)
     {
-        var runoff = new double[mask.Width * mask.Height];
-        for (var y = 0; y < mask.Height; y++)
+        var width = mask.Width;
+        var height = mask.Height;
+        var runoff = new double[width * height];
+        var isLandMask = fastGrid?.IsLand;
+        var isOceanMask = fastGrid?.IsOcean;
+        var isSourceLandMask = fastGrid?.IsSourceLand;
+
+        for (var y = 0; y < height; y++)
         {
-            for (var x = 0; x < mask.Width; x++)
+            var row = y * width;
+            for (var x = 0; x < width; x++)
             {
-                var point = new GridPoint(x, y);
-                var index = y * mask.Width + x;
-                if (!mask.IsLand(point) && topology.IsOceanicWater(point))
+                var index = row + x;
+                var isOcean = isOceanMask is not null
+                    ? isOceanMask[index]
+                    : !mask.IsLand(new GridPoint(x, y)) && topology.IsOceanicWater(new GridPoint(x, y));
+                if (isOcean)
                     continue;
 
-                if (elevation.HasWaterSurface(point) && !generatedLakes.Contains(point) && !mask.IsLand(point))
+                var isLand = isLandMask is not null ? isLandMask[index] : mask.IsLand(new GridPoint(x, y));
+                var isGeneratedLake = isSourceLandMask is not null
+                    ? isLand && !isSourceLandMask[index]
+                    : generatedLakes.Contains(new GridPoint(x, y));
+
+                if (elevation.HasWaterSurface(x, y) && !isGeneratedLake && !isLand)
                 {
                     runoff[index] = climate is null
                         ? 0.25
@@ -33,9 +51,9 @@ internal sealed class FlowAccumulationSolver
                     continue;
                 }
 
-                var height = Math.Max(0.0, elevation.GetBedElevation(point));
-                var terrain = elevation.GetTerrainClass(point);
-                var altitude = Math.Clamp(height / 2600.0, 0, 1);
+                var heightMeters = Math.Max(0.0, elevation.GetBedElevation(x, y));
+                var terrain = elevation.GetTerrainClass(x, y);
+                var altitude = Math.Clamp(heightMeters / 2600.0, 0.0, 1.0);
 
                 if (climate is not null)
                 {
@@ -43,8 +61,8 @@ internal sealed class FlowAccumulationSolver
                     var temperature = climate.MeanAnnualTemperature[index];
                     var aridity = climate.GetAridity(index);
 
-                    var foothill = elevation.GetFoothillInfluence(point);
-                    var basin = elevation.GetBasinInfluence(point);
+                    var foothill = elevation.GetFoothillInfluence(x, y);
+                    var basin = elevation.GetBasinInfluence(x, y);
 
                     // Steep wet catchments shed a larger fraction of precipitation as surface runoff;
                     // arid interiors lose most rainfall to evapotranspiration.
@@ -59,11 +77,11 @@ internal sealed class FlowAccumulationSolver
                     continue;
                 }
 
-                var foothillFallback = elevation.GetFoothillInfluence(point) * 0.58;
-                var pass = elevation.GetMountainPassPotential(point) * 0.42;
-                var rough = Math.Clamp(1.0 - Math.Abs(elevation.GetRoughness(point) - 0.48) * 1.45, 0.12, 1.0) * 0.32;
-                var basinEdge = elevation.GetBasinInfluence(point) * (terrain is TerrainClassKind.DryBasin ? -0.34 : 0.24);
-                var ridgePenalty = elevation.GetRidgeContinuity(point) * (terrain == TerrainClassKind.Mountain ? 0.22 : 0.38);
+                var foothillFallback = elevation.GetFoothillInfluence(x, y) * 0.58;
+                var pass = elevation.GetMountainPassPotential(x, y) * 0.42;
+                var rough = Math.Clamp(1.0 - Math.Abs(elevation.GetRoughness(x, y) - 0.48) * 1.45, 0.12, 1.0) * 0.32;
+                var basinEdge = elevation.GetBasinInfluence(x, y) * (terrain is TerrainClassKind.DryBasin ? -0.34 : 0.24);
+                var ridgePenalty = elevation.GetRidgeContinuity(x, y) * (terrain == TerrainClassKind.Mountain ? 0.22 : 0.38);
                 var terrainBonus = terrain switch
                 {
                     TerrainClassKind.Mountain => 0.36,
@@ -84,42 +102,130 @@ internal sealed class FlowAccumulationSolver
     internal static double[] BuildTransmissionRetention(
         MapMask mask,
         int[] lakeIds,
-        ClimateRunoffEstimate? climate)
+        ClimateRunoffEstimate? climate,
+        HydrologyFastGrid? fastGrid = null)
     {
-        var length = mask.Width * mask.Height;
+        var width = mask.Width;
+        var height = mask.Height;
+        var length = width * height;
         var retention = new double[length];
         Array.Fill(retention, 1.0);
         if (climate is null)
             return retention;
 
-        for (var y = 0; y < mask.Height; y++)
+        var isLandMask = fastGrid?.IsLand;
+        var rows = fastGrid?.Metrics.Rows;
+        var evapLengthKm = ExtremeAridEvaporationLengthKm * (fastGrid?.PlanetLengthScale ?? 1.0);
+
+        for (var y = 0; y < height; y++)
         {
-            var row = y * mask.Width;
-            for (var x = 0; x < mask.Width; x++)
+            var row = y * width;
+            // Average D8 step length in physical km at this latitude row (cardinal + diagonal blend).
+            var avgStepKm = rows is not null
+                ? 0.5 * (rows[y].StepXKm + rows[y].StepYKm) * 1.12
+                : 39.0;
+
+            for (var x = 0; x < width; x++)
             {
                 var idx = row + x;
-                if (lakeIds[idx] > 0 || !mask.IsLand(new GridPoint(x, y)))
+                var isLand = isLandMask is not null ? isLandMask[idx] : mask.IsLand(new GridPoint(x, y));
+                if (lakeIds[idx] > 0 || !isLand)
                     continue;
 
-                // Channels crossing hot arid belts experience gradual evaporative transmission loss
-                // (~2.4%/cell in extreme desert, 0% in humid climates).
+                // Resolution-invariant exponential evaporative transmission loss over physical km:
+                // small desert washes dry out while major exotic rivers cross deserts consistently across grid sizes.
+                // Floor at 0.96 guards ultra-coarse synthetic grids (> 75 km/cell) from single-step collapse.
                 var aridity = climate.GetAridity(idx);
                 if (aridity > 0.15)
-                    retention[idx] = 1.0 - (aridity - 0.15) / 0.85 * 0.024;
+                {
+                    var aridIntensity = (aridity - 0.15) / 0.85;
+                    retention[idx] = Math.Clamp(Math.Exp(-(avgStepKm * aridIntensity) / Math.Max(100.0, evapLengthKm)), 0.96, 1.0);
+                }
             }
         }
 
         return retention;
     }
 
+    /// <summary>
+    /// Computes resolution-invariant area-weighted physical discharge in m^3/s along the current
+    /// acyclic drainage graph (before river network thresholding) in O(N) topological order.
+    /// </summary>
+    internal static double[] ComputePhysicalDischargeM3PerSec(
+        HydrologyGenerationContext context,
+        int[] flowDirections,
+        double[] localRunoff,
+        double[] transmissionRetention,
+        double[]? incomingBoundaryRunoff)
+    {
+        var fastGrid = context.GetFastGrid();
+        var width = context.Width;
+        var height = context.Height;
+        var length = width * height;
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
+        var isOcean = fastGrid.IsOcean;
+        var rows = fastGrid.Metrics.Rows;
+
+        var downstream = new int[length];
+        var indegree = new int[length];
+        var discharge = new double[length];
+
+        for (var y = 0; y < height; y++)
+        {
+            var row = y * width;
+            var cellAreaKm2 = rows[y].AreaKm2;
+            var runoffToQ = cellAreaKm2 * HydrologySpatialMetrics.SpecificRunoffM3PerSecPerKm2;
+            for (var x = 0; x < width; x++)
+            {
+                var idx = row + x;
+                if (!isOcean[idx])
+                {
+                    var runoff = localRunoff[idx];
+                    if (incomingBoundaryRunoff is not null && incomingBoundaryRunoff[idx] > 0.0)
+                        runoff += incomingBoundaryRunoff[idx];
+                    discharge[idx] = Math.Max(0.0, runoff) * runoffToQ;
+                }
+
+                var next = DownstreamIndexFast(idx, flowDirections[idx], width, height, leftX, rightX);
+                downstream[idx] = next;
+                if (next >= 0 && next < length)
+                    indegree[next]++;
+            }
+        }
+
+        var queue = new Queue<int>();
+        for (var i = 0; i < length; i++)
+        {
+            if (indegree[i] == 0)
+                queue.Enqueue(i);
+        }
+
+        while (queue.Count > 0)
+        {
+            var u = queue.Dequeue();
+            var v = downstream[u];
+            if (v < 0 || v >= length)
+                continue;
+
+            discharge[v] += discharge[u] * transmissionRetention[u];
+            indegree[v]--;
+            if (indegree[v] == 0)
+                queue.Enqueue(v);
+        }
+
+        return discharge;
+    }
+
     internal static double[] AccumulateFlow(int[] flowDirections, double[] localRunoff, int width, int height, IGridTopology? topology = null)
     {
         topology ??= new CylindricalXTopology(width, height);
+        BuildHorizontalNeighbors(width, topology, out var leftX, out var rightX);
         var length = flowDirections.Length;
         var indegree = new int[length];
         for (var index = 0; index < length; index++)
         {
-            var downstream = DownstreamIndex(index, flowDirections[index], topology);
+            var downstream = DownstreamIndexFast(index, flowDirections[index], width, height, leftX, rightX);
             if (downstream >= 0)
                 indegree[downstream]++;
         }
@@ -135,7 +241,7 @@ internal sealed class FlowAccumulationSolver
         while (queue.Count > 0)
         {
             var index = queue.Dequeue();
-            var downstream = DownstreamIndex(index, flowDirections[index], topology);
+            var downstream = DownstreamIndexFast(index, flowDirections[index], width, height, leftX, rightX);
             if (downstream < 0)
                 continue;
 
@@ -148,52 +254,70 @@ internal sealed class FlowAccumulationSolver
         return accumulation;
     }
 
+    internal static UpstreamAdjacency BuildUpstreamAdjacency(int[] flowDirections, int width, int height, HydrologyFastGrid fastGrid) =>
+        UpstreamAdjacency.BuildFromFlowDirections(flowDirections, width, height, fastGrid.LeftX, fastGrid.RightX);
+
     internal static int[] BuildLongestUpstreamDepths(
         int[] flowDirections,
-        List<int>[] upstream,
+        UpstreamAdjacency upstream,
         int[] lakeIds,
-        MapMask mask,
-        WaterBodyTopology topology,
-        int width,
-        int height,
-        IGridTopology? gridTopology = null)
+        HydrologyFastGrid fastGrid,
+        out double[] upstreamLengthKm)
     {
-        gridTopology ??= new CylindricalXTopology(width, height);
-        var depth = new int[flowDirections.Length];
-        var remaining = new int[flowDirections.Length];
+        var width = fastGrid.Width;
+        var height = fastGrid.Height;
+        var length = flowDirections.Length;
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
+        var isLand = fastGrid.IsLand;
+        var isOcean = fastGrid.IsOcean;
+        var rows = fastGrid.Metrics.Rows;
+
+        var depth = new int[length];
+        upstreamLengthKm = new double[length];
+        var remaining = new int[length];
         var queue = new Queue<int>();
-        for (var index = 0; index < flowDirections.Length; index++)
+
+        for (var index = 0; index < length; index++)
         {
-            var point = new GridPoint(index % width, index / width);
-            if (!IsRenderableRiverLand(point, mask, topology, lakeIds))
+            if (!isLand[index] || isOcean[index] || lakeIds[index] > 0)
                 continue;
 
             var validUpstream = 0;
-            foreach (var upstreamIndex in upstream[index])
+            foreach (var upstreamIndex in upstream.GetUpstream(index))
             {
-                var upstreamPoint = new GridPoint(upstreamIndex % width, upstreamIndex / width);
-                if (IsRenderableRiverLand(upstreamPoint, mask, topology, lakeIds))
+                if (isLand[upstreamIndex] && !isOcean[upstreamIndex] && lakeIds[upstreamIndex] <= 0)
                     validUpstream++;
             }
 
             remaining[index] = validUpstream;
+            depth[index] = 1;
             if (validUpstream == 0)
                 queue.Enqueue(index);
-            depth[index] = 1;
         }
 
         while (queue.Count > 0)
         {
             var index = queue.Dequeue();
-            var downstream = DownstreamIndex(index, flowDirections[index], gridTopology);
+            var dir = flowDirections[index];
+            var downstream = DownstreamIndexFast(index, dir, width, height, leftX, rightX);
             if (downstream < 0)
                 continue;
 
-            var downstreamPoint = new GridPoint(downstream % width, downstream / width);
-            if (!IsRenderableRiverLand(downstreamPoint, mask, topology, lakeIds))
+            if (!isLand[downstream] || isOcean[downstream] || lakeIds[downstream] > 0)
                 continue;
 
-            depth[downstream] = Math.Max(depth[downstream], depth[index] + 1);
+            var uy = index / width;
+            var vy = downstream / width;
+            var stepKm = TectonicSpatialMath.StepCostKm(rows, uy, vy, DirDx[dir], DirDy[dir]);
+            var candidateLen = upstreamLengthKm[index] + stepKm;
+            if (candidateLen > upstreamLengthKm[downstream])
+                upstreamLengthKm[downstream] = candidateLen;
+
+            var candidateDepth = depth[index] + 1;
+            if (candidateDepth > depth[downstream])
+                depth[downstream] = candidateDepth;
+
             remaining[downstream]--;
             if (remaining[downstream] == 0)
                 queue.Enqueue(downstream);
@@ -202,72 +326,49 @@ internal sealed class FlowAccumulationSolver
         return depth;
     }
 
-    internal static bool IsLongRiverMouthCandidate(
-        int index,
-        int[] flowDirections,
-        byte[] riverCells,
-        int[] basinIds,
-        Dictionary<int, DrainageBasin> basinById,
-        HashSet<int> allowedRiverBasins,
-        int[] lakeIds,
-        MapMask mask,
-        WaterBodyTopology topology,
-        int width,
-        int height,
-        IGridTopology? gridTopology = null)
-    {
-        gridTopology ??= new CylindricalXTopology(width, height);
-        var point = new GridPoint(index % width, index / width);
-        if (!IsRenderableRiverLand(point, mask, topology, lakeIds) || !allowedRiverBasins.Contains(basinIds[index]))
-            return false;
-        if (!basinById.TryGetValue(basinIds[index], out var basin) ||
-            basin.TargetKind is DrainageTargetKind.EndorheicDryBasin)
-            return false;
-
-        var downstream = DownstreamIndex(index, flowDirections[index], gridTopology);
-        if (downstream < 0)
-            return false;
-
-        var downstreamPoint = new GridPoint(downstream % width, downstream / width);
-        if (IsWaterTarget(downstreamPoint, mask, topology, lakeIds))
-            return true;
-
-        return riverCells[index] != 0 && riverCells[downstream] == 0;
-    }
-
     internal static List<int> BuildLongestUpstreamPath(
         int mouthIndex,
-        List<int>[] upstream,
+        UpstreamAdjacency upstream,
         int[] upstreamDepths,
-        double[] accumulation,
+        double[] primaryDischarge,
         int[] lakeIds,
-        MapMask mask,
-        WaterBodyTopology topology,
-        int width,
-        IGridTopology? gridTopology = null)
+        HydrologyFastGrid fastGrid)
     {
         var path = new List<int>();
         var current = mouthIndex;
         var seen = new HashSet<int>();
-        while (current >= 0 && current < upstream.Length && seen.Add(current))
+        var isLand = fastGrid.IsLand;
+        var isOcean = fastGrid.IsOcean;
+
+        while (current >= 0 && current < upstream.CellCount && seen.Add(current))
         {
             path.Add(current);
-            var next = SelectPrimaryUpstream(
-                upstream[current]
-                    .Where(i => lakeIds[i] <= 0)
-                    .Where(i =>
-                    {
-                        var point = new GridPoint(i % width, i / width);
-                        return IsRenderableRiverLand(point, mask, topology, lakeIds);
-                    }),
-                upstreamDepths,
-                accumulation,
-                preferDepth: true);
+            var best = -1;
+            var bestPrimary = double.NegativeInfinity;
+            var bestSecondary = double.NegativeInfinity;
 
-            if (next < 0)
+            foreach (var candidate in upstream.GetUpstream(current))
+            {
+                if (lakeIds[candidate] > 0 || !isLand[candidate] || isOcean[candidate])
+                    continue;
+
+                var primary = (double)upstreamDepths[candidate];
+                var secondary = primaryDischarge[candidate];
+                if (best < 0 ||
+                    primary > bestPrimary ||
+                    (primary == bestPrimary && secondary > bestSecondary) ||
+                    (primary == bestPrimary && secondary == bestSecondary && candidate < best))
+                {
+                    best = candidate;
+                    bestPrimary = primary;
+                    bestSecondary = secondary;
+                }
+            }
+
+            if (best < 0)
                 break;
 
-            current = next;
+            current = best;
         }
 
         return path;
@@ -308,10 +409,12 @@ internal sealed class FlowAccumulationSolver
 
     internal static List<int>[] BuildUpstreamLists(int[] flowDirections, int width, int height, IGridTopology? topology = null)
     {
+        topology ??= new CylindricalXTopology(width, height);
+        BuildHorizontalNeighbors(width, topology, out var leftX, out var rightX);
         var upstream = Enumerable.Range(0, flowDirections.Length).Select(_ => new List<int>()).ToArray();
         for (var index = 0; index < flowDirections.Length; index++)
         {
-            var downstream = DownstreamIndex(index, flowDirections[index], topology ?? new CylindricalXTopology(width, height));
+            var downstream = DownstreamIndexFast(index, flowDirections[index], width, height, leftX, rightX);
             if (downstream >= 0 && downstream < flowDirections.Length)
                 upstream[downstream].Add(index);
         }

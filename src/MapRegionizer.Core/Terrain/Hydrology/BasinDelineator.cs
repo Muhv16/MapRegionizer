@@ -22,7 +22,8 @@ internal sealed class BasinDelineator
             lakeIds,
             context.GridTopology,
             context.MaritimeZones,
-            context.SpatialContext);
+            context.SpatialContext,
+            context.GetFastGrid());
         return new HydrologyBasinState(basinIds, basins);
     }
 
@@ -36,34 +37,42 @@ internal sealed class BasinDelineator
         int[] lakeIds,
         IGridTopology? gridTopology = null,
         MaritimeZoneMap? maritimeZones = null,
-        MapSpatialContext? spatialContext = null)
+        MapSpatialContext? spatialContext = null,
+        HydrologyFastGrid? fastGrid = null)
     {
         var width = mask.Width;
         var height = mask.Height;
         gridTopology ??= new CylindricalXTopology(width, height);
-        var rowAreaKm2 = HydrologySpatialMetrics.BuildRowCellAreaKm2(spatialContext, width, height);
+        var leftX = fastGrid?.LeftX;
+        var rightX = fastGrid?.RightX;
+        if (leftX is null || rightX is null)
+            BuildHorizontalNeighbors(width, gridTopology, out leftX, out rightX);
+        var isOceanMask = fastGrid?.IsOcean;
+        var rowAreaKm2 = fastGrid is not null
+            ? fastGrid.Metrics.Rows.Select(r => r.AreaKm2).ToArray()
+            : HydrologySpatialMetrics.BuildRowCellAreaKm2(spatialContext, width, height);
         var basinIds = new int[width * height];
         var terminals = new Dictionary<TerminalKey, int>();
         var basinStats = new Dictionary<int, MutableBasin>();
         var nextId = 1;
 
-        // Memoized terminal lookup with path compression.
-        // Each cell's terminal is found once, then cached for all subsequent lookups.
+        // Memoized terminal lookup with path compression (reusing a single path buffer to avoid per-cell allocations).
         var terminalCache = new int[basinIds.Length];
         Array.Fill(terminalCache, -1);
+        var path = new List<int>(64);
 
         for (var index = 0; index < basinIds.Length; index++)
         {
             var terminal = terminalCache[index];
             if (terminal < 0)
             {
-                var path = new List<int>();
+                path.Clear();
                 var current = index;
                 var guard = 0;
                 while (current >= 0 && terminalCache[current] < 0 && guard++ < basinIds.Length)
                 {
                     path.Add(current);
-                    var ds = DownstreamIndex(current, flowDirections[current], gridTopology);
+                    var ds = DownstreamIndexFast(current, flowDirections[current], width, height, leftX, rightX);
                     if (ds < 0)
                     {
                         terminal = current;
@@ -83,7 +92,10 @@ internal sealed class BasinDelineator
             var lakeId = lakeIds[terminal];
             var targetKind = DrainageTargetKind.EndorheicDryBasin;
             int? targetId = null;
-            if (!mask.IsLand(terminalPoint) && topology.IsOceanicWater(terminalPoint))
+            var isOcean = isOceanMask is not null
+                ? isOceanMask[terminal]
+                : !mask.IsLand(terminalPoint) && topology.IsOceanicWater(terminalPoint);
+            if (isOcean)
             {
                 targetKind = DrainageTargetKind.Ocean;
                 targetId = topology.GetWaterBodyId(terminalPoint)?.Value;

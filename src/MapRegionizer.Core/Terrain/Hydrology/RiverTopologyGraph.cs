@@ -75,6 +75,48 @@ internal sealed class RiverTopologyGraph
         }
     }
 
+    public UpstreamAdjacency BuildUpstreamAdjacency() =>
+        UpstreamAdjacency.BuildFromDownstream(_downstream, _cells);
+
+    public int[] BuildLongestUpstreamDepths(UpstreamAdjacency upstream)
+    {
+        var depth = new int[_downstream.Length];
+        var remaining = new int[_downstream.Length];
+        var queue = new Queue<int>();
+        for (var index = 0; index < _downstream.Length; index++)
+        {
+            if (!Contains(index))
+                continue;
+
+            var count = 0;
+            foreach (var prev in upstream.GetUpstream(index))
+            {
+                if (Contains(prev))
+                    count++;
+            }
+
+            remaining[index] = count;
+            depth[index] = 1;
+            if (count == 0)
+                queue.Enqueue(index);
+        }
+
+        while (queue.Count > 0)
+        {
+            var index = queue.Dequeue();
+            var next = GetDownstream(index);
+            if (next < 0)
+                continue;
+
+            depth[next] = Math.Max(depth[next], depth[index] + 1);
+            remaining[next]--;
+            if (remaining[next] == 0)
+                queue.Enqueue(next);
+        }
+
+        return depth;
+    }
+
     public List<int>[] BuildUpstreamLists()
     {
         var upstream = Enumerable.Range(0, _downstream.Length).Select(_ => new List<int>()).ToArray();

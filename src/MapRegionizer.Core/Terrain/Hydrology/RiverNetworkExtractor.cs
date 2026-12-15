@@ -21,14 +21,14 @@ internal sealed class RiverNetworkExtractor
     public byte[] SelectRiverCells(
         HydrologyGenerationContext context,
         double[] hydroSurface,
-        double[] accumulation,
+        double[] physicalDischarge,
         int[] flowDirections,
         int[] basinIds,
         HashSet<int> allowedRiverBasins,
         int[] lakeIds,
         LandComponentMap landComponents,
-        List<int>[] upstream) =>
-        _networkSelector.SelectRiverCells(context, hydroSurface, accumulation, flowDirections, basinIds, allowedRiverBasins, lakeIds, landComponents, upstream);
+        UpstreamAdjacency upstream) =>
+        _networkSelector.SelectRiverCells(context, hydroSurface, physicalDischarge, flowDirections, basinIds, allowedRiverBasins, lakeIds, landComponents, upstream);
 
     public RiverTopologyGraph BuildTopology(int[] flowDirections, byte[] riverCells, int[] lakeIds, int width, int height) =>
         RiverTopologyGraph.Build(width, height, flowDirections, riverCells, lakeIds, _segmentExtractor.GridTopology);
@@ -63,7 +63,8 @@ internal sealed class RiverNetworkExtractor
             mouths,
             outlets,
             context.MaritimeZones,
-            catchmentRasters);
+            catchmentRasters,
+            context.GetFastGrid());
 
     public List<RiverSegment> SimulateMeanders(
         HydrologyGenerationContext context,
