@@ -45,7 +45,8 @@ internal sealed class RiverNetworkExtractor
         HashSet<int> validEndorheicBasins,
         List<RiverMouth> mouths,
         IReadOnlyList<LakeOutlet> outlets,
-        HydrologyCatchmentRasters? catchmentRasters = null) =>
+        HydrologyCatchmentRasters? catchmentRasters = null,
+        AlluvialTransportResult? alluvialTransport = null) =>
         _segmentExtractor.ExtractRivers(
             context.Mask,
             context.Elevation,
@@ -64,7 +65,12 @@ internal sealed class RiverNetworkExtractor
             outlets,
             context.MaritimeZones,
             catchmentRasters,
-            context.GetFastGrid());
+            context.GetFastGrid(),
+            alluvialTransport,
+            context.CrustFields,
+            context.RiftProvinces,
+            context.SedimentaryBasins,
+            context.Climate);
 
     public List<RiverSegment> SimulateMeanders(
         HydrologyGenerationContext context,

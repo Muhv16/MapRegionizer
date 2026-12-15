@@ -11,6 +11,10 @@ public sealed class HydrologyMap
     private readonly double[] _flowAccumulation;
     private readonly int[] _drainageBasinIds;
     private readonly byte[] _riverCells;
+    private readonly double[]? _alluvialDeposition;
+    private readonly double[]? _preciousOrogenicPlacer;
+    private readonly double[]? _graniticPlacer;
+    private readonly double[]? _durableHeavyMineralPlacer;
 
     /// <summary>Grid width in cells.</summary>
     public int Width { get; }
@@ -24,6 +28,12 @@ public sealed class HydrologyMap
     public IReadOnlyList<LakeOutlet> LakeOutlets { get; }
     /// <summary>Drainage basins draining to oceans, lakes, inland seas, or endorheic sinks.</summary>
     public IReadOnlyList<DrainageBasin> Basins { get; }
+    /// <summary>Whether optional alluvial deposition and heavy-mineral placer diagnostic rasters are populated.</summary>
+    public bool HasAlluvialTransportRasters =>
+        _alluvialDeposition is not null ||
+        _preciousOrogenicPlacer is not null ||
+        _graniticPlacer is not null ||
+        _durableHeavyMineralPlacer is not null;
 
     /// <summary>Initializes a new <see cref="HydrologyMap"/> from row-major rasters of length <c>width * height</c> and vector features.</summary>
     public HydrologyMap(
@@ -37,7 +47,11 @@ public sealed class HydrologyMap
         IReadOnlyList<RiverSegment> rivers,
         IReadOnlyList<RiverMouth> mouths,
         IReadOnlyList<LakeOutlet> lakeOutlets,
-        IReadOnlyList<DrainageBasin> basins)
+        IReadOnlyList<DrainageBasin> basins,
+        double[]? alluvialDeposition = null,
+        double[]? preciousOrogenicPlacer = null,
+        double[]? graniticPlacer = null,
+        double[]? durableHeavyMineralPlacer = null)
     {
         var expectedLength = width * height;
         ValidateLength(hydroSurfaceMeters, expectedLength, nameof(hydroSurfaceMeters));
@@ -45,6 +59,14 @@ public sealed class HydrologyMap
         ValidateLength(flowAccumulation, expectedLength, nameof(flowAccumulation));
         ValidateLength(drainageBasinIds, expectedLength, nameof(drainageBasinIds));
         ValidateLength(riverCells, expectedLength, nameof(riverCells));
+        if (alluvialDeposition is not null)
+            ValidateLength(alluvialDeposition, expectedLength, nameof(alluvialDeposition));
+        if (preciousOrogenicPlacer is not null)
+            ValidateLength(preciousOrogenicPlacer, expectedLength, nameof(preciousOrogenicPlacer));
+        if (graniticPlacer is not null)
+            ValidateLength(graniticPlacer, expectedLength, nameof(graniticPlacer));
+        if (durableHeavyMineralPlacer is not null)
+            ValidateLength(durableHeavyMineralPlacer, expectedLength, nameof(durableHeavyMineralPlacer));
 
         Width = width;
         Height = height;
@@ -53,6 +75,10 @@ public sealed class HydrologyMap
         _flowAccumulation = flowAccumulation;
         _drainageBasinIds = drainageBasinIds;
         _riverCells = riverCells;
+        _alluvialDeposition = alluvialDeposition;
+        _preciousOrogenicPlacer = preciousOrogenicPlacer;
+        _graniticPlacer = graniticPlacer;
+        _durableHeavyMineralPlacer = durableHeavyMineralPlacer;
         Rivers = rivers;
         Mouths = mouths;
         LakeOutlets = lakeOutlets;
@@ -89,6 +115,30 @@ public sealed class HydrologyMap
     /// <summary>Returns <see langword="true"/> if <paramref name="point"/> is occupied by a river channel.</summary>
     public bool IsRiverCell(GridPoint point) => IsRiverCell(point.X, point.Y);
 
+    /// <summary>Returns normalized alluvial sediment deposition index in <c>[0, 1]</c> at <c>(x, y)</c> (<c>0</c> if unavailable).</summary>
+    public double GetAlluvialDeposition(int x, int y) => _alluvialDeposition is null ? 0.0 : _alluvialDeposition[y * Width + x];
+
+    /// <summary>Returns normalized alluvial sediment deposition index in <c>[0, 1]</c> at <paramref name="point"/> (<c>0</c> if unavailable).</summary>
+    public double GetAlluvialDeposition(GridPoint point) => GetAlluvialDeposition(point.X, point.Y);
+
+    /// <summary>Returns normalized precious/orogenic heavy-mineral placer index (Au, Pt/PGE, Cr) in <c>[0, 1]</c> at <c>(x, y)</c> (<c>0</c> if unavailable).</summary>
+    public double GetPreciousOrogenicPlacer(int x, int y) => _preciousOrogenicPlacer is null ? 0.0 : _preciousOrogenicPlacer[y * Width + x];
+
+    /// <summary>Returns normalized precious/orogenic heavy-mineral placer index (Au, Pt/PGE, Cr) in <c>[0, 1]</c> at <paramref name="point"/> (<c>0</c> if unavailable).</summary>
+    public double GetPreciousOrogenicPlacer(GridPoint point) => GetPreciousOrogenicPlacer(point.X, point.Y);
+
+    /// <summary>Returns normalized granitic heavy-mineral placer index (Sn, W, monazite/REE) in <c>[0, 1]</c> at <c>(x, y)</c> (<c>0</c> if unavailable).</summary>
+    public double GetGraniticPlacer(int x, int y) => _graniticPlacer is null ? 0.0 : _graniticPlacer[y * Width + x];
+
+    /// <summary>Returns normalized granitic heavy-mineral placer index (Sn, W, monazite/REE) in <c>[0, 1]</c> at <paramref name="point"/> (<c>0</c> if unavailable).</summary>
+    public double GetGraniticPlacer(GridPoint point) => GetGraniticPlacer(point.X, point.Y);
+
+    /// <summary>Returns normalized durable heavy-mineral placer index (diamonds, Ti-Zr ilmenite/rutile/zircon) in <c>[0, 1]</c> at <c>(x, y)</c> (<c>0</c> if unavailable).</summary>
+    public double GetDurableHeavyMineralPlacer(int x, int y) => _durableHeavyMineralPlacer is null ? 0.0 : _durableHeavyMineralPlacer[y * Width + x];
+
+    /// <summary>Returns normalized durable heavy-mineral placer index (diamonds, Ti-Zr ilmenite/rutile/zircon) in <c>[0, 1]</c> at <paramref name="point"/> (<c>0</c> if unavailable).</summary>
+    public double GetDurableHeavyMineralPlacer(GridPoint point) => GetDurableHeavyMineralPlacer(point.X, point.Y);
+
     /// <summary>Row-major span of hydrologically conditioned elevations in meters.</summary>
     public ReadOnlySpan<double> HydroSurfaceMetersSpan => _hydroSurfaceMeters;
     /// <summary>Row-major span of downstream flow direction indices.</summary>
@@ -99,6 +149,14 @@ public sealed class HydrologyMap
     public ReadOnlySpan<int> DrainageBasinIdsSpan => _drainageBasinIds;
     /// <summary>Row-major span of river presence flags (<c>0</c> = none, non-zero = river).</summary>
     public ReadOnlySpan<byte> RiverCellsSpan => _riverCells;
+    /// <summary>Optional row-major span of normalized alluvial sediment deposition values in <c>[0, 1]</c> (empty if unavailable).</summary>
+    public ReadOnlySpan<double> AlluvialDepositionSpan => _alluvialDeposition;
+    /// <summary>Optional row-major span of normalized precious/orogenic heavy-mineral placer values in <c>[0, 1]</c> (empty if unavailable).</summary>
+    public ReadOnlySpan<double> PreciousOrogenicPlacerSpan => _preciousOrogenicPlacer;
+    /// <summary>Optional row-major span of normalized granitic heavy-mineral placer values in <c>[0, 1]</c> (empty if unavailable).</summary>
+    public ReadOnlySpan<double> GraniticPlacerSpan => _graniticPlacer;
+    /// <summary>Optional row-major span of normalized durable heavy-mineral placer values in <c>[0, 1]</c> (empty if unavailable).</summary>
+    public ReadOnlySpan<double> DurableHeavyMineralPlacerSpan => _durableHeavyMineralPlacer;
 
     private static void ValidateLength<T>(T[] array, int expectedLength, string parameterName)
     {

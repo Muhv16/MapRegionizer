@@ -1,3 +1,4 @@
+using MapRegionizer.Core.Climate;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
@@ -311,7 +312,12 @@ internal sealed class RiverSegmentExtractor
         IReadOnlyList<LakeOutlet> outlets,
         MaritimeZoneMap? maritimeZones = null,
         HydrologyCatchmentRasters? catchmentRasters = null,
-        HydrologyFastGrid? fastGrid = null)
+        HydrologyFastGrid? fastGrid = null,
+        AlluvialTransportResult? alluvialTransport = null,
+        CrustFieldMap? crustFields = null,
+        RiftProvinceMap? riftProvinces = null,
+        SedimentaryBasinMap? sedimentaryBasins = null,
+        ClimateRunoffEstimate? climate = null)
     {
         var width = mask.Width;
         var height = mask.Height;
@@ -527,10 +533,53 @@ internal sealed class RiverSegmentExtractor
                 return false;
 
             var meanSlope = ComputeMeanSlopeFromHydro(hydroSurface, width, cells, terminal, target.Kind);
-            var kind = ClassifyRiver(elevation, cells, target.Kind, targetIsClosedLake, discharge, meanSlope);
+            var gaugeCell = segmentEndsInWater && cells.Count >= 2 ? cells[^2] : cells[^1];
+            var gaugeIdx = Math.Clamp(gaugeCell.Y, 0, height - 1) * width + Math.Clamp(gaugeCell.X, 0, width - 1);
+            var riverLengthKm = metrics is not null ? ComputeCellPathLengthKm(cells, metrics) : 0.0;
+            var meanSlopeMPerKm = metrics is not null && riverLengthKm > 1e-3
+                ? Math.Max(0.0, hydroSurface[source.Y * width + source.X] - (target.Kind == DrainageTargetKind.Ocean ? 0.0 : hydroSurface[terminal.Y * width + terminal.X])) / riverLengthKm
+                : 0.0;
+            var lowerCourseSlopeMPerKm = metrics is not null
+                ? ComputeLowerCourseSlopeMPerKm(hydroSurface, width, cells, terminal, target.Kind, metrics, lengthScale)
+                : 0.0;
+            var gaugePhysicalQ = catchmentRasters is not null ? catchmentRasters.PhysicalDischargeM3PerSec[gaugeIdx] : mouthPhysicalQ;
+            var mouthSedimentLoad = alluvialTransport is not null ? alluvialTransport.SedimentFlux[gaugeIdx] : 0.0;
+            var mouthAlluvialDeposition = alluvialTransport is not null ? alluvialTransport.AlluvialDepositionIndex[gaugeIdx] : 0.0;
+
+            var kind = ClassifyRiver(
+                elevation,
+                cells,
+                segmentEndsInWater,
+                target.Kind,
+                targetIsClosedLake,
+                discharge,
+                meanSlope,
+                meanSlopeMPerKm,
+                lowerCourseSlopeMPerKm,
+                gaugePhysicalQ,
+                metrics,
+                areaScale,
+                crustFields,
+                riftProvinces,
+                sedimentaryBasins);
             RiverMouthKind? mouthKind = parentRiverId.HasValue
                 ? null
-                : ClassifyMouth(elevation, terminal, target.Kind, discharge, meanSlope, options);
+                : ClassifyMouth(
+                    elevation,
+                    gaugeCell,
+                    terminal,
+                    target.Kind,
+                    discharge,
+                    meanSlope,
+                    lowerCourseSlopeMPerKm,
+                    gaugePhysicalQ,
+                    mouthSedimentLoad,
+                    mouthAlluvialDeposition,
+                    options,
+                    fastGrid,
+                    crustFields,
+                    sedimentaryBasins,
+                    climate);
             var riverMouth = segmentOutlet;
             var sourceLakeId = ResolveSourceLakeId(source, flowDirections, accumulation, lakeIds, outlets, width, riverTopology.GridTopology);
             var sourceElevation = SampleHydroElevation(hydroSurface, width, height, source);
@@ -1291,35 +1340,318 @@ internal sealed class RiverSegmentExtractor
         target.Kind is DrainageTargetKind.Lake or DrainageTargetKind.InlandSea &&
         (!target.TargetId.HasValue || !outletLakeIds.Contains(target.TargetId.Value));
 
-    internal RiverKind ClassifyRiver(ElevationMap elevation, IReadOnlyList<GridPoint> cells, DrainageTargetKind targetKind, bool targetIsClosedLake, double discharge, double meanSlope)
+    private static double ComputeLowerCourseSlopeMPerKm(
+        double[] hydroSurface,
+        int width,
+        IReadOnlyList<GridPoint> cells,
+        GridPoint terminal,
+        DrainageTargetKind targetKind,
+        TerrainSpatialMetrics metrics,
+        double planetLengthScale)
+    {
+        if (cells.Count < 2)
+            return 0.0;
+
+        var targetWindowKm = 220.0 * planetLengthScale;
+        var endPos = cells.Count - 1;
+        var accumKm = 0.0;
+        var startPos = endPos;
+
+        for (var i = endPos; i >= 1; i--)
+        {
+            accumKm += metrics.DistanceKm(cells[i - 1], cells[i]);
+            startPos = i - 1;
+            if (accumKm >= targetWindowKm)
+                break;
+        }
+
+        if (accumKm <= 1e-3)
+            return 0.0;
+
+        var zStart = hydroSurface[cells[startPos].Y * width + cells[startPos].X];
+        var zEnd = targetKind == DrainageTargetKind.Ocean
+            ? 0.0
+            : hydroSurface[terminal.Y * width + terminal.X];
+        return Math.Max(0.0, zStart - zEnd) / accumKm;
+    }
+
+    internal static RiverKind ClassifyRiver(
+        ElevationMap elevation,
+        IReadOnlyList<GridPoint> cells,
+        bool segmentEndsInWater,
+        DrainageTargetKind targetKind,
+        bool targetIsClosedLake,
+        double discharge,
+        double meanSlope,
+        double meanSlopeMPerKm,
+        double lowerCourseSlopeMPerKm,
+        double? physicalDischargeM3PerSec,
+        TerrainSpatialMetrics? metrics,
+        double planetAreaScale,
+        CrustFieldMap? crustFields,
+        RiftProvinceMap? riftProvinces,
+        SedimentaryBasinMap? sedimentaryBasins)
     {
         if (targetKind == DrainageTargetKind.EndorheicDryBasin || targetIsClosedLake)
             return RiverKind.Endorheic;
 
-        var mountain = cells.Count == 0 ? 0 : cells.Average(p =>
-            elevation.GetTerrainClass(p) is TerrainClassKind.Mountain or TerrainClassKind.Highland ? 1.0 : 0.0);
-        var delta = cells.Count > 0 && elevation.GetTerrainClass(cells[^1]) == TerrainClassKind.DeltaCandidate;
-        if (delta && discharge > 120)
-            return RiverKind.Deltaic;
-        if (mountain > 0.45 || meanSlope > 16.0)
+        var landCount = segmentEndsInWater && cells.Count >= 2 ? cells.Count - 1 : cells.Count;
+        if (landCount <= 0)
+            return RiverKind.Plain;
+
+        var mountainWeightSum = 0.0;
+        var deltaCellCount = 0;
+        var riftScoreSum = 0.0;
+        var strongRiftCells = 0;
+        var hasTectonicContext = crustFields is not null || riftProvinces is not null || sedimentaryBasins is not null;
+
+        for (var i = 0; i < landCount; i++)
+        {
+            var p = cells[i];
+            var tc = elevation.GetTerrainClass(p);
+            if (tc == TerrainClassKind.Mountain)
+                mountainWeightSum += 1.0;
+            else if (tc == TerrainClassKind.Highland)
+                mountainWeightSum += 0.72;
+            else if (tc == TerrainClassKind.DeltaCandidate)
+                deltaCellCount++;
+
+            if (!hasTectonicContext)
+                continue;
+
+            var province = crustFields?.GetProvinceKind(p) ?? TectonicProvinceKind.OceanicAbyssal;
+            var sedKind = sedimentaryBasins?.GetBasinKind(p) ?? SedimentaryBasinKind.None;
+            var isRiftProvinceOrBasin = province is TectonicProvinceKind.ContinentalRift or TectonicProvinceKind.Aulacogen ||
+                                        sedKind is SedimentaryBasinKind.RiftGraben or SedimentaryBasinKind.Aulacogen;
+            var isBackArcOnly = !isRiftProvinceOrBasin &&
+                                (province == TectonicProvinceKind.BackArcBasin || sedKind == SedimentaryBasinKind.BackArc);
+
+            if (isBackArcOnly)
+                continue;
+
+            var graben = riftProvinces?.GetGrabenMask(p.X, p.Y) ?? 0.0;
+            var riftAxis = riftProvinces?.GetRiftAxis(p.X, p.Y) ?? 0.0;
+            var riftInfluence = riftProvinces?.GetRiftInfluence(p.X, p.Y) ?? 0.0;
+
+            if (isRiftProvinceOrBasin || graben >= 0.24 || riftAxis >= 0.28)
+            {
+                riftScoreSum += 1.0;
+                strongRiftCells++;
+            }
+            else if (riftInfluence >= 0.42)
+            {
+                riftScoreSum += 0.65;
+            }
+        }
+
+        var mountainFraction = mountainWeightSum / landCount;
+        var deltaFraction = deltaCellCount / (double)landCount;
+        var gaugeCell = cells[landCount - 1];
+        var gaugeIsDelta = elevation.GetTerrainClass(gaugeCell) == TerrainClassKind.DeltaCandidate;
+
+        // Genuine coastal/deltaic distributary plain rivers (mostly flat deltaic terrain with substantial flow).
+        if (gaugeIsDelta && deltaFraction >= 0.30 && mountainFraction < 0.20)
+        {
+            var hasFlow = physicalDischargeM3PerSec.HasValue
+                ? physicalDischargeM3PerSec.Value >= 1800.0 * planetAreaScale && lowerCourseSlopeMPerKm < 0.85
+                : discharge > 120.0;
+            if (hasFlow)
+                return RiverKind.Deltaic;
+        }
+
+        // Tectonic rift / aulacogen axial rivers (Rhine, Jordan, Rio Grande, Zambezi, Benue, Volga/Dnieper corridors).
+        if (hasTectonicContext)
+        {
+            var riftFraction = riftScoreSum / landCount;
+            var isUltraSteepAlpine = metrics is not null
+                ? mountainFraction >= 0.78 && meanSlopeMPerKm > 7.5
+                : mountainFraction >= 0.78 && meanSlope > 24.0;
+            if (!isUltraSteepAlpine &&
+                ((riftFraction >= 0.22 && strongRiftCells >= 2) ||
+                 (riftFraction >= 0.42 && strongRiftCells >= 1 && landCount >= 2)))
+            {
+                return RiverKind.Rift;
+            }
+        }
+
+        // Physical-slope (m/km) + mountain/highland terrain classification.
+        if (metrics is not null)
+        {
+            if (mountainFraction >= 0.46 ||
+                (meanSlopeMPerKm >= 3.2 && mountainFraction >= 0.22) ||
+                meanSlopeMPerKm >= 5.5)
+            {
+                return RiverKind.Mountain;
+            }
+        }
+        else if (mountainFraction > 0.45 || meanSlope > 16.0)
+        {
             return RiverKind.Mountain;
-        var riftish = cells.Count == 0 ? 0 : cells.Average(p => elevation.GetBasinInfluence(p) * 0.45 + elevation.GetFoothillInfluence(p) * 0.20);
-        return riftish > 0.46 && discharge > 65 ? RiverKind.Rift : RiverKind.Plain;
+        }
+
+        if (!hasTectonicContext)
+        {
+            var riftish = 0.0;
+            for (var i = 0; i < landCount; i++)
+                riftish += elevation.GetBasinInfluence(cells[i]) * 0.45 + elevation.GetFoothillInfluence(cells[i]) * 0.20;
+            riftish /= landCount;
+            if (riftish > 0.46 && discharge > 65.0)
+                return RiverKind.Rift;
+        }
+
+        return RiverKind.Plain;
     }
 
-    internal static RiverMouthKind ClassifyMouth(ElevationMap elevation, GridPoint terminal, DrainageTargetKind targetKind, double discharge, double meanSlope, HydrologyGenerationOptions options)
+    internal static RiverMouthKind ClassifyMouth(
+        ElevationMap elevation,
+        GridPoint gaugeCell,
+        GridPoint terminal,
+        DrainageTargetKind targetKind,
+        double discharge,
+        double meanSlope,
+        double lowerCourseSlopeMPerKm,
+        double? physicalDischargeM3PerSec,
+        double mouthSedimentLoad,
+        double mouthAlluvialDeposition,
+        HydrologyGenerationOptions options,
+        HydrologyFastGrid? fastGrid,
+        CrustFieldMap? crustFields,
+        SedimentaryBasinMap? sedimentaryBasins,
+        ClimateRunoffEstimate? climate)
     {
-        if (targetKind is DrainageTargetKind.Lake or DrainageTargetKind.InlandSea or DrainageTargetKind.EndorheicDryBasin)
-            return discharge > 90 && meanSlope < 8.0 ? RiverMouthKind.InlandDelta : RiverMouthKind.SimpleMouth;
+        var gx = Math.Clamp(gaugeCell.X, 0, elevation.Width - 1);
+        var gy = Math.Clamp(gaugeCell.Y, 0, elevation.Height - 1);
+        var tx = Math.Clamp(terminal.X, 0, elevation.Width - 1);
+        var ty = Math.Clamp(terminal.Y, 0, elevation.Height - 1);
 
-        var terrain = elevation.GetTerrainClass(Math.Clamp(terminal.X, 0, elevation.Width - 1), Math.Clamp(terminal.Y, 0, elevation.Height - 1));
-        var deltaScore = (terrain == TerrainClassKind.DeltaCandidate ? 0.45 : 0.0)
-                         + Math.Clamp(discharge / 320.0, 0, 0.55)
-                         + (meanSlope < 4.5 ? 0.22 : 0.0)
-                         + options.DeltaFrequency * 0.12;
-        if (deltaScore >= 0.82)
-            return terrain == TerrainClassKind.DeltaCandidate && meanSlope < 2.8 ? RiverMouthKind.MarshDelta : RiverMouthKind.Delta;
-        return meanSlope > 8.0 ? RiverMouthKind.Estuary : RiverMouthKind.SimpleMouth;
+        if (fastGrid is null || !physicalDischargeM3PerSec.HasValue)
+        {
+            if (targetKind is DrainageTargetKind.Lake or DrainageTargetKind.InlandSea or DrainageTargetKind.EndorheicDryBasin)
+                return discharge > 90 && meanSlope < 8.0 ? RiverMouthKind.InlandDelta : RiverMouthKind.SimpleMouth;
+
+            var legacyTerrain = elevation.GetTerrainClass(gx, gy);
+            var legacyScore = (legacyTerrain == TerrainClassKind.DeltaCandidate ? 0.45 : 0.0)
+                              + Math.Clamp(discharge / 320.0, 0, 0.55)
+                              + (meanSlope < 4.5 ? 0.22 : 0.0)
+                              + options.DeltaFrequency * 0.12;
+            if (legacyScore >= 0.82)
+                return legacyTerrain == TerrainClassKind.DeltaCandidate && meanSlope < 2.8 ? RiverMouthKind.MarshDelta : RiverMouthKind.Delta;
+            return meanSlope > 8.0 ? RiverMouthKind.Estuary : RiverMouthKind.SimpleMouth;
+        }
+
+        var areaScale = Math.Max(0.05, fastGrid.PlanetAreaScale);
+        var qPhys = Math.Max(0.0, physicalDischargeM3PerSec.Value);
+        var qNorm = Math.Clamp(Math.Log10(1.0 + qPhys / (1200.0 * areaScale)) / 1.75, 0.0, 1.0);
+        var sedNorm = Math.Clamp(Math.Log10(1.0 + Math.Max(0.0, mouthSedimentLoad) / (280.0 * areaScale)) / 2.15, 0.0, 1.0);
+        var sedPerQ = Math.Max(0.0, mouthSedimentLoad) / Math.Max(100.0 * areaScale, qPhys);
+
+        // Inland targets: high-sediment low-gradient inflows into lakes, inland seas, and dry basins form inland deltas.
+        if (targetKind is DrainageTargetKind.Lake or DrainageTargetKind.InlandSea or DrainageTargetKind.EndorheicDryBasin)
+        {
+            if (targetKind == DrainageTargetKind.EndorheicDryBasin)
+            {
+                return (sedNorm >= 0.20 || qNorm >= 0.24 || mouthAlluvialDeposition >= 0.35) && lowerCourseSlopeMPerKm < 3.2
+                    ? RiverMouthKind.InlandDelta
+                    : RiverMouthKind.SimpleMouth;
+            }
+
+            return (sedNorm >= 0.28 || (qNorm >= 0.34 && sedNorm >= 0.16) || mouthAlluvialDeposition >= 0.42) && lowerCourseSlopeMPerKm < 2.2
+                ? RiverMouthKind.InlandDelta
+                : RiverMouthKind.SimpleMouth;
+        }
+
+        // Oceanic targets: use lower-course physical slope (m/km over last ~220 km), physical sediment delivery,
+        // sediment-to-discharge ratio, coastal landform on the land gauge cell, offshore shelf bathymetry,
+        // and passive vs. active tectonic margin.
+        var gaugeTerrain = elevation.GetTerrainClass(gx, gy);
+        var offshoreBed = elevation.GetBedElevation(tx, ty);
+        var absLatDeg = Math.Abs(fastGrid.Metrics.Rows[gy].LatitudeRad) * (180.0 / Math.PI);
+
+        var termZone = crustFields?.GetCoastalZone(tx, ty) ?? CoastalZoneKind.None;
+        var gaugeZone = crustFields?.GetCoastalZone(gx, gy) ?? CoastalZoneKind.None;
+        var gaugeProvince = crustFields?.GetProvinceKind(gx, gy) ?? TectonicProvinceKind.OceanicAbyssal;
+        var gaugeSedKind = sedimentaryBasins?.GetBasinKind(gx, gy) ?? SedimentaryBasinKind.None;
+
+        var isActiveMargin = termZone == CoastalZoneKind.ActiveMargin ||
+                             gaugeZone == CoastalZoneKind.ActiveMargin ||
+                             gaugeProvince is TectonicProvinceKind.ActiveMargin or
+                                 TectonicProvinceKind.ActiveSubductionOrogen or
+                                 TectonicProvinceKind.ActiveCollisionalOrogen;
+
+        var isPassiveShelf = !isActiveMargin &&
+                             (termZone is CoastalZoneKind.PassiveMargin or CoastalZoneKind.Shelf or CoastalZoneKind.ShallowSea ||
+                              gaugeZone is CoastalZoneKind.PassiveMargin or CoastalZoneKind.Shelf ||
+                              gaugeProvince is TectonicProvinceKind.PassiveMarginShelf or
+                                  TectonicProvinceKind.ForelandBasin or
+                                  TectonicProvinceKind.Aulacogen ||
+                              gaugeSedKind is SedimentaryBasinKind.PassiveMargin or
+                                  SedimentaryBasinKind.Aulacogen or
+                                  SedimentaryBasinKind.Foreland);
+
+        var isHardShieldCoast = gaugeProvince is TectonicProvinceKind.CratonShield or
+                                    TectonicProvinceKind.GreenstoneBelt or
+                                    TectonicProvinceKind.LargeIgneousProvince or
+                                    TectonicProvinceKind.AncientFoldBelt;
+
+        var isHighLatFjordCoast = absLatDeg >= 52.0 && (isHardShieldCoast || lowerCourseSlopeMPerKm >= 1.25 || qPhys >= 1200.0 * areaScale);
+
+        var slopeBonus = lowerCourseSlopeMPerKm < 0.72 ? 0.16
+            : lowerCourseSlopeMPerKm < 1.15 ? 0.08
+            : lowerCourseSlopeMPerKm < 1.50 ? -0.02
+            : -0.24;
+
+        var landformBonus = gaugeTerrain switch
+        {
+            TerrainClassKind.DeltaCandidate => 0.10,
+            TerrainClassKind.AlluvialPlain or TerrainClassKind.CoastalPlain or TerrainClassKind.Beach or TerrainClassKind.SedimentaryBasin => 0.04,
+            TerrainClassKind.Mountain or TerrainClassKind.Highland => -0.22,
+            _ => 0.0
+        };
+
+        var marginBonus = (isPassiveShelf ? 0.08 : 0.0)
+                          + (isActiveMargin ? -0.34 : 0.0)
+                          + (isHardShieldCoast ? -0.14 : 0.0)
+                          + (isHighLatFjordCoast ? -0.30 : 0.0)
+                          + (offshoreBed >= -60.0 ? 0.05 : offshoreBed <= -140.0 ? -0.14 : 0.0);
+
+        var sedimentRichnessBonus = sedPerQ >= 0.22 ? 0.08
+            : sedPerQ < 0.09 ? -0.12
+            : 0.0;
+
+        var deltaFrequencyShift = (options.DeltaFrequency - 0.8) * 0.30;
+        var deltaScore = sedNorm * 0.42
+                         + qNorm * 0.28
+                         + mouthAlluvialDeposition * 0.14
+                         + slopeBonus
+                         + landformBonus
+                         + marginBonus
+                         + sedimentRichnessBonus
+                         + deltaFrequencyShift;
+
+        if (options.DeltaFrequency > 0.0 &&
+            deltaScore >= 0.62 &&
+            lowerCourseSlopeMPerKm < 1.55 &&
+            qPhys >= 1500.0 * areaScale &&
+            sedNorm >= 0.22)
+        {
+            var coastalWetness = climate is not null ? climate.Moisture[gy * elevation.Width + gx] : 0.45;
+            var isMarshDelta = lowerCourseSlopeMPerKm < 0.78 &&
+                               absLatDeg < 46.0 &&
+                               coastalWetness >= 0.44 &&
+                               (mouthAlluvialDeposition >= 0.62 || (gaugeTerrain == TerrainClassKind.DeltaCandidate && qNorm >= 0.66));
+            return isMarshDelta ? RiverMouthKind.MarshDelta : RiverMouthKind.Delta;
+        }
+
+        if ((isActiveMargin && lowerCourseSlopeMPerKm >= 0.85) ||
+            isHighLatFjordCoast ||
+            lowerCourseSlopeMPerKm >= 1.75 ||
+            (isHardShieldCoast && lowerCourseSlopeMPerKm >= 1.20) ||
+            (qPhys >= 4000.0 * areaScale && (sedPerQ < 0.14 || offshoreBed <= -95.0 || lowerCourseSlopeMPerKm >= 1.20)))
+        {
+            return RiverMouthKind.Estuary;
+        }
+
+        return RiverMouthKind.SimpleMouth;
     }
 
     internal static double ComputeMeanSlopeFromHydro(double[] hydroSurface, int width, IReadOnlyList<GridPoint> cells, GridPoint terminal, DrainageTargetKind targetKind)

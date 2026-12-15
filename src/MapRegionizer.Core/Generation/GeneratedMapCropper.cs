@@ -230,6 +230,7 @@ internal static class GeneratedMapCropper
             .Where(outlet => outlet is not null)
             .Select(outlet => outlet!)
             .ToArray();
+        var expectedSourceLength = source.Width * source.Height;
         return new HydrologyMap(
             requested.Width, requested.Height,
             Crop(source.HydroSurfaceMetersSpan, source.Width, arrays),
@@ -240,7 +241,11 @@ internal static class GeneratedMapCropper
             rivers,
             mouths,
             outlets,
-            basins);
+            basins,
+            source.AlluvialDepositionSpan.Length == expectedSourceLength ? Crop(source.AlluvialDepositionSpan, source.Width, arrays) : null,
+            source.PreciousOrogenicPlacerSpan.Length == expectedSourceLength ? Crop(source.PreciousOrogenicPlacerSpan, source.Width, arrays) : null,
+            source.GraniticPlacerSpan.Length == expectedSourceLength ? Crop(source.GraniticPlacerSpan, source.Width, arrays) : null,
+            source.DurableHeavyMineralPlacerSpan.Length == expectedSourceLength ? Crop(source.DurableHeavyMineralPlacerSpan, source.Width, arrays) : null);
     }
 
     private static IReadOnlyList<DrainageBasin> CropBasins(

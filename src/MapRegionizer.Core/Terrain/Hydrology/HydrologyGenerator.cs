@@ -212,8 +212,19 @@ internal sealed class HydrologyGenerator
             lakeIds,
             incomingBoundaryRunoff);
 
+        // Single O(N) upstream-to-downstream source-to-sink alluvial sediment & heavy-mineral placer pass.
+        var alluvialTransport = AlluvialTransportAnalyzer.Analyze(
+            effectiveContext,
+            initialHydroSurface,
+            hydroSurface,
+            localRunoff,
+            transmissionRetention,
+            basinState.BasinIds,
+            lakeIds,
+            catchmentRasters);
+
         var mouths = new List<RiverMouth>();
-        var riverSegments = rivers.Extract(effectiveContext, riverTopology, effectiveHydroSurface, flowDir, acc, basinState.BasinIds, lakeIds, landComponents, validEndorheicBasins, mouths, outlets, catchmentRasters);
+        var riverSegments = rivers.Extract(effectiveContext, riverTopology, effectiveHydroSurface, flowDir, acc, basinState.BasinIds, lakeIds, landComponents, validEndorheicBasins, mouths, outlets, catchmentRasters, alluvialTransport);
         riverSegments = rivers.FinalizeVisibleRivers(riverSegments, w, h, options.MaxEndorheicBasins, effectiveContext.GridTopology, effectiveHydroSurface, effectiveContext.SpatialContext, catchmentRasters, effectiveContext.Mask, lakeIds);
 
         // Simulate physically grounded continuous river centerlines (valley snapping + Howard-Knutson meanders)
@@ -244,7 +255,7 @@ internal sealed class HydrologyGenerator
                 r.TargetMaritimeZoneId)));
 
         var finalRiverCells = HydrologyMapAssembler.BuildRiverCellRaster(w, h, riverSegments, effectiveContext.GridTopology);
-        return HydrologyMapAssembler.Create(effectiveContext, hydroSurface, flowDir, acc, basinState.BasinIds, finalRiverCells, riverSegments, mouths, outlets, basinState.Basins);
+        return HydrologyMapAssembler.Create(effectiveContext, hydroSurface, flowDir, acc, basinState.BasinIds, finalRiverCells, riverSegments, mouths, outlets, basinState.Basins, alluvialTransport);
     }
 
     private static double[]? ApplyIncomingBoundaryFlow(

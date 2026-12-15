@@ -180,7 +180,8 @@ internal sealed class HydrologyMapAssembler
         IReadOnlyList<RiverSegment> rivers,
         IReadOnlyList<RiverMouth> mouths,
         IReadOnlyList<LakeOutlet> outlets,
-        IReadOnlyList<DrainageBasin> basins) =>
+        IReadOnlyList<DrainageBasin> basins,
+        AlluvialTransportResult? alluvialTransport = null) =>
         new(
             context.Width,
             context.Height,
@@ -192,5 +193,9 @@ internal sealed class HydrologyMapAssembler
             rivers,
             mouths,
             outlets,
-            basins);
+            basins,
+            alluvialTransport?.AlluvialDepositionIndex,
+            alluvialTransport?.PreciousOrogenicPlacerIndex,
+            alluvialTransport?.GraniticPlacerIndex,
+            alluvialTransport?.DurableHeavyMineralPlacerIndex);
 }

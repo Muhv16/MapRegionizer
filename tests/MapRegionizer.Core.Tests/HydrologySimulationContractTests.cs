@@ -1075,6 +1075,430 @@ public sealed class HydrologySimulationContractTests
         Assert.Equal(0, quality.GetProperty("ParentRiverCycleCount").GetInt32());
     }
 
+    [Fact]
+    public void AlluvialTransportMovesPlacersDownstreamIntoSlopeDropsAndLeavesBarrenBasinsZero()
+    {
+        const int width = 64;
+        const int height = 40;
+        const int length = width * height;
+        var land = new HashSet<GridPoint>();
+        var heights = new double[length];
+        var classes = new byte[length];
+        var crust = new byte[length];
+        var coastal = new byte[length];
+        var province = new byte[length];
+        var magKind = new byte[length];
+        var magInt = new double[length];
+        var ophiolite = new double[length];
+        var orogenInf = new double[length];
+        var orogenStr = new double[length];
+        var orogenAxis = new double[length];
+        var orogenEpoch = new byte[length];
+        var orogenStyle = new byte[length];
+        var orogenExhum = new double[length];
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var idx = y * width + x;
+                if (x >= 56)
+                {
+                    heights[idx] = -60.0;
+                    classes[idx] = (byte)TerrainClassKind.ShelfSea;
+                    crust[idx] = (byte)CrustKind.Shelf;
+                    coastal[idx] = (byte)CoastalZoneKind.Shelf;
+                    province[idx] = (byte)TectonicProvinceKind.PassiveMarginShelf;
+                    continue;
+                }
+
+                land.Add(new GridPoint(x, y));
+                crust[idx] = (byte)CrustKind.Continental;
+                coastal[idx] = x >= 52 ? (byte)CoastalZoneKind.PassiveMargin : (byte)CoastalZoneKind.None;
+
+                // Two identical parallel east-draining valleys separated by a sharp central divide at y = 20.
+                var inNorth = y < 20;
+                var valleyCenterY = inNorth ? 10 : 30;
+                var crossDist = Math.Abs(y - valleyCenterY);
+                var wallHeight = y == 20 || y == 0 || y == height - 1
+                    ? 1400.0
+                    : crossDist * crossDist * 5.2;
+
+                double baseElev;
+                if (x <= 13)
+                {
+                    // Steep western mountain headwaters (2600 m dropping steeply to 240 m by x = 14).
+                    var t = (13 - x) / 13.0;
+                    baseElev = 240.0 + t * 2360.0;
+                    classes[idx] = (byte)(baseElev >= 900.0 ? TerrainClassKind.Mountain : TerrainClassKind.Highland);
+                }
+                else
+                {
+                    // Gentle piedmont and alluvial plain descending to the eastern ocean (240 m -> 8 m).
+                    var t = (x - 14) / 41.0;
+                    baseElev = 240.0 * Math.Pow(1.0 - t, 1.35) + 8.0;
+                    classes[idx] = (byte)(x >= 50 ? TerrainClassKind.DeltaCandidate : TerrainClassKind.AlluvialPlain);
+                }
+
+                heights[idx] = baseElev + wallHeight;
+
+                // North basin headwaters (x <= 12) host precious/orogenic, exhumed granitic, and durable shield/kimberlite sources.
+                // Downstream north plain (x >= 16) and the entire south basin (y >= 21) are geologically barren sedimentary basins.
+                if (inNorth && y >= 2 && y <= 18 && x <= 12)
+                {
+                    if (y <= 8)
+                    {
+                        province[idx] = (byte)TectonicProvinceKind.GreenstoneBelt;
+                        ophiolite[idx] = 0.85;
+                    }
+                    else if (y <= 13)
+                    {
+                        province[idx] = (byte)TectonicProvinceKind.ActiveCollisionalOrogen;
+                        magKind[idx] = (byte)MagmatismKind.FelsicCollision;
+                        magInt[idx] = 0.90;
+                        orogenInf[idx] = 0.90;
+                        orogenStr[idx] = 0.85;
+                        orogenAxis[idx] = 0.70;
+                        orogenEpoch[idx] = (byte)OrogenicEpoch.Hercynian;
+                        orogenStyle[idx] = (byte)OrogenStyle.Collisional;
+                        orogenExhum[idx] = 0.78;
+                    }
+                    else
+                    {
+                        province[idx] = (byte)TectonicProvinceKind.CratonShield;
+                        magKind[idx] = (byte)MagmatismKind.Kimberlite;
+                        magInt[idx] = 0.90;
+                    }
+                }
+                else
+                {
+                    province[idx] = (byte)(x >= 48 ? TectonicProvinceKind.PassiveMarginShelf : TectonicProvinceKind.IntracratonicBasin);
+                }
+            }
+        }
+
+        var nanAges = Enumerable.Repeat(double.NaN, length).ToArray();
+        var crustFields = new CrustFieldMap(
+            width,
+            height,
+            crust,
+            coastal,
+            nanAges,
+            nanAges,
+            nanAges,
+            nanAges,
+            nanAges,
+            provinceKind: province,
+            magmatismKind: magKind,
+            magmatismIntensity: magInt,
+            ophioliteIntensity: ophiolite);
+        var orogenMap = new OrogenProvinceMap(
+            width,
+            height,
+            [],
+            orogenInf,
+            orogenStr,
+            orogenAxis,
+            epoch: orogenEpoch,
+            style: orogenStyle,
+            exhumationLevel: orogenExhum);
+
+        var mask = new MapMask(width, height, land);
+        var options = new MapGenerationOptions
+        {
+            Seed = 42,
+            Spatial = new MapSpatialOptions
+            {
+                Topology = GridTopologyKind.OpenRectangular,
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-16.0, 32.0), -10.0, 10.0)
+            },
+            Hydrology = new HydrologyGenerationOptions { AllowRiverCarving = false }
+        };
+
+        HydrologyMap RunOnce()
+        {
+            var pipeline = new MapGenerationPipeline(
+            [
+                new SyntheticTerrainFixtureStage(width, height, heights, classes, crustFields, orogenMap),
+                new GenerateHydrologyStage()
+            ]);
+            var session = MapGenerationSession.Create(mask, options, pipeline);
+            session.RunUntil(MapDataKeys.Hydrology);
+            return session.Hydrology!;
+        }
+
+        var hydro = RunOnce();
+        var second = RunOnce();
+
+        Assert.True(hydro.HasAlluvialTransportRasters);
+        Assert.Equal(length, hydro.AlluvialDepositionSpan.Length);
+        Assert.Equal(hydro.AlluvialDepositionSpan.ToArray(), second.AlluvialDepositionSpan.ToArray());
+        Assert.Equal(hydro.PreciousOrogenicPlacerSpan.ToArray(), second.PreciousOrogenicPlacerSpan.ToArray());
+        Assert.Equal(hydro.GraniticPlacerSpan.ToArray(), second.GraniticPlacerSpan.ToArray());
+        Assert.Equal(hydro.DurableHeavyMineralPlacerSpan.ToArray(), second.DurableHeavyMineralPlacerSpan.ToArray());
+
+        // Bounds and ocean zero invariants.
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var a = hydro.GetAlluvialDeposition(x, y);
+                var p = hydro.GetPreciousOrogenicPlacer(x, y);
+                var g = hydro.GetGraniticPlacer(x, y);
+                var d = hydro.GetDurableHeavyMineralPlacer(x, y);
+                Assert.InRange(a, 0.0, 1.0);
+                Assert.InRange(p, 0.0, 1.0);
+                Assert.InRange(g, 0.0, 1.0);
+                Assert.InRange(d, 0.0, 1.0);
+
+                if (x >= 56)
+                {
+                    Assert.Equal(0.0, a);
+                    Assert.Equal(0.0, p);
+                    Assert.Equal(0.0, g);
+                    Assert.Equal(0.0, d);
+                }
+            }
+        }
+
+        // 1. Alluvial deposition must concentrate downstream of the mountain front on the gentle piedmont/plain.
+        double MaxInBox(Func<int, int, double> getter, int x0, int x1, int y0, int y1)
+        {
+            var best = 0.0;
+            for (var y = y0; y <= y1; y++)
+            {
+                for (var x = x0; x <= x1; x++)
+                    best = Math.Max(best, getter(x, y));
+            }
+
+            return best;
+        }
+
+        var northMountainAlluvial = MaxInBox(hydro.GetAlluvialDeposition, 2, 10, 4, 16);
+        var northPiedmontAlluvial = MaxInBox(hydro.GetAlluvialDeposition, 16, 42, 4, 16);
+        Assert.True(
+            northPiedmontAlluvial > northMountainAlluvial + 0.10,
+            $"Expected alluvial deposition to peak in the downstream piedmont/plain ({northPiedmontAlluvial:F3}) over the steep headwaters ({northMountainAlluvial:F3}).");
+
+        // 2. Source-to-sink downstream transport: all three placer channels must be strongly enriched
+        //    on the geologically barren downstream piedmont/plain (x = 16..34) well below the x <= 12 source zone.
+        var piedmontPrecious = MaxInBox(hydro.GetPreciousOrogenicPlacer, 16, 30, 5, 15);
+        var piedmontGranitic = MaxInBox(hydro.GetGraniticPlacer, 16, 32, 5, 15);
+        var piedmontDurable = MaxInBox(hydro.GetDurableHeavyMineralPlacer, 16, 34, 5, 15);
+        var ridgePrecious = MaxInBox(hydro.GetPreciousOrogenicPlacer, 1, 6, 4, 16);
+
+        Assert.True(piedmontPrecious >= 0.25, $"Expected strong downstream precious/orogenic placer in piedmont, got {piedmontPrecious:F3}.");
+        Assert.True(piedmontGranitic >= 0.25, $"Expected strong downstream granitic placer in piedmont, got {piedmontGranitic:F3}.");
+        Assert.True(piedmontDurable >= 0.25, $"Expected strong downstream durable heavy-mineral placer in piedmont, got {piedmontDurable:F3}.");
+        Assert.True(
+            piedmontPrecious > ridgePrecious * 1.4,
+            $"Expected downstream piedmont precious placer ({piedmontPrecious:F3}) to exceed steep headwater crest ({ridgePrecious:F3}).");
+
+        // 3. Long-range durable heavy minerals (diamonds/Ti-Zr) must retain a much larger share at the far coast
+        //    than short-range precious/orogenic minerals (Au/Pt/Cr).
+        var coastPrecious = MaxInBox(hydro.GetPreciousOrogenicPlacer, 50, 55, 5, 15);
+        var coastDurable = MaxInBox(hydro.GetDurableHeavyMineralPlacer, 50, 55, 5, 15);
+        Assert.True(
+            coastDurable / Math.Max(1e-6, piedmontDurable) > (coastPrecious / Math.Max(1e-6, piedmontPrecious)) * 1.35,
+            $"Expected durable placers to survive further to the coast (durable {coastDurable:F3}/{piedmontDurable:F3} vs precious {coastPrecious:F3}/{piedmontPrecious:F3}).");
+
+        // 4. Barren south basin (no ore source anywhere) must remain strictly zero for all three placer indices.
+        Assert.Equal(0.0, MaxInBox(hydro.GetPreciousOrogenicPlacer, 1, 55, 22, 38));
+        Assert.Equal(0.0, MaxInBox(hydro.GetGraniticPlacer, 1, 55, 22, 38));
+        Assert.Equal(0.0, MaxInBox(hydro.GetDurableHeavyMineralPlacer, 1, 55, 22, 38));
+
+        // 5. Regional cropping via GeneratedMapCropper must preserve the 4 alluvial/placer rasters accurately.
+        var cropWindow = new GridWindow(14, 4, 24, 14);
+        var cropContext = new MapGenerationContext(
+            mask,
+            options,
+            new NetTopologySuite.Geometries.GeometryFactory(),
+            randomSeed: 42,
+            new RequestedDomain(cropWindow),
+            new WorkingDomain(new GridWindow(0, 0, width, height)),
+            WorldContextMode.Isolated);
+        cropContext.Hydrology = hydro;
+        var croppedMap = cropContext.ToGeneratedMap();
+        Assert.NotNull(croppedMap.Hydrology);
+        Assert.True(croppedMap.Hydrology!.HasAlluvialTransportRasters);
+        Assert.Equal(cropWindow.Width, croppedMap.Hydrology.Width);
+        Assert.Equal(cropWindow.Height, croppedMap.Hydrology.Height);
+        Assert.Equal(hydro.GetAlluvialDeposition(cropWindow.X + 4, cropWindow.Y + 6), croppedMap.Hydrology.GetAlluvialDeposition(4, 6));
+        Assert.Equal(hydro.GetPreciousOrogenicPlacer(cropWindow.X + 4, cropWindow.Y + 6), croppedMap.Hydrology.GetPreciousOrogenicPlacer(4, 6));
+        Assert.Equal(hydro.GetGraniticPlacer(cropWindow.X + 4, cropWindow.Y + 6), croppedMap.Hydrology.GetGraniticPlacer(4, 6));
+        Assert.Equal(hydro.GetDurableHeavyMineralPlacer(cropWindow.X + 4, cropWindow.Y + 6), croppedMap.Hydrology.GetDurableHeavyMineralPlacer(4, 6));
+    }
+
+    [Fact]
+    public void RiverAndMouthClassificationUsesTectonicRiftsLowerCourseSlopeAndMarginStyle()
+    {
+        const int width = 64;
+        const int height = 48;
+        const int length = width * height;
+        var land = new HashSet<GridPoint>();
+        var heights = new double[length];
+        var classes = new byte[length];
+        var crust = new byte[length];
+        var coastal = new byte[length];
+        var province = new byte[length];
+        var sedId = new int[length];
+        var sedKind = new byte[length];
+        var sedThick = new double[length];
+        var sedAge = Enumerable.Repeat(double.NaN, length).ToArray();
+        var sedMat = new double[length];
+        var riftInf = new double[length];
+        var riftAxis = new double[length];
+        var graben = new double[length];
+        var shoulder = new double[length];
+        var heat = new double[length];
+        var breakup = new double[length];
+
+        // Three parallel east-flowing valleys separated by high divides at y = 16 and y = 32:
+        // - Valley A (y = 2..14, center 8): tectonic ContinentalRift / RiftGraben corridor -> RiverKind.Rift.
+        // - Valley B (y = 18..30, center 24): steep 3400 m alpine headwaters feeding a long flat passive-margin alluvial plain
+        //   -> high sediment + gentle lower course -> RiverMouthKind.Delta or MarshDelta (not Estuary!).
+        // - Valley C (y = 34..46, center 40): steep mountain-to-coast active subduction margin with deep offshore drop
+        //   -> RiverKind.Mountain + RiverMouthKind.Estuary.
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var idx = y * width + x;
+                var inValleyA = y < 16;
+                var inValleyB = y >= 16 && y < 32;
+
+                if (x >= 56)
+                {
+                    heights[idx] = !inValleyA && !inValleyB ? -420.0 : -35.0;
+                    classes[idx] = (byte)(!inValleyA && !inValleyB ? TerrainClassKind.Ocean : TerrainClassKind.ShelfSea);
+                    crust[idx] = (byte)(!inValleyA && !inValleyB ? CrustKind.Oceanic : CrustKind.Shelf);
+                    coastal[idx] = (byte)(!inValleyA && !inValleyB ? CoastalZoneKind.ActiveMargin : CoastalZoneKind.Shelf);
+                    province[idx] = (byte)(!inValleyA && !inValleyB ? TectonicProvinceKind.ActiveMargin : TectonicProvinceKind.PassiveMarginShelf);
+                    continue;
+                }
+
+                land.Add(new GridPoint(x, y));
+                crust[idx] = (byte)CrustKind.Continental;
+                var centerY = inValleyA ? 8 : inValleyB ? 24 : 40;
+                var isDivide = y == 0 || y == 16 || y == 32 || y == height - 1;
+                var crossDist = Math.Abs(y - centerY);
+                var wall = isDivide ? 2200.0 : crossDist * crossDist * 9.0;
+
+                if (inValleyA)
+                {
+                    // Gentle axial rift graben valley.
+                    var t = (55 - x) / 55.0;
+                    heights[idx] = 10.0 + t * 440.0 + wall;
+                    classes[idx] = (byte)(x >= 50 ? TerrainClassKind.CoastalPlain : TerrainClassKind.SedimentaryBasin);
+                    coastal[idx] = (byte)(x >= 52 ? CoastalZoneKind.PassiveMargin : CoastalZoneKind.None);
+                    if (crossDist <= 3 && x >= 6 && x <= 53)
+                    {
+                        province[idx] = (byte)TectonicProvinceKind.ContinentalRift;
+                        sedId[idx] = 1;
+                        sedKind[idx] = (byte)SedimentaryBasinKind.RiftGraben;
+                        sedThick[idx] = 5.5;
+                        riftInf[idx] = 0.85;
+                        riftAxis[idx] = crossDist <= 1 ? 0.90 : 0.45;
+                        graben[idx] = 0.80;
+                    }
+                    else
+                    {
+                        province[idx] = (byte)TectonicProvinceKind.CratonPlatform;
+                    }
+                }
+                else if (inValleyB)
+                {
+                    // High alpine headwaters (x <= 12) feeding a long, very flat foreland/passive-margin plain (x = 13..55).
+                    if (x <= 12)
+                    {
+                        var t = (12 - x) / 12.0;
+                        heights[idx] = 120.0 + t * 3280.0 + wall;
+                        classes[idx] = (byte)(heights[idx] >= 900.0 ? TerrainClassKind.Mountain : TerrainClassKind.Highland);
+                        province[idx] = (byte)TectonicProvinceKind.ActiveCollisionalOrogen;
+                    }
+                    else
+                    {
+                        var t = (55 - x) / 42.0;
+                        heights[idx] = 5.0 + t * 105.0 + wall;
+                        classes[idx] = (byte)(x >= 46 ? TerrainClassKind.DeltaCandidate : TerrainClassKind.AlluvialPlain);
+                        province[idx] = (byte)(x >= 46 ? TectonicProvinceKind.PassiveMarginShelf : TectonicProvinceKind.ForelandBasin);
+                        sedId[idx] = 2;
+                        sedKind[idx] = (byte)(x >= 46 ? SedimentaryBasinKind.PassiveMargin : SedimentaryBasinKind.Foreland);
+                        sedThick[idx] = 6.0;
+                    }
+
+                    coastal[idx] = (byte)(x >= 50 ? CoastalZoneKind.PassiveMargin : CoastalZoneKind.None);
+                }
+                else
+                {
+                    // Steep active-margin mountain river plunging straight toward the coast.
+                    var t = (55 - x) / 55.0;
+                    heights[idx] = 18.0 + t * 3000.0 + wall;
+                    classes[idx] = (byte)(heights[idx] >= 800.0 ? TerrainClassKind.Mountain : TerrainClassKind.Highland);
+                    coastal[idx] = (byte)(x >= 48 ? CoastalZoneKind.ActiveMargin : CoastalZoneKind.None);
+                    province[idx] = (byte)(x >= 48 ? TectonicProvinceKind.ActiveMargin : TectonicProvinceKind.ActiveSubductionOrogen);
+                }
+            }
+        }
+
+        var nanAges = Enumerable.Repeat(double.NaN, length).ToArray();
+        var crustFields = new CrustFieldMap(width, height, crust, coastal, nanAges, nanAges, nanAges, nanAges, nanAges, provinceKind: province);
+        var riftMap = new RiftProvinceMap(width, height, [], riftInf, riftAxis, graben, shoulder, heat, breakup);
+        var sedMap = new SedimentaryBasinMap(width, height, [], sedId, sedKind, sedThick, sedAge, sedMat);
+
+        var mask = new MapMask(width, height, land);
+        var options = new MapGenerationOptions
+        {
+            Seed = 42,
+            Spatial = new MapSpatialOptions
+            {
+                Topology = GridTopologyKind.OpenRectangular,
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-16.0, 32.0), -12.0, 12.0)
+            },
+            Hydrology = new HydrologyGenerationOptions
+            {
+                AllowRiverCarving = false,
+                RiverDensity = 1.6,
+                DeltaFrequency = 1.0
+            }
+        };
+
+        var pipeline = new MapGenerationPipeline(
+        [
+            new SyntheticTerrainFixtureStage(width, height, heights, classes, crustFields, riftProvinces: riftMap, sedimentaryBasins: sedMap),
+            new GenerateHydrologyStage()
+        ]);
+        var session = MapGenerationSession.Create(mask, options, pipeline);
+        session.RunUntil(MapDataKeys.Hydrology);
+
+        var hydro = session.Hydrology!;
+        var rootRivers = hydro.Rivers.Where(r => !r.ParentRiverId.HasValue && r.TargetKind == DrainageTargetKind.Ocean).ToList();
+
+        var riftValleyRiver = rootRivers
+            .Where(r => r.Mouth.Y >= 2 && r.Mouth.Y <= 14)
+            .OrderByDescending(r => r.Discharge)
+            .FirstOrDefault();
+        var passiveDeltaRiver = rootRivers
+            .Where(r => r.Mouth.Y >= 18 && r.Mouth.Y <= 30)
+            .OrderByDescending(r => r.Discharge)
+            .FirstOrDefault();
+        var activeEstuaryRiver = rootRivers
+            .Where(r => r.Mouth.Y >= 34 && r.Mouth.Y <= 46)
+            .OrderByDescending(r => r.Discharge)
+            .FirstOrDefault();
+
+        Assert.NotNull(riftValleyRiver);
+        Assert.NotNull(passiveDeltaRiver);
+        Assert.NotNull(activeEstuaryRiver);
+
+        Assert.Equal(RiverKind.Rift, riftValleyRiver!.Kind);
+        Assert.True(
+            passiveDeltaRiver!.MouthKind is RiverMouthKind.Delta or RiverMouthKind.MarshDelta,
+            $"Expected mountain-fed flat passive-margin river (source={passiveDeltaRiver.SourceElevationMeters:F0} m) to form Delta or MarshDelta, got {passiveDeltaRiver.MouthKind}.");
+        Assert.Equal(RiverKind.Mountain, activeEstuaryRiver!.Kind);
+        Assert.Equal(RiverMouthKind.Estuary, activeEstuaryRiver.MouthKind);
+    }
+
     private static MapGenerationSession RunHydrology(MapMask mask, MapGenerationOptions options)
     {
         var session = MapGenerationSession.Create(mask, options);
@@ -1192,7 +1616,15 @@ public sealed class HydrologySimulationContractTests
         return chord <= 1e-6 ? 1.0 : arc / chord;
     }
 
-    private sealed class SyntheticTerrainFixtureStage(int width, int height, double[] heights, byte[] classes) : IMapGenerationStage
+    private sealed class SyntheticTerrainFixtureStage(
+        int width,
+        int height,
+        double[] heights,
+        byte[] classes,
+        CrustFieldMap? crustFields = null,
+        OrogenProvinceMap? orogenProvinces = null,
+        RiftProvinceMap? riftProvinces = null,
+        SedimentaryBasinMap? sedimentaryBasins = null) : IMapGenerationStage
     {
         public string Id => "syntheticTerrainFixture";
         public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey> { MapDataKeys.Mask };
@@ -1237,6 +1669,10 @@ public sealed class HydrologySimulationContractTests
             context.MaritimeZones = new MaritimeZoneMap(width, height, oceanIds, new int[length], new byte[length], oceans, [], [], []);
             context.WaterSurfaces = waterSurfaces;
             context.GeneratedLakes = GeneratedLakeMap.Empty(width, height);
+            context.CrustFields = crustFields;
+            context.OrogenProvinces = orogenProvinces;
+            context.RiftProvinces = riftProvinces;
+            context.SedimentaryBasins = sedimentaryBasins;
             context.Elevation = new ElevationMap(
                 width,
                 height,
