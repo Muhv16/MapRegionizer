@@ -180,6 +180,10 @@ public sealed record MapGenerationRunSummary(
 /// <param name="TectonicLargeIgneousProvinceCount">Configured LIP target count, or <see langword="null"/> for automatic sizing.</param>
 /// <param name="DetailedTectonicMaps">Whether detailed tectonic diagnostic maps were exported.</param>
 /// <param name="DetailedHydrologyClimateMaps">Whether detailed hydrology alluvial/placer and climate ore-forming diagnostic maps were exported.</param>
+/// <param name="TargetDiameterKm">Optional target mean region diameter in kilometers, or <see langword="null"/> when using <paramref name="TargetArea"/>.</param>
+/// <param name="RegionTerrainGuidanceEnabled">Whether terrain- and river-guided region partitioning was enabled.</param>
+/// <param name="BoundaryAlgorithm">Boundary distortion algorithm name (<c>Legacy</c> or <c>Organic</c>).</param>
+/// <param name="MaxOffsetKm">Optional maximum boundary offset in kilometers, or <see langword="null"/> when using <paramref name="MaxOffset"/>.</param>
 public sealed record MapGenerationRunOptionSummary(
     double PixelSize,
     double SimplifyTolerance,
@@ -229,7 +233,11 @@ public sealed record MapGenerationRunOptionSummary(
     double? TectonicBasinDepth = null,
     int? TectonicLargeIgneousProvinceCount = null,
     bool? DetailedTectonicMaps = null,
-    bool? DetailedHydrologyClimateMaps = null);
+    bool? DetailedHydrologyClimateMaps = null,
+    double? TargetDiameterKm = null,
+    bool? RegionTerrainGuidanceEnabled = null,
+    string? BoundaryAlgorithm = null,
+    double? MaxOffsetKm = null);
 
 /// <summary>
 /// Aggregate dimensions, feature counts, and value ranges of a generated map recorded in <see cref="MapGenerationRunSummary"/>.
@@ -270,6 +278,9 @@ public sealed record MapGenerationRunOptionSummary(
 /// <param name="TectonicSedimentaryBasinCount">Number of connected sedimentary basins, if generated.</param>
 /// <param name="TectonicLargeIgneousProvinceCount">Number of large igneous provinces and intraplate magmatic complexes, if generated.</param>
 /// <param name="TectonicPlumeTrackCount">Number of mantle plume hotspot tracks, if generated.</param>
+/// <param name="MeanRegionDiameterKm">Mean equivalent diameter of generated land regions in kilometers, if spatial reference is available.</param>
+/// <param name="MedianRegionDiameterKm">Median equivalent diameter of generated land regions in kilometers, if spatial reference is available.</param>
+/// <param name="MeanRegionAreaKm2">Mean physical area of generated land regions in km², if spatial reference is available.</param>
 public sealed record MapGenerationMapSummary(
     double Width,
     double Height,
@@ -306,4 +317,7 @@ public sealed record MapGenerationMapSummary(
     IReadOnlyDictionary<string, int>? TectonicOrogenCountsByEpoch = null,
     int? TectonicSedimentaryBasinCount = null,
     int? TectonicLargeIgneousProvinceCount = null,
-    int? TectonicPlumeTrackCount = null);
+    int? TectonicPlumeTrackCount = null,
+    double? MeanRegionDiameterKm = null,
+    double? MedianRegionDiameterKm = null,
+    double? MeanRegionAreaKm2 = null);

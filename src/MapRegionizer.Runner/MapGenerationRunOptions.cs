@@ -29,20 +29,52 @@ public sealed class MapGenerationRunOptions
     public double SimplifyTolerance { get; set; } = 1;
     /// <summary>Target land region area in world units squared.</summary>
     public uint TargetArea { get; set; } = 400;
+    /// <summary>Optional target mean region diameter across in physical kilometers; overrides <see cref="TargetArea"/> when set.</summary>
+    public double? TargetDiameterKm { get; set; }
     /// <summary>Seed-point density multiplier for Voronoi region partitioning.</summary>
     public double PointsMultiplier { get; set; } = 4;
     /// <summary>Minimum allowed region area ratio relative to <see cref="TargetArea"/>.</summary>
     public double MinAreaRatio { get; set; } = 0.75;
     /// <summary>Maximum allowed region area ratio relative to <see cref="TargetArea"/>.</summary>
     public double MaxAreaRatio { get; set; } = 1.75;
+    /// <summary>Enables optional terrain- and river-guided region partitioning.</summary>
+    public bool RegionTerrainGuidanceEnabled { get; set; }
+    /// <summary>Dependency policy for optional Elevation and Hydrology inputs during region generation.</summary>
+    public RegionTerrainDependencyMode RegionTerrainDependencyMode { get; set; } = RegionTerrainDependencyMode.UseIfAvailable;
+    /// <summary>Strength of river-channel alignment for region borders.</summary>
+    public double RegionRiverWeight { get; set; } = 1.0;
+    /// <summary>Minimum river stream order considered as a region boundary barrier.</summary>
+    public int RegionMinRiverOrder { get; set; } = 1;
+    /// <summary>When <see langword="true"/>, only major rivers act as region boundary barriers.</summary>
+    public bool RegionMajorRiversOnly { get; set; }
+    /// <summary>When <see langword="true"/>, shared borders along rivers snap to continuous river polylines.</summary>
+    public bool RegionSnapBordersToRivers { get; set; } = true;
+    /// <summary>Strength of lowland/foothill-to-mountain transition alignment for region borders.</summary>
+    public double RegionMountainTransitionWeight { get; set; } = 0.85;
+    /// <summary>Strength of mountain ridge alignment for region borders.</summary>
+    public double RegionRidgeWeight { get; set; } = 0.5;
+    /// <summary>Strength of drainage-basin divide alignment for region borders.</summary>
+    public double RegionWatershedWeight { get; set; } = 0.15;
+    /// <summary>Amplitude of organic cost modulation across homogeneous plains in <c>[0, 1]</c>.</summary>
+    public double RegionOrganicNoiseStrength { get; set; } = 0.25;
+    /// <summary>Number of relaxation passes balancing terrain-guided region sizes.</summary>
+    public int RegionRelaxationIterations { get; set; } = 1;
+    /// <summary>Number of Chaikin smoothing passes applied to terrain-guided internal arcs.</summary>
+    public int RegionBoundarySmoothingIterations { get; set; } = 2;
     /// <summary>Whether to apply organic boundary distortion to generated region borders.</summary>
     public bool BoundariesEnabled { get; set; } = true;
+    /// <summary>Boundary distortion algorithm (<see cref="BoundaryDistortionAlgorithm.Legacy"/> or <see cref="BoundaryDistortionAlgorithm.Organic"/>).</summary>
+    public BoundaryDistortionAlgorithm BoundaryAlgorithm { get; set; } = BoundaryDistortionAlgorithm.Legacy;
     /// <summary>Subdivision detail factor for region boundary distortion.</summary>
     public double BoundaryDetail { get; set; } = 0.25;
     /// <summary>Maximum perpendicular offset applied when distorting region boundaries.</summary>
     public double MaxOffset { get; set; } = 3.25;
+    /// <summary>Optional maximum perpendicular boundary offset in physical kilometers.</summary>
+    public double? MaxOffsetKm { get; set; }
     /// <summary>Minimum boundary segment length eligible for distortion curving.</summary>
     public double MinLineLengthToCurve { get; set; } = 7;
+    /// <summary>Preserves borders already shaped by terrain-guided region generation during post-distortion.</summary>
+    public bool PreserveTerrainAlignedBorders { get; set; } = true;
     /// <summary>Deterministic generation seed, or <see langword="null"/> for default seed selection.</summary>
     public int? Seed { get; set; }
     /// <summary>Legacy projection mode used when <see cref="UsesLegacyCompatibility"/> is <see langword="true"/>.</summary>
@@ -458,9 +490,25 @@ public sealed class MapGenerationRunOptions
             Regions = new RegionGenerationOptions
             {
                 TargetArea = TargetArea,
+                TargetDiameterKm = TargetDiameterKm,
                 PointsMultiplier = PointsMultiplier,
                 MinAreaRatio = MinAreaRatio,
-                MaxAreaRatio = MaxAreaRatio
+                MaxAreaRatio = MaxAreaRatio,
+                TerrainGuidance = new RegionTerrainGuidanceOptions
+                {
+                    Enabled = RegionTerrainGuidanceEnabled,
+                    DependencyMode = RegionTerrainDependencyMode,
+                    RiverWeight = RegionRiverWeight,
+                    MinRiverOrder = RegionMinRiverOrder,
+                    MajorRiversOnly = RegionMajorRiversOnly,
+                    SnapBordersToRivers = RegionSnapBordersToRivers,
+                    MountainTransitionWeight = RegionMountainTransitionWeight,
+                    RidgeWeight = RegionRidgeWeight,
+                    WatershedWeight = RegionWatershedWeight,
+                    OrganicNoiseStrength = RegionOrganicNoiseStrength,
+                    RelaxationIterations = RegionRelaxationIterations,
+                    BoundarySmoothingIterations = RegionBoundarySmoothingIterations
+                }
             },
             WaterBodies = new WaterBodyClassificationOptions
             {
@@ -492,9 +540,12 @@ public sealed class MapGenerationRunOptions
             Boundaries = new BoundaryDistortionOptions
             {
                 Enabled = BoundariesEnabled,
+                Algorithm = BoundaryAlgorithm,
                 Detail = BoundaryDetail,
                 MaxOffset = MaxOffset,
-                MinLineLengthToCurve = MinLineLengthToCurve
+                MaxOffsetKm = MaxOffsetKm,
+                MinLineLengthToCurve = MinLineLengthToCurve,
+                PreserveTerrainAlignedBorders = PreserveTerrainAlignedBorders
             },
             TectonicPlates = new TectonicPlateGenerationOptions
             {

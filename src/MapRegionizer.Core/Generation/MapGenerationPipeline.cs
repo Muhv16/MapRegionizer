@@ -93,6 +93,8 @@ public sealed class MapGenerationPipeline
         foreach (var required in stage.Requires)
             EnsureData(context, required);
 
+        EnsureOptionalDependencies(context, stage, CancellationToken.None);
+
         ExecuteStage(context, stage);
         MarkDependentsDirty(context, stage.Produces);
     }
@@ -140,6 +142,8 @@ public sealed class MapGenerationPipeline
         foreach (var required in stage.Requires)
             EnsureData(context, required, cancellationToken);
 
+        EnsureOptionalDependencies(context, stage, cancellationToken);
+
         if (stage.Produces.All(context.Has))
             return;
 
@@ -177,7 +181,7 @@ public sealed class MapGenerationPipeline
         while (queue.Count > 0)
         {
             var changed = queue.Dequeue();
-            foreach (var dependentStage in _stages.Where(s => s.Requires.Contains(changed)))
+            foreach (var dependentStage in _stages.Where(s => IsDependentOn(s, changed, context)))
             {
                 foreach (var produced in dependentStage.Produces)
                 {
@@ -190,6 +194,30 @@ public sealed class MapGenerationPipeline
                 }
             }
         }
+    }
+
+    private void EnsureOptionalDependencies(
+        MapGenerationContext context,
+        IMapGenerationStage stage,
+        CancellationToken cancellationToken)
+    {
+        if (stage is not IConditionalDependencyStage conditionalStage)
+            return;
+
+        foreach (var additional in conditionalStage.GetAdditionalRequires(context))
+        {
+            if (context.Has(additional) || _producerByDataKey.ContainsKey(additional))
+                EnsureData(context, additional, cancellationToken);
+        }
+    }
+
+    private static bool IsDependentOn(IMapGenerationStage stage, MapDataKey changed, MapGenerationContext context)
+    {
+        if (stage.Requires.Contains(changed))
+            return true;
+
+        return stage is IConditionalDependencyStage conditionalStage &&
+               conditionalStage.GetInvalidationDependencies(context).Contains(changed);
     }
 
     private static Dictionary<MapDataKey, IMapGenerationStage> BuildProducerMap(IEnumerable<IMapGenerationStage> stages)

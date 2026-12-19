@@ -36,6 +36,9 @@ static int Run(string[] args)
         Console.WriteLine("Generation completed.");
         Console.WriteLine($"Output: {result.Summary.OutputDirectory}");
         Console.WriteLine($"Regions: {result.Summary.Map.RegionCount}");
+        if (result.Summary.Map.MeanRegionDiameterKm is { } meanDiaKm &&
+            result.Summary.Map.MedianRegionDiameterKm is { } medianDiaKm)
+            Console.WriteLine($"Region diameter: mean {meanDiaKm:F1} km (median {medianDiaKm:F1} km)");
         Console.WriteLine($"Landmasses: {result.Summary.Map.LandmassCount}");
         Console.WriteLine($"Water bodies: {result.Summary.Map.WaterBodyCount}");
         if (result.Summary.Map.MaritimeZoneCount is { } maritimeCount)
@@ -181,6 +184,9 @@ static MapGenerationRunOptions ParseGenerateOptions(string[] args)
             case "target-area":
                 options.TargetArea = ParseUInt(value, name);
                 break;
+            case "target-diameter-km":
+                options.TargetDiameterKm = ParseDouble(value, name);
+                break;
             case "points-multiplier":
                 options.PointsMultiplier = ParseDouble(value, name);
                 break;
@@ -190,14 +196,59 @@ static MapGenerationRunOptions ParseGenerateOptions(string[] args)
             case "max-area-ratio":
                 options.MaxAreaRatio = ParseDouble(value, name);
                 break;
+            case "region-terrain-guidance":
+                options.RegionTerrainGuidanceEnabled = ParseBool(value, name);
+                break;
+            case "region-terrain-dependency":
+                options.RegionTerrainDependencyMode = ParseEnum<RegionTerrainDependencyMode>(value, name);
+                break;
+            case "region-river-weight":
+                options.RegionRiverWeight = ParseDouble(value, name);
+                break;
+            case "region-min-river-order":
+                options.RegionMinRiverOrder = ParseInt(value, name);
+                break;
+            case "region-major-rivers-only":
+                options.RegionMajorRiversOnly = ParseBool(value, name);
+                break;
+            case "region-snap-rivers":
+                options.RegionSnapBordersToRivers = ParseBool(value, name);
+                break;
+            case "region-mountain-weight":
+                options.RegionMountainTransitionWeight = ParseDouble(value, name);
+                break;
+            case "region-ridge-weight":
+                options.RegionRidgeWeight = ParseDouble(value, name);
+                break;
+            case "region-watershed-weight":
+                options.RegionWatershedWeight = ParseDouble(value, name);
+                break;
+            case "region-organic-noise":
+                options.RegionOrganicNoiseStrength = ParseDouble(value, name);
+                break;
+            case "region-relaxation":
+                options.RegionRelaxationIterations = ParseInt(value, name);
+                break;
+            case "region-boundary-smoothing":
+                options.RegionBoundarySmoothingIterations = ParseInt(value, name);
+                break;
+            case "boundary-algorithm":
+                options.BoundaryAlgorithm = ParseEnum<BoundaryDistortionAlgorithm>(value, name);
+                break;
             case "boundary-detail":
                 options.BoundaryDetail = ParseDouble(value, name);
                 break;
             case "max-offset":
                 options.MaxOffset = ParseDouble(value, name);
                 break;
+            case "max-offset-km":
+                options.MaxOffsetKm = ParseDouble(value, name);
+                break;
             case "min-line-length-to-curve":
                 options.MinLineLengthToCurve = ParseDouble(value, name);
+                break;
+            case "preserve-terrain-borders":
+                options.PreserveTerrainAlignedBorders = ParseBool(value, name);
                 break;
             case "seed":
                 options.Seed = ParseInt(value, name);
@@ -605,13 +656,29 @@ static void PrintGenerateUsage()
     Console.WriteLine("  --output-latitude-overflow reject|clip");
     Console.WriteLine("  --output-antimeridian auto|unwrap|split");
     Console.WriteLine("  --target-area <uint>             Target region area. Default: 400.");
+    Console.WriteLine("  --target-diameter-km <number>    Optional target mean region diameter in km (overrides --target-area).");
     Console.WriteLine("  --points-multiplier <number>     Region point multiplier. Default: 4.");
     Console.WriteLine("  --min-area-ratio <number>        Minimum area ratio. Default: 0.75.");
     Console.WriteLine("  --max-area-ratio <number>        Maximum area ratio. Default: 1.75.");
+    Console.WriteLine("  --region-terrain-guidance <bool> Align region borders to rivers and mountain transitions. Default: false.");
+    Console.WriteLine("  --region-terrain-dependency <m>  UseIfAvailable (default) or EnsureIfRegistered.");
+    Console.WriteLine("  --region-river-weight <number>   River boundary alignment weight. Default: 1.");
+    Console.WriteLine("  --region-min-river-order <int>   Min river Strahler order for barriers. Default: 1.");
+    Console.WriteLine("  --region-major-rivers-only <b>   Restrict river barriers to major rivers. Default: false.");
+    Console.WriteLine("  --region-snap-rivers <bool>      Snap river-aligned borders onto river polylines. Default: true.");
+    Console.WriteLine("  --region-mountain-weight <n>     Plain-to-mountain transition barrier weight. Default: 0.85.");
+    Console.WriteLine("  --region-ridge-weight <number>   Mountain ridge barrier weight. Default: 0.5.");
+    Console.WriteLine("  --region-watershed-weight <n>    Drainage-basin divide preference weight. Default: 0.15.");
+    Console.WriteLine("  --region-organic-noise <0..1>    Organic plain border waviness. Default: 0.25.");
+    Console.WriteLine("  --region-relaxation <0..5>       Centroidal relaxation iterations. Default: 1.");
+    Console.WriteLine("  --region-boundary-smoothing <n>  Internal Chaikin smoothing iterations (0..4). Default: 2.");
     Console.WriteLine("  --simplify-tolerance <number>    Shape simplify tolerance. Default: 1.");
+    Console.WriteLine("  --boundary-algorithm <mode>      Legacy (default) or Organic.");
     Console.WriteLine("  --boundary-detail <number>       Boundary distortion detail. Default: 0.25.");
     Console.WriteLine("  --max-offset <number>            Boundary max offset. Default: 3.25.");
+    Console.WriteLine("  --max-offset-km <number>         Optional boundary max offset in km (overrides --max-offset).");
     Console.WriteLine("  --min-line-length-to-curve <n>   Boundary curve threshold. Default: 7.");
+    Console.WriteLine("  --preserve-terrain-borders <b>   Keep terrain-aligned borders from random post-distortion. Default: true.");
     Console.WriteLine("  --projection <mode>              equirectangular-world, flat, regional.");
     Console.WriteLine("  --maritime-ocean-min-continent-area-ratio <n> Min continent area share for ocean basins. Default: 0.012.");
     Console.WriteLine("  --maritime-ocean-merge-ratio <0..1>         Watershed constriction ratio for merging oceans. Default: 0.72.");

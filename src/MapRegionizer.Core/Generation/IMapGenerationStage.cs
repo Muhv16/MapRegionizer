@@ -28,3 +28,21 @@ public interface ICancellableMapGenerationStage : IMapGenerationStage
     /// <param name="cancellationToken">Token observed to cancel long-running stage work.</param>
     void Execute(MapGenerationContext context, CancellationToken cancellationToken);
 }
+
+/// <summary>
+/// Optional extension of <see cref="IMapGenerationStage"/> for stages whose optional upstream dependencies and
+/// invalidation links depend on active <see cref="MapGenerationContext"/> options.
+/// </summary>
+public interface IConditionalDependencyStage : IMapGenerationStage
+{
+    /// <summary>
+    /// Returns optional upstream keys that should be materialized before this stage runs whenever a producer is
+    /// registered in the pipeline. Missing producers are ignored rather than throwing.
+    /// </summary>
+    IReadOnlySet<MapDataKey> GetAdditionalRequires(MapGenerationContext context);
+
+    /// <summary>
+    /// Returns optional upstream keys whose invalidation or regeneration should mark this stage's produced keys dirty.
+    /// </summary>
+    IReadOnlySet<MapDataKey> GetInvalidationDependencies(MapGenerationContext context);
+}

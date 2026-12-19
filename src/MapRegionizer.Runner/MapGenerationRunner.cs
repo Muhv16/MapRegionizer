@@ -216,9 +216,12 @@ public sealed class MapGenerationRunner
             Boundaries = new BoundaryDistortionOptions
             {
                 Enabled = enabled.Value,
+                Algorithm = options.Boundaries.Algorithm,
                 Detail = options.Boundaries.Detail,
                 MaxOffset = options.Boundaries.MaxOffset,
-                MinLineLengthToCurve = options.Boundaries.MinLineLengthToCurve
+                MaxOffsetKm = options.Boundaries.MaxOffsetKm,
+                MinLineLengthToCurve = options.Boundaries.MinLineLengthToCurve,
+                PreserveTerrainAlignedBorders = options.Boundaries.PreserveTerrainAlignedBorders
             }
         };
     }

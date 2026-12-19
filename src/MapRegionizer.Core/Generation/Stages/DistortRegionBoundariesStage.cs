@@ -2,6 +2,7 @@ using MapRegionizer.Core.Boundaries;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Regions;
+using MapRegionizer.Core.Spatial;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
@@ -36,14 +37,18 @@ public sealed class DistortRegionBoundariesStage : IMapGenerationStage
             .Where(diagnostic => diagnostic.Code is not ("distortion-reduced" or "distortion-reverted"))
             .ToList();
 
-        if (!context.Options.Boundaries.Enabled || context.RawRegions.Count <= 1)
+        var boundaryOptions = context.Options.Boundaries;
+        var skipForTerrainAligned = context.RegionDraftUsesTerrainGuidance && boundaryOptions.PreserveTerrainAlignedBorders;
+        if (!boundaryOptions.Enabled || context.RawRegions.Count <= 1 || skipForTerrainAligned)
         {
             context.Regions.AddRange(context.RawRegions);
-            RegionGeometryContract.EnsureSatisfied(context.Landmasses, context.Regions, "Regions after boundary distortion");
             return;
         }
 
-        var updatedRegions = new List<MapRegion>();
+        var physicalMetrics = boundaryOptions.MaxOffsetKm.HasValue
+            ? PhysicalGridMetrics.Create(context.SpatialContext)
+            : null;
+        var updatedRegions = new List<MapRegion>(context.RawRegions.Count);
 
         foreach (var landmass in context.Landmasses)
         {
@@ -54,7 +59,37 @@ public sealed class DistortRegionBoundariesStage : IMapGenerationStage
                 continue;
             }
 
-            if (!TryDistortLandmass(context, landmass, landmassRegions, out var candidate, out var appliedAttempt, out var violations))
+            if (boundaryOptions.Algorithm == BoundaryDistortionAlgorithm.Organic)
+            {
+                if (!TryDistortLandmassOrganic(context, landmass, landmassRegions, physicalMetrics, out var organicCandidate, out var organicReduced, out var organicViolations))
+                {
+                    updatedRegions.AddRange(landmassRegions);
+                    context.RegionDiagnostics = context.RegionDiagnostics.Concat([
+                        new RegionDiagnostic(
+                            "distortion-reverted",
+                            RegionDiagnosticSeverity.Warning,
+                            $"Boundary distortion was reverted for landmass {landmass.Id.Value}: {string.Join(" ", organicViolations)}",
+                            LandmassId: landmass.Id)
+                    ]).ToList();
+                    continue;
+                }
+
+                updatedRegions.AddRange(organicCandidate);
+                if (organicReduced)
+                {
+                    context.RegionDiagnostics = context.RegionDiagnostics.Concat([
+                        new RegionDiagnostic(
+                            "distortion-reduced",
+                            RegionDiagnosticSeverity.Info,
+                            $"Boundary distortion was reduced for landmass {landmass.Id.Value} to preserve valid topology.",
+                            LandmassId: landmass.Id)
+                    ]).ToList();
+                }
+
+                continue;
+            }
+
+            if (!TryDistortLandmassLegacy(context, landmass, landmassRegions, physicalMetrics, out var candidate, out var appliedAttempt, out var violations))
             {
                 updatedRegions.AddRange(landmassRegions);
                 context.RegionDiagnostics = context.RegionDiagnostics.Concat([
@@ -84,10 +119,38 @@ public sealed class DistortRegionBoundariesStage : IMapGenerationStage
         RegionGeometryContract.EnsureSatisfied(context.Landmasses, context.Regions, "Regions after boundary distortion");
     }
 
-    private static bool TryDistortLandmass(
+    private static bool TryDistortLandmassOrganic(
         MapGenerationContext context,
         Landmass landmass,
         IReadOnlyList<MapRegion> landmassRegions,
+        PhysicalGridMetrics? physicalMetrics,
+        out IReadOnlyList<MapRegion> candidate,
+        out bool anyReduced,
+        out IReadOnlyList<string> violations)
+    {
+        candidate = [];
+        anyReduced = false;
+        violations = [];
+
+        var distorter = new OrganicBoundaryDistorter(
+            context.GeometryFactory,
+            context.CreateStageRandom($"{MapStageIds.DistortRegionBoundaries}:{landmass.Id.Value}"));
+        var distorted = distorter.Distort(
+            landmassRegions.Select(region => region.Shape).ToList(),
+            landmass.Shape,
+            context.Options.Boundaries,
+            physicalMetrics,
+            out anyReduced);
+        candidate = landmassRegions.Zip(distorted, (region, shape) => region with { Shape = shape }).ToList();
+        violations = ValidateCandidate(landmass, candidate);
+        return violations.Count == 0;
+    }
+
+    private static bool TryDistortLandmassLegacy(
+        MapGenerationContext context,
+        Landmass landmass,
+        IReadOnlyList<MapRegion> landmassRegions,
+        PhysicalGridMetrics? physicalMetrics,
         out IReadOnlyList<MapRegion> candidate,
         out DistortionAttempt appliedAttempt,
         out IReadOnlyList<string> violations)
@@ -96,9 +159,10 @@ public sealed class DistortRegionBoundariesStage : IMapGenerationStage
         appliedAttempt = DistortionAttempts[0];
         violations = [];
 
+        var resolvedBase = ResolveLegacyOptionsForLandmass(context.Options.Boundaries, landmass, physicalMetrics);
         foreach (var attempt in DistortionAttempts)
         {
-            var options = ScaleOptions(context.Options.Boundaries, attempt);
+            var options = ScaleOptions(resolvedBase, attempt);
             var distorter = new BoundaryDistorter(
                 context.GeometryFactory,
                 context.CreateStageRandom($"{MapStageIds.DistortRegionBoundaries}:{landmass.Id.Value}"));
@@ -115,14 +179,39 @@ public sealed class DistortRegionBoundariesStage : IMapGenerationStage
         return false;
     }
 
+    private static BoundaryDistortionOptions ResolveLegacyOptionsForLandmass(
+        BoundaryDistortionOptions options,
+        Landmass landmass,
+        PhysicalGridMetrics? physicalMetrics)
+    {
+        if (!options.MaxOffsetKm.HasValue || physicalMetrics is null)
+            return options;
+
+        var midY = 0.5 * (landmass.Shape.EnvelopeInternal.MinY + landmass.Shape.EnvelopeInternal.MaxY);
+        var maxOffsetUnits = physicalMetrics.KmToMapUnitsAtMapY(options.MaxOffsetKm.Value, midY);
+        return new BoundaryDistortionOptions
+        {
+            Enabled = options.Enabled,
+            Algorithm = options.Algorithm,
+            Detail = options.Detail,
+            MaxOffset = maxOffsetUnits,
+            MaxOffsetKm = options.MaxOffsetKm,
+            MinLineLengthToCurve = options.MinLineLengthToCurve,
+            PreserveTerrainAlignedBorders = options.PreserveTerrainAlignedBorders
+        };
+    }
+
     private static BoundaryDistortionOptions ScaleOptions(BoundaryDistortionOptions options, DistortionAttempt attempt)
     {
         return new BoundaryDistortionOptions
         {
             Enabled = options.Enabled,
+            Algorithm = options.Algorithm,
             Detail = Math.Max(.01, options.Detail * attempt.DetailScale),
             MaxOffset = options.MaxOffset * attempt.OffsetScale,
-            MinLineLengthToCurve = options.MinLineLengthToCurve
+            MaxOffsetKm = options.MaxOffsetKm.HasValue ? options.MaxOffsetKm.Value * attempt.OffsetScale : null,
+            MinLineLengthToCurve = options.MinLineLengthToCurve,
+            PreserveTerrainAlignedBorders = options.PreserveTerrainAlignedBorders
         };
     }
 

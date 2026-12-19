@@ -269,6 +269,10 @@ public sealed class MapGenerationContext
     public RegionDraft? ExternalRegionDraft { get; private set; }
     /// <summary>Validation and canonicalization diagnostics emitted for the current region draft.</summary>
     public IReadOnlyList<RegionDiagnostic> RegionDiagnostics { get; set; } = [];
+    /// <summary>Tracks diagnostics emitted during region drafting before canonicalization.</summary>
+    internal IReadOnlyList<RegionDiagnostic> RegionDraftDiagnostics { get; set; } = [];
+    /// <summary>Indicates whether the current automatic region draft was produced with terrain-guided borders.</summary>
+    internal bool RegionDraftUsesTerrainGuidance { get; set; }
     /// <summary>Final generated region polygons after boundary distortion.</summary>
     public List<MapRegion> Regions { get; } = [];
     /// <summary>Macro-crustal architecture extracted from the input mask, if generated.</summary>
@@ -435,6 +439,8 @@ public sealed class MapGenerationContext
         {
             RegionDraft = null;
             RegionDiagnostics = [];
+            RegionDraftDiagnostics = [];
+            RegionDraftUsesTerrainGuidance = false;
             _nextRegionId = 1;
         }
         else if (key == MapDataKeys.Regions)

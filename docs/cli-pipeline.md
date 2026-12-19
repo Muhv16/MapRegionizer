@@ -131,13 +131,29 @@ The default and `-Full` modes restore, verify formatting, build, test, generate 
 --output-latitude-overflow reject|clip
 --output-antimeridian auto|unwrap|split
 --target-area <uint>
+--target-diameter-km <number>            # optional target mean region diameter in km (overrides --target-area)
 --points-multiplier <number>
 --min-area-ratio <number>
 --max-area-ratio <number>
+--region-terrain-guidance <bool>         # default false; align borders to rivers and mountain transitions
+--region-terrain-dependency <mode>       # UseIfAvailable (default) or EnsureIfRegistered
+--region-river-weight <number>           # default 1
+--region-min-river-order <int>           # default 1
+--region-major-rivers-only <bool>        # default false
+--region-snap-rivers <bool>              # default true
+--region-mountain-weight <number>        # default 0.85
+--region-ridge-weight <number>           # default 0.5
+--region-watershed-weight <number>       # default 0.15
+--region-organic-noise <0..1>            # default 0.25
+--region-relaxation <0..5>               # default 1
+--region-boundary-smoothing <0..4>       # default 2
 --simplify-tolerance <number>
+--boundary-algorithm Legacy|Organic      # default Legacy
 --boundary-detail <number>
 --max-offset <number>
+--max-offset-km <number>                 # optional boundary max offset in km (overrides --max-offset)
 --min-line-length-to-curve <number>
+--preserve-terrain-borders <bool>        # default true
 --projection equirectangular-world|flat|regional
 --maritime-ocean-min-continent-area-ratio <number>
 --maritime-ocean-merge-ratio <0..1>

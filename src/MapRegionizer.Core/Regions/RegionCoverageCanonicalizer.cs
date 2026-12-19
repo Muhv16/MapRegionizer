@@ -1,5 +1,6 @@
 using MapRegionizer.Core.Domain;
 using NetTopologySuite.Geometries;
+using NetTopologySuite.Geometries.Prepared;
 using NetTopologySuite.Index.Strtree;
 using NetTopologySuite.Precision;
 using System.Threading;
@@ -43,6 +44,9 @@ public sealed class RegionCoverageCanonicalizer
 
         var diagnostics = new List<RegionDiagnostic>();
         var landmassesById = landmasses.GroupBy(landmass => landmass.Id).ToDictionary(group => group.Key, group => group.Single());
+        var preparedLandmassesById = landmassesById.ToDictionary(
+            pair => pair.Key,
+            pair => PreparedGeometryFactory.Prepare(pair.Value.Shape));
         var usedIds = new HashSet<int>();
         var nextId = 1;
         var canonical = new List<MapRegion>();
@@ -99,7 +103,7 @@ public sealed class RegionCoverageCanonicalizer
                 continue;
             }
 
-            var isCoveredByLandmass = landmass.Shape.Covers(polygon);
+            var isCoveredByLandmass = preparedLandmassesById[landmassId].Covers(polygon);
             cancellationToken.ThrowIfCancellationRequested();
             if (!isCoveredByLandmass)
             {
@@ -139,40 +143,92 @@ public sealed class RegionCoverageCanonicalizer
                 slivers.Add(region);
         }
 
+        if (slivers.Count == 0)
+            return;
+
+        // Index regions per landmass so sliver repair scales to thousands of micro-regions.
+        var regionsByLandmass = new Dictionary<LandmassId, List<int>>();
+        for (var i = 0; i < regions.Count; i++)
+        {
+            var lmId = regions[i].LandmassId;
+            if (!regionsByLandmass.TryGetValue(lmId, out var list))
+            {
+                list = [];
+                regionsByLandmass[lmId] = list;
+            }
+
+            list.Add(i);
+        }
+
+        var indexByLandmass = new Dictionary<LandmassId, STRtree<int>>(regionsByLandmass.Count);
+        foreach (var (lmId, indices) in regionsByLandmass)
+        {
+            var tree = new STRtree<int>();
+            foreach (var idx in indices)
+                tree.Insert(regions[idx].Shape.EnvelopeInternal, idx);
+            tree.Build();
+            indexByLandmass[lmId] = tree;
+        }
+
+        var removed = new HashSet<int>();
+        var indexByRegionId = new Dictionary<RegionId, int>(regions.Count);
+        for (var i = 0; i < regions.Count; i++)
+            indexByRegionId[regions[i].Id] = i;
+
         foreach (var sliver in slivers.OrderBy(region => region.LandmassId.Value).ThenBy(region => region.Id.Value))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var targets = new List<(MapRegion Region, double SharedLength)>();
-            foreach (var region in regions)
+            if (!indexByRegionId.TryGetValue(sliver.Id, out var sliverIdx) || removed.Contains(sliverIdx))
+                continue;
+
+            var currentSliver = regions[sliverIdx];
+            var searchEnv = new Envelope(currentSliver.Shape.EnvelopeInternal);
+            searchEnv.ExpandBy(RegionGeometryPrecision.LengthTolerance);
+
+            var targets = new List<(int Index, MapRegion Region, double SharedLength)>();
+            foreach (var candidateIdx in indexByLandmass[currentSliver.LandmassId].Query(searchEnv))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (region == sliver || region.LandmassId != sliver.LandmassId ||
-                    !RegionGeometryContract.ShareBoundary(region.Shape, sliver.Shape))
+                if (candidateIdx == sliverIdx || removed.Contains(candidateIdx))
+                    continue;
+
+                var region = regions[candidateIdx];
+                if (!RegionGeometryContract.ShareBoundary(region.Shape, currentSliver.Shape))
                     continue;
                 cancellationToken.ThrowIfCancellationRequested();
 
-                var sharedLength = region.Shape.Boundary.Intersection(sliver.Shape.Boundary).Length;
+                var sharedLength = region.Shape.Boundary.Intersection(currentSliver.Shape.Boundary).Length;
                 cancellationToken.ThrowIfCancellationRequested();
-                targets.Add((region, sharedLength));
+                targets.Add((candidateIdx, region, sharedLength));
             }
 
-            var target = targets
+            var best = targets
                 .OrderByDescending(candidate => candidate.SharedLength)
                 .ThenBy(candidate => candidate.Region.Id.Value)
-                .Select(candidate => candidate.Region)
                 .FirstOrDefault();
-            if (target is null)
+            if (best.Region is null)
                 continue;
 
-            var merged = target.Shape.Union(sliver.Shape);
+            var merged = best.Region.Shape.Union(currentSliver.Shape);
             if (merged is not Polygon mergedPolygon || !mergedPolygon.IsValid)
                 continue;
 
-            var targetIndex = regions.IndexOf(target);
-            regions[targetIndex] = target with { Shape = mergedPolygon };
-            regions.Remove(sliver);
+            regions[best.Index] = best.Region with { Shape = mergedPolygon };
+            removed.Add(sliverIdx);
             diagnostics.Add(new("merged-sliver", RegionDiagnosticSeverity.Warning,
-                "A microscopic face was merged into its longest-edge neighbour.", sliver.Id, sliver.LandmassId));
+                "A microscopic face was merged into its longest-edge neighbour.", currentSliver.Id, currentSliver.LandmassId));
+        }
+
+        if (removed.Count > 0)
+        {
+            var write = 0;
+            for (var read = 0; read < regions.Count; read++)
+            {
+                if (!removed.Contains(read))
+                    regions[write++] = regions[read];
+            }
+
+            regions.RemoveRange(write, regions.Count - write);
         }
     }
 
@@ -183,22 +239,48 @@ public sealed class RegionCoverageCanonicalizer
     /// </summary>
     private static void InsertSharedBoundaryNodes(List<MapRegion> regions, CancellationToken cancellationToken)
     {
+        // Process per landmass so segment indices stay small and independent across islands/continents.
+        var indicesByLandmass = new Dictionary<LandmassId, List<int>>();
+        for (var i = 0; i < regions.Count; i++)
+        {
+            var lmId = regions[i].LandmassId;
+            if (!indicesByLandmass.TryGetValue(lmId, out var list))
+            {
+                list = [];
+                indicesByLandmass[lmId] = list;
+            }
+
+            list.Add(i);
+        }
+
+        foreach (var indices in indicesByLandmass.Values)
+        {
+            if (indices.Count <= 1)
+                continue;
+
+            InsertSharedBoundaryNodesForLandmass(regions, indices, cancellationToken);
+        }
+    }
+
+    private static void InsertSharedBoundaryNodesForLandmass(
+        List<MapRegion> regions,
+        List<int> indices,
+        CancellationToken cancellationToken)
+    {
         var nodes = new Dictionary<string, Coordinate>(StringComparer.Ordinal);
-        foreach (var region in regions)
+        var segments = new List<LineSegment>();
+
+        foreach (var idx in indices)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            foreach (var coordinate in region.Shape.Coordinates)
+            var shape = regions[idx].Shape;
+            foreach (var coordinate in shape.Coordinates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 nodes.TryAdd(RegionGeometryPrecision.GetCoordinateKey(coordinate), coordinate.Copy());
             }
-        }
 
-        var segments = new List<LineSegment>();
-        foreach (var region in regions)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            segments.AddRange(GetSegments(region.Shape, cancellationToken));
+            segments.AddRange(GetSegments(shape, cancellationToken));
         }
 
         var segmentIndex = new STRtree<int>();
@@ -236,7 +318,7 @@ public sealed class RegionCoverageCanonicalizer
         }
         nodeIndex.Build();
 
-        for (var index = 0; index < regions.Count; index++)
+        foreach (var index in indices)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var region = regions[index];

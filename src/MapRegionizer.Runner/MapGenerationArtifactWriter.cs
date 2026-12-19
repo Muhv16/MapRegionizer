@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
+using MapRegionizer.Core.Spatial;
 using MapRegionizer.GeoJson;
 using MapRegionizer.Rendering;
 
@@ -436,45 +437,94 @@ public static class MapGenerationArtifactWriter
                 options.TectonicPlates.SedimentaryBasinDepthFactor,
                 options.TectonicPlates.LargeIgneousProvinceCount,
                 detailedTectonicMaps,
-                detailedHydrologyClimateMaps),
-            new MapGenerationMapSummary(
-                map.Bounds.Width,
-                map.Bounds.Height,
-                map.Landmasses.Count,
-                map.WaterBodies.Count,
-                map.Regions.Count,
-                map.TectonicPlates?.Plates.Count,
-                map.TectonicPlates?.Boundaries.Count,
-                map.TectonicPlates?.Features?.Features.Count,
-                map.TectonicPlates?.Features?.Islands.Count,
-                map.Elevation?.Width,
-                map.Elevation?.Height,
-                minElevation,
-                maxElevation,
-                hydrology?.Rivers.Count,
-                hydrology?.Rivers.Count(r => r.IsMajor),
-                hydrology?.Basins.Count(b => b.TargetKind == DrainageTargetKind.EndorheicDryBasin),
-                hydrology?.Mouths.Count(m => m.Kind is RiverMouthKind.Delta or RiverMouthKind.MarshDelta or RiverMouthKind.InlandDelta),
-                map.Climate?.Width,
-                map.Climate?.Height,
-                minTemperature,
-                maxTemperature,
-                map.RegionRaster?.Width,
-                map.RegionRaster?.Height,
-                assignedRegionPixels,
-                waterOrOutsidePixels,
-                map.MaritimeZones?.Zones.Count,
-                map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Ocean),
-                map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Sea),
-                map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Gulf),
-                map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Strait),
-                map.TectonicPlates?.CrustalArchitecture?.Cratons.Count,
-                map.TectonicPlates?.OrogenProvinces?.Provinces.Count,
-                BuildOrogenCountsByEpoch(map.TectonicPlates?.OrogenProvinces),
-                map.TectonicPlates?.SedimentaryBasins?.Basins.Count,
-                map.TectonicPlates?.History?.LargeIgneousProvinces?.Count,
-                map.TectonicPlates?.History?.PlumeTracks?.Count),
+                detailedHydrologyClimateMaps,
+                options.Regions.TargetDiameterKm,
+                options.Regions.TerrainGuidance.Enabled,
+                options.Boundaries.Algorithm.ToString(),
+                options.Boundaries.MaxOffsetKm),
+            BuildMapSummary(map, minElevation, maxElevation, hydrology, minTemperature, maxTemperature, assignedRegionPixels, waterOrOutsidePixels),
             artifacts);
+    }
+
+    private static MapGenerationMapSummary BuildMapSummary(
+        GeneratedMap map,
+        double? minElevation,
+        double? maxElevation,
+        HydrologyMap? hydrology,
+        double? minTemperature,
+        double? maxTemperature,
+        int? assignedRegionPixels,
+        int? waterOrOutsidePixels)
+    {
+        var (meanDiameterKm, medianDiameterKm, meanAreaKm2) = ComputeRegionPhysicalStats(map);
+        return new MapGenerationMapSummary(
+            map.Bounds.Width,
+            map.Bounds.Height,
+            map.Landmasses.Count,
+            map.WaterBodies.Count,
+            map.Regions.Count,
+            map.TectonicPlates?.Plates.Count,
+            map.TectonicPlates?.Boundaries.Count,
+            map.TectonicPlates?.Features?.Features.Count,
+            map.TectonicPlates?.Features?.Islands.Count,
+            map.Elevation?.Width,
+            map.Elevation?.Height,
+            minElevation,
+            maxElevation,
+            hydrology?.Rivers.Count,
+            hydrology?.Rivers.Count(r => r.IsMajor),
+            hydrology?.Basins.Count(b => b.TargetKind == DrainageTargetKind.EndorheicDryBasin),
+            hydrology?.Mouths.Count(m => m.Kind is RiverMouthKind.Delta or RiverMouthKind.MarshDelta or RiverMouthKind.InlandDelta),
+            map.Climate?.Width,
+            map.Climate?.Height,
+            minTemperature,
+            maxTemperature,
+            map.RegionRaster?.Width,
+            map.RegionRaster?.Height,
+            assignedRegionPixels,
+            waterOrOutsidePixels,
+            map.MaritimeZones?.Zones.Count,
+            map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Ocean),
+            map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Sea),
+            map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Gulf),
+            map.MaritimeZones?.Zones.Count(z => z.Kind == MaritimeZoneKind.Strait),
+            map.TectonicPlates?.CrustalArchitecture?.Cratons.Count,
+            map.TectonicPlates?.OrogenProvinces?.Provinces.Count,
+            BuildOrogenCountsByEpoch(map.TectonicPlates?.OrogenProvinces),
+            map.TectonicPlates?.SedimentaryBasins?.Basins.Count,
+            map.TectonicPlates?.History?.LargeIgneousProvinces?.Count,
+            map.TectonicPlates?.History?.PlumeTracks?.Count,
+            meanDiameterKm,
+            medianDiameterKm,
+            meanAreaKm2);
+    }
+
+    private static (double? MeanDiameterKm, double? MedianDiameterKm, double? MeanAreaKm2) ComputeRegionPhysicalStats(GeneratedMap map)
+    {
+        if (map.Regions.Count == 0 || map.SpatialReference is null)
+            return (null, null, null);
+
+        var metrics = PhysicalGridMetrics.Create(map.SpatialReference);
+        var diameters = new double[map.Regions.Count];
+        var areaSum = 0.0;
+        var diameterSum = 0.0;
+
+        for (var i = 0; i < map.Regions.Count; i++)
+        {
+            var area = metrics.EstimatePolygonAreaKm2(map.Regions[i].Shape);
+            var diameter = PhysicalGridMetrics.AreaKm2ToEquivalentDiameterKm(area);
+            diameters[i] = diameter;
+            areaSum += area;
+            diameterSum += diameter;
+        }
+
+        Array.Sort(diameters);
+        var mid = diameters.Length / 2;
+        var median = diameters.Length % 2 == 1
+            ? diameters[mid]
+            : 0.5 * (diameters[mid - 1] + diameters[mid]);
+
+        return (diameterSum / diameters.Length, median, areaSum / diameters.Length);
     }
 
     private static IReadOnlyDictionary<string, int>? BuildOrogenCountsByEpoch(OrogenProvinceMap? orogens)

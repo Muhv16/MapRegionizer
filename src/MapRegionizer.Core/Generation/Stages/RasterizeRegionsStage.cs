@@ -1,5 +1,7 @@
 using MapRegionizer.Core.Domain;
 using NetTopologySuite.Geometries;
+using NetTopologySuite.Geometries.Prepared;
+using NetTopologySuite.Index.Strtree;
 
 namespace MapRegionizer.Core.Generation.Stages;
 
@@ -23,11 +25,29 @@ public sealed class RasterizeRegionsStage : IMapGenerationStage
         var height = context.Mask.Height;
         var regionIds = new int[width * height];
         var regions = context.Regions.Where(r => !r.Shape.IsEmpty).ToArray();
+        if (regions.Length == 0)
+        {
+            context.RegionRaster = new RegionRaster(width, height, regionIds);
+            return;
+        }
 
+        var entries = new PreparedRegionEntry[regions.Length];
+        var spatialIndex = new STRtree<PreparedRegionEntry>();
+        for (var i = 0; i < regions.Length; i++)
+        {
+            var entry = new PreparedRegionEntry(regions[i], i, PreparedGeometryFactory.Prepare(regions[i].Shape));
+            entries[i] = entry;
+            spatialIndex.Insert(regions[i].Shape.EnvelopeInternal, entry);
+        }
+
+        spatialIndex.Build();
+
+        var pixelSize = context.Options.EffectiveSpatial.UnitsPerCell;
         foreach (var point in context.Mask.LandPoints)
         {
-            var sample = CreateSamplePoint(context.GeometryFactory, point, context.Options.EffectiveSpatial.UnitsPerCell);
-            var region = FindCoveringRegion(regions, sample) ?? FindNearestRegion(regions, sample);
+            var sample = CreateSamplePoint(context.GeometryFactory, point, pixelSize);
+            var region = FindCoveringRegion(spatialIndex, sample)
+                ?? FindNearestRegion(spatialIndex, entries, sample, pixelSize);
             if (region is not null)
                 regionIds[point.Y * width + point.X] = region.Id.Value;
         }
@@ -42,37 +62,72 @@ public sealed class RasterizeRegionsStage : IMapGenerationStage
             (point.Y + 0.5) * pixelSize));
     }
 
-    private static MapRegion? FindCoveringRegion(IReadOnlyList<MapRegion> regions, Point sample)
+    private static MapRegion? FindCoveringRegion(STRtree<PreparedRegionEntry> spatialIndex, Point sample)
     {
-        foreach (var region in regions)
+        var candidates = spatialIndex.Query(sample.EnvelopeInternal);
+        if (candidates.Count == 0)
+            return null;
+
+        PreparedRegionEntry? best = null;
+        foreach (var candidate in candidates)
         {
-            if (region.Shape.EnvelopeInternal.Contains(sample.Coordinate) && region.Shape.Covers(sample))
-                return region;
+            if (best is not null && candidate.Order >= best.Order)
+                continue;
+
+            if (candidate.Prepared.Covers(sample))
+                best = candidate;
         }
 
-        return null;
+        return best?.Region;
     }
 
-    private static MapRegion? FindNearestRegion(IReadOnlyList<MapRegion> regions, Point sample)
+    private static MapRegion? FindNearestRegion(
+        STRtree<PreparedRegionEntry> spatialIndex,
+        PreparedRegionEntry[] allEntries,
+        Point sample,
+        double pixelSize)
     {
-        MapRegion? nearest = null;
+        var searchRadius = Math.Max(pixelSize * 2.0, 1e-3);
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var env = new Envelope(sample.Coordinate);
+            env.ExpandBy(searchRadius);
+            var candidates = spatialIndex.Query(env);
+            if (candidates.Count > 0)
+            {
+                var found = SelectNearest(candidates, sample);
+                if (found is not null)
+                    return found;
+            }
+
+            searchRadius *= 4.0;
+        }
+
+        return SelectNearest(allEntries, sample);
+    }
+
+    private static MapRegion? SelectNearest(IEnumerable<PreparedRegionEntry> candidates, Point sample)
+    {
+        PreparedRegionEntry? nearest = null;
         var nearestDistance = double.PositiveInfinity;
 
-        foreach (var region in regions)
+        foreach (var candidate in candidates)
         {
-            var envelope = region.Shape.EnvelopeInternal;
+            var envelope = candidate.Region.Shape.EnvelopeInternal;
             if (!envelope.Contains(sample.Coordinate) && DistanceToEnvelope(envelope, sample.Coordinate) > nearestDistance)
                 continue;
 
-            var distance = region.Shape.Distance(sample);
-            if (distance >= nearestDistance)
+            var distance = candidate.Region.Shape.Distance(sample);
+            if (distance > nearestDistance)
+                continue;
+            if (distance == nearestDistance && nearest is not null && candidate.Order >= nearest.Order)
                 continue;
 
             nearestDistance = distance;
-            nearest = region;
+            nearest = candidate;
         }
 
-        return nearest;
+        return nearest?.Region;
     }
 
     private static double DistanceToEnvelope(Envelope envelope, Coordinate coordinate)
@@ -90,4 +145,6 @@ public sealed class RasterizeRegionsStage : IMapGenerationStage
 
         return Math.Sqrt(dx * dx + dy * dy);
     }
+
+    private sealed record PreparedRegionEntry(MapRegion Region, int Order, IPreparedGeometry Prepared);
 }

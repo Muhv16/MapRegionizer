@@ -80,13 +80,31 @@ public sealed class MainViewModel : ReactiveObject, IDisposable
     private string _seedText = string.Empty;
     private double _simplifyTolerance = 1;
     private uint _targetArea = 400;
+    private bool _useTargetDiameterKm;
+    private double _targetDiameterKm = 65.0;
     private double _pointsMultiplier = 4;
     private double _minAreaRatio = 0.75;
     private double _maxAreaRatio = 1.75;
+    private bool _regionTerrainGuidanceEnabled;
+    private RegionTerrainDependencyMode _regionTerrainDependencyMode = RegionTerrainDependencyMode.UseIfAvailable;
+    private double _regionRiverWeight = 1.0;
+    private int _regionMinRiverOrder = 1;
+    private bool _regionMajorRiversOnly;
+    private bool _regionSnapBordersToRivers = true;
+    private double _regionMountainTransitionWeight = 0.85;
+    private double _regionRidgeWeight = 0.5;
+    private double _regionWatershedWeight = 0.15;
+    private double _regionOrganicNoiseStrength = 0.25;
+    private int _regionRelaxationIterations = 1;
+    private int _regionBoundarySmoothingIterations = 2;
     private bool _boundaryDistortionEnabled = true;
+    private BoundaryDistortionAlgorithm _boundaryAlgorithm = BoundaryDistortionAlgorithm.Legacy;
     private double _boundaryDetail = 0.25;
     private double _maxOffset = 3.25;
+    private bool _useMaxOffsetKm;
+    private double _maxOffsetKm = 6.0;
     private double _minLineLengthToCurve = 7;
+    private bool _preserveTerrainAlignedBorders = true;
     private int? _plateCount;
     private int? _hotspotCount;
     private double _continentalSeedRatio = 0.4;
@@ -282,6 +300,8 @@ public sealed class MainViewModel : ReactiveObject, IDisposable
     public IReadOnlyList<TectonicPlateJsonExportMode> TectonicJsonModes { get; } = Enum.GetValues<TectonicPlateJsonExportMode>();
     public IReadOnlyList<ElevationJsonExportMode> ElevationJsonModes { get; } = Enum.GetValues<ElevationJsonExportMode>();
     public IReadOnlyList<ClimateJsonExportMode> ClimateJsonModes { get; } = Enum.GetValues<ClimateJsonExportMode>();
+    public IReadOnlyList<RegionTerrainDependencyMode> RegionTerrainDependencyModes { get; } = Enum.GetValues<RegionTerrainDependencyMode>();
+    public IReadOnlyList<BoundaryDistortionAlgorithm> BoundaryAlgorithms { get; } = Enum.GetValues<BoundaryDistortionAlgorithm>();
 
     public ObservableCollection<GenerationStageViewModel> Stages { get; } = [];
     public ObservableCollection<GenerationStageViewModel> FutureStages { get; } = [];
@@ -564,13 +584,49 @@ public sealed class MainViewModel : ReactiveObject, IDisposable
         }
     }
     public double TargetAreaSlider { get => TargetArea; set => TargetArea = (uint)Math.Max(1, Math.Round(value)); }
+    public bool UseTargetDiameterKm
+    {
+        get => _useTargetDiameterKm;
+        set
+        {
+            SetOption(ref _useTargetDiameterKm, value, MapDataKeys.RegionDraft);
+            this.RaisePropertyChanged(nameof(UseTargetAreaMapUnits));
+        }
+    }
+    public bool UseTargetAreaMapUnits => !UseTargetDiameterKm;
+    public double TargetDiameterKm { get => _targetDiameterKm; set => SetOption(ref _targetDiameterKm, value, MapDataKeys.RegionDraft); }
     public double PointsMultiplier { get => _pointsMultiplier; set => SetOptionNamed(ref _pointsMultiplier, value, nameof(PointsMultiplier), MapDataKeys.RegionDraft); }
     public double MinAreaRatio { get => _minAreaRatio; set => SetOptionNamed(ref _minAreaRatio, value, nameof(MinAreaRatio), MapDataKeys.RegionDraft); }
     public double MaxAreaRatio { get => _maxAreaRatio; set => SetOptionNamed(ref _maxAreaRatio, value, nameof(MaxAreaRatio), MapDataKeys.RegionDraft); }
+    public bool RegionTerrainGuidanceEnabled { get => _regionTerrainGuidanceEnabled; set => SetOption(ref _regionTerrainGuidanceEnabled, value, MapDataKeys.RegionDraft); }
+    public RegionTerrainDependencyMode RegionTerrainDependencyMode { get => _regionTerrainDependencyMode; set => SetOption(ref _regionTerrainDependencyMode, value, MapDataKeys.RegionDraft); }
+    public double RegionRiverWeight { get => _regionRiverWeight; set => SetOption(ref _regionRiverWeight, value, MapDataKeys.RegionDraft); }
+    public int RegionMinRiverOrder { get => _regionMinRiverOrder; set => SetOption(ref _regionMinRiverOrder, value, MapDataKeys.RegionDraft); }
+    public bool RegionMajorRiversOnly { get => _regionMajorRiversOnly; set => SetOption(ref _regionMajorRiversOnly, value, MapDataKeys.RegionDraft); }
+    public bool RegionSnapBordersToRivers { get => _regionSnapBordersToRivers; set => SetOption(ref _regionSnapBordersToRivers, value, MapDataKeys.RegionDraft); }
+    public double RegionMountainTransitionWeight { get => _regionMountainTransitionWeight; set => SetOption(ref _regionMountainTransitionWeight, value, MapDataKeys.RegionDraft); }
+    public double RegionRidgeWeight { get => _regionRidgeWeight; set => SetOption(ref _regionRidgeWeight, value, MapDataKeys.RegionDraft); }
+    public double RegionWatershedWeight { get => _regionWatershedWeight; set => SetOption(ref _regionWatershedWeight, value, MapDataKeys.RegionDraft); }
+    public double RegionOrganicNoiseStrength { get => _regionOrganicNoiseStrength; set => SetOption(ref _regionOrganicNoiseStrength, value, MapDataKeys.RegionDraft); }
+    public int RegionRelaxationIterations { get => _regionRelaxationIterations; set => SetOption(ref _regionRelaxationIterations, value, MapDataKeys.RegionDraft); }
+    public int RegionBoundarySmoothingIterations { get => _regionBoundarySmoothingIterations; set => SetOption(ref _regionBoundarySmoothingIterations, value, MapDataKeys.RegionDraft); }
     public bool BoundaryDistortionEnabled { get => _boundaryDistortionEnabled; set => SetOption(ref _boundaryDistortionEnabled, value, MapDataKeys.Regions); }
+    public BoundaryDistortionAlgorithm BoundaryAlgorithm { get => _boundaryAlgorithm; set => SetOption(ref _boundaryAlgorithm, value, MapDataKeys.Regions); }
     public double BoundaryDetail { get => _boundaryDetail; set => SetOptionNamed(ref _boundaryDetail, value, nameof(BoundaryDetail), MapDataKeys.Regions); }
     public double MaxOffset { get => _maxOffset; set => SetOption(ref _maxOffset, value, MapDataKeys.Regions); }
+    public bool UseMaxOffsetKm
+    {
+        get => _useMaxOffsetKm;
+        set
+        {
+            SetOption(ref _useMaxOffsetKm, value, MapDataKeys.Regions);
+            this.RaisePropertyChanged(nameof(UseMaxOffsetMapUnits));
+        }
+    }
+    public bool UseMaxOffsetMapUnits => !UseMaxOffsetKm;
+    public double MaxOffsetKm { get => _maxOffsetKm; set => SetOption(ref _maxOffsetKm, value, MapDataKeys.Regions); }
     public double MinLineLengthToCurve { get => _minLineLengthToCurve; set => SetOption(ref _minLineLengthToCurve, value, MapDataKeys.Regions); }
+    public bool PreserveTerrainAlignedBorders { get => _preserveTerrainAlignedBorders; set => SetOption(ref _preserveTerrainAlignedBorders, value, MapDataKeys.Regions); }
     public int? PlateCount { get => _plateCount; set => SetOption(ref _plateCount, value, MapDataKeys.TectonicWorldContext, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory); }
     public int? HotspotCount { get => _hotspotCount; set => SetOption(ref _hotspotCount, value, MapDataKeys.TectonicWorldContext, MapDataKeys.TectonicHistory); }
     public double ContinentalSeedRatio { get => _continentalSeedRatio; set => SetOption(ref _continentalSeedRatio, value, MapDataKeys.TectonicWorldContext, MapDataKeys.PlateDomains, MapDataKeys.TectonicHistory); }
@@ -1531,16 +1587,35 @@ public sealed class MainViewModel : ReactiveObject, IDisposable
             Regions = new RegionGenerationOptions
             {
                 TargetArea = TargetArea,
+                TargetDiameterKm = UseTargetDiameterKm ? TargetDiameterKm : null,
                 PointsMultiplier = PointsMultiplier,
                 MinAreaRatio = MinAreaRatio,
-                MaxAreaRatio = MaxAreaRatio
+                MaxAreaRatio = MaxAreaRatio,
+                TerrainGuidance = new RegionTerrainGuidanceOptions
+                {
+                    Enabled = RegionTerrainGuidanceEnabled,
+                    DependencyMode = RegionTerrainDependencyMode,
+                    RiverWeight = RegionRiverWeight,
+                    MinRiverOrder = RegionMinRiverOrder,
+                    MajorRiversOnly = RegionMajorRiversOnly,
+                    SnapBordersToRivers = RegionSnapBordersToRivers,
+                    MountainTransitionWeight = RegionMountainTransitionWeight,
+                    RidgeWeight = RegionRidgeWeight,
+                    WatershedWeight = RegionWatershedWeight,
+                    OrganicNoiseStrength = RegionOrganicNoiseStrength,
+                    RelaxationIterations = RegionRelaxationIterations,
+                    BoundarySmoothingIterations = RegionBoundarySmoothingIterations
+                }
             },
             Boundaries = new BoundaryDistortionOptions
             {
                 Enabled = BoundaryDistortionEnabled,
+                Algorithm = BoundaryAlgorithm,
                 Detail = BoundaryDetail,
                 MaxOffset = MaxOffset,
-                MinLineLengthToCurve = MinLineLengthToCurve
+                MaxOffsetKm = UseMaxOffsetKm ? MaxOffsetKm : null,
+                MinLineLengthToCurve = MinLineLengthToCurve,
+                PreserveTerrainAlignedBorders = PreserveTerrainAlignedBorders
             },
             TectonicPlates = new TectonicPlateGenerationOptions
             {
@@ -1757,13 +1832,33 @@ public sealed class MainViewModel : ReactiveObject, IDisposable
             Seed = options.Seed;
             SimplifyTolerance = options.ShapeExtraction.SimplifyTolerance;
             TargetArea = options.Regions.TargetArea;
+            UseTargetDiameterKm = options.Regions.TargetDiameterKm.HasValue;
+            if (options.Regions.TargetDiameterKm is { } diameterKm)
+                TargetDiameterKm = diameterKm;
             PointsMultiplier = options.Regions.PointsMultiplier;
             MinAreaRatio = options.Regions.MinAreaRatio;
             MaxAreaRatio = options.Regions.MaxAreaRatio;
+            RegionTerrainGuidanceEnabled = options.Regions.TerrainGuidance.Enabled;
+            RegionTerrainDependencyMode = options.Regions.TerrainGuidance.DependencyMode;
+            RegionRiverWeight = options.Regions.TerrainGuidance.RiverWeight;
+            RegionMinRiverOrder = options.Regions.TerrainGuidance.MinRiverOrder;
+            RegionMajorRiversOnly = options.Regions.TerrainGuidance.MajorRiversOnly;
+            RegionSnapBordersToRivers = options.Regions.TerrainGuidance.SnapBordersToRivers;
+            RegionMountainTransitionWeight = options.Regions.TerrainGuidance.MountainTransitionWeight;
+            RegionRidgeWeight = options.Regions.TerrainGuidance.RidgeWeight;
+            RegionWatershedWeight = options.Regions.TerrainGuidance.WatershedWeight;
+            RegionOrganicNoiseStrength = options.Regions.TerrainGuidance.OrganicNoiseStrength;
+            RegionRelaxationIterations = options.Regions.TerrainGuidance.RelaxationIterations;
+            RegionBoundarySmoothingIterations = options.Regions.TerrainGuidance.BoundarySmoothingIterations;
             BoundaryDistortionEnabled = options.Boundaries.Enabled;
+            BoundaryAlgorithm = options.Boundaries.Algorithm;
             BoundaryDetail = options.Boundaries.Detail;
             MaxOffset = options.Boundaries.MaxOffset;
+            UseMaxOffsetKm = options.Boundaries.MaxOffsetKm.HasValue;
+            if (options.Boundaries.MaxOffsetKm is { } offsetKm)
+                MaxOffsetKm = offsetKm;
             MinLineLengthToCurve = options.Boundaries.MinLineLengthToCurve;
+            PreserveTerrainAlignedBorders = options.Boundaries.PreserveTerrainAlignedBorders;
             OceanSeaMinAreaRatio = options.WaterBodies.OceanSeaMinAreaRatio;
             InlandSeaMinAreaRatio = options.WaterBodies.InlandSeaMinAreaRatio;
             OceanSeaNearOceanMaxDistanceCells = options.WaterBodies.OceanSeaNearOceanMaxDistanceCells;
@@ -2114,11 +2209,21 @@ public sealed class MainViewModel : ReactiveObject, IDisposable
         var climateSummary = _workspace.Session.Climate is null
             ? string.Empty
             : $"{Environment.NewLine}{L["Climate"]}: {GetTemperatureRange(_workspace.Session.Climate)} C";
+        var regionDiameterSummary = string.Empty;
+        if (map.Regions.Count > 0 && map.SpatialReference is not null)
+        {
+            var metrics = PhysicalGridMetrics.Create(map.SpatialReference);
+            var sumDia = 0.0;
+            foreach (var region in map.Regions)
+                sumDia += PhysicalGridMetrics.AreaKm2ToEquivalentDiameterKm(metrics.EstimatePolygonAreaKm2(region.Shape));
+            regionDiameterSummary = $"{Environment.NewLine}{L["MeanRegionDiameterKm"]}: {sumDia / map.Regions.Count:F1} km";
+        }
         Statistics =
             $"{L["Size"]}: {map.Bounds.Width:0} x {map.Bounds.Height:0}{Environment.NewLine}" +
             $"{L["Landmasses"]}: {map.Landmasses.Count}{Environment.NewLine}" +
             $"{L["WaterBodies"]}: {map.WaterBodies.Count}{Environment.NewLine}" +
-            $"{L["Regions"]}: {map.Regions.Count}{Environment.NewLine}" +
+            $"{L["Regions"]}: {map.Regions.Count}" +
+            regionDiameterSummary + Environment.NewLine +
             $"{L["Plates"]}: {map.TectonicPlates?.Plates.Count ?? 0}{Environment.NewLine}" +
             $"{L["Features"]}: {map.TectonicPlates?.Features?.Features.Count ?? 0}" +
             elevationRange +

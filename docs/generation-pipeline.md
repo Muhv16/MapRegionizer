@@ -109,6 +109,8 @@ A stage must follow these rules:
 
 Correct dependency declarations are important for partial generation and invalidation. If a stage uses generation data without declaring that dependency, the pipeline cannot reliably determine when its output must be regenerated.
 
+Stages whose optional upstream dependencies depend on active options (such as `GenerateRegionsStage` consuming optional `Elevation` and `Hydrology` layers when `RegionGenerationOptions.TerrainGuidance.Enabled` is `true`) may additionally implement `IConditionalDependencyStage`. `MapGenerationPipeline` queries `GetAdditionalRequires(context)` only for keys with a registered producer (ignoring absent optional stages in stripped pipelines) and consults `GetInvalidationDependencies(context)` during `MarkDirty` / `Regenerate` so dependent outputs stay consistent without introducing hard stage couplings.
+
 ## Running Generation
 
 ### Full Generation
@@ -545,7 +547,7 @@ DistortRegionBoundariesStage
 | `GenerateClimateWorldContextStage`   | `SpatialContext`, `WorldSeed`, `ClimateBoundaryContext`                                                                                                                            | `ClimateWorldContext`        |
 | `GenerateClimateStage`               | `Mask`, `Elevation`, `WaterSurfaces`, `WaterBodyTopology`, `Hydrology`, `CrustFields`, `SedimentaryBasins`, `SpatialContext`, `ClimateWorldContext`, `ClimateBoundaryContext`      | `Climate`                    |
 | `AssembleTectonicPlateMapStage`      | `CrustalArchitecture`, `TectonicHistory`, `CrustFields`, `PlateDomains`, `TectonicBoundaries`, `OrogenProvinces`, `RiftProvinces`, `SedimentaryBasins`, `TectonicFeatures`        | `TectonicPlates`             |
-| `GenerateRegionsStage`               | `Landmasses`                                                                                                                                                                       | `RegionDraft`                |
+| `GenerateRegionsStage`               | `Landmasses`, `SpatialContext` *(plus conditional optional `Elevation`, `Hydrology` when `TerrainGuidance.Enabled` is `true` via `IConditionalDependencyStage`)*                   | `RegionDraft`                |
 | `CanonicalizeRegionDraftStage`       | `Landmasses`, `RegionDraft`                                                                                                                                                        | `RawRegions`                 |
 | `DistortRegionBoundariesStage`       | `Landmasses`, `RawRegions`                                                                                                                                                         | `Regions`                    |
 | `RasterizeRegionsStage` *(optional)* | `Mask`, `Regions`, `SpatialContext`                                                                                                                                                | `RegionRaster`               |

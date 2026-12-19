@@ -23,7 +23,9 @@ public sealed class CanonicalizeRegionDraftStage : IMapGenerationStage
             throw new InvalidOperationException("The region draft source did not provide a draft.");
 
         var result = new RegionCoverageCanonicalizer().Canonicalize(context.Landmasses, context.RegionDraft);
-        context.RegionDiagnostics = result.Diagnostics;
+        context.RegionDiagnostics = context.RegionDraftDiagnostics.Count == 0
+            ? result.Diagnostics
+            : context.RegionDraftDiagnostics.Concat(result.Diagnostics).ToList();
         if (!result.IsSuccessful)
             throw new RegionCanonicalizationException(result.Diagnostics);
 

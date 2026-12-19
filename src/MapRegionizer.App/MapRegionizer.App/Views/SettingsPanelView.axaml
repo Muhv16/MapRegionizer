@@ -499,7 +499,13 @@
                 </StackPanel>
 
                 <StackPanel Spacing="8" IsVisible="{Binding IsRegionsSectionSelected}">
-                    <views:SettingsRow Label="{Binding L[RegionSize]}" Tip="{Binding L[HelpRegionSize]}">
+                    <CheckBox Content="{Binding L[UseTargetDiameterKm]}" IsChecked="{Binding UseTargetDiameterKm}" ToolTip.Tip="{Binding L[HelpUseTargetDiameterKm]}"/>
+                    <views:SettingsRow Label="{Binding L[TargetDiameterKm]}" Tip="{Binding L[HelpTargetDiameterKm]}" IsVisible="{Binding UseTargetDiameterKm}">
+                        <views:SettingsRow.Value>
+                            <NumericUpDown Value="{Binding TargetDiameterKm, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="1" Increment="5" FormatString="N1"/>
+                        </views:SettingsRow.Value>
+                    </views:SettingsRow>
+                    <views:SettingsRow Label="{Binding L[RegionSize]}" Tip="{Binding L[HelpRegionSize]}" IsVisible="{Binding UseTargetAreaMapUnits}">
                         <views:SettingsRow.Value>
                             <NumericUpDown Value="{Binding TargetArea, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="1"/>
                         </views:SettingsRow.Value>
@@ -522,18 +528,79 @@
                             <NumericUpDown Value="{Binding MaxAreaRatio}" Minimum="1" FormatString="N2"/>
                         </views:SettingsRow.Value>
                     </views:SettingsRow>
+
+                    <CheckBox Content="{Binding L[RegionTerrainGuidanceEnabled]}" IsChecked="{Binding RegionTerrainGuidanceEnabled}" ToolTip.Tip="{Binding L[HelpRegionTerrainGuidanceEnabled]}"/>
+                    <StackPanel Spacing="8" IsVisible="{Binding RegionTerrainGuidanceEnabled}">
+                        <views:SettingsRow Label="{Binding L[RegionTerrainDependencyMode]}" Tip="{Binding L[HelpRegionTerrainDependencyMode]}">
+                            <views:SettingsRow.Value>
+                                <ComboBox ItemsSource="{Binding RegionTerrainDependencyModes}" SelectedItem="{Binding RegionTerrainDependencyMode}"/>
+                            </views:SettingsRow.Value>
+                        </views:SettingsRow>
+                        <views:SettingsRow Label="{Binding L[RegionRiverWeight]}" Tip="{Binding L[HelpRegionRiverWeight]}">
+                            <views:SettingsRow.Value>
+                                <NumericUpDown Value="{Binding RegionRiverWeight}" Minimum="0" Increment="0.1" FormatString="N2"/>
+                            </views:SettingsRow.Value>
+                        </views:SettingsRow>
+                        <views:SettingsRow Label="{Binding L[RegionMinRiverOrder]}" Tip="{Binding L[HelpRegionMinRiverOrder]}">
+                            <views:SettingsRow.Value>
+                                <NumericUpDown Value="{Binding RegionMinRiverOrder}" Minimum="1" Maximum="10" FormatString="N0"/>
+                            </views:SettingsRow.Value>
+                        </views:SettingsRow>
+                        <CheckBox Content="{Binding L[RegionMajorRiversOnly]}" IsChecked="{Binding RegionMajorRiversOnly}" ToolTip.Tip="{Binding L[HelpRegionMajorRiversOnly]}"/>
+                        <CheckBox Content="{Binding L[RegionSnapBordersToRivers]}" IsChecked="{Binding RegionSnapBordersToRivers}" ToolTip.Tip="{Binding L[HelpRegionSnapBordersToRivers]}"/>
+                        <views:SettingsRow Label="{Binding L[RegionMountainTransitionWeight]}" Tip="{Binding L[HelpRegionMountainTransitionWeight]}">
+                            <views:SettingsRow.Value>
+                                <NumericUpDown Value="{Binding RegionMountainTransitionWeight}" Minimum="0" Increment="0.1" FormatString="N2"/>
+                            </views:SettingsRow.Value>
+                        </views:SettingsRow>
+                        <views:SettingsRow Label="{Binding L[RegionRidgeWeight]}" Tip="{Binding L[HelpRegionRidgeWeight]}">
+                            <views:SettingsRow.Value>
+                                <NumericUpDown Value="{Binding RegionRidgeWeight}" Minimum="0" Increment="0.1" FormatString="N2"/>
+                            </views:SettingsRow.Value>
+                        </views:SettingsRow>
+                        <views:SettingsRow Label="{Binding L[RegionWatershedWeight]}" Tip="{Binding L[HelpRegionWatershedWeight]}">
+                            <views:SettingsRow.Value>
+                                <NumericUpDown Value="{Binding RegionWatershedWeight}" Minimum="0" Increment="0.05" FormatString="N2"/>
+                            </views:SettingsRow.Value>
+                        </views:SettingsRow>
+                        <views:SettingsRow Label="{Binding L[RegionOrganicNoiseStrength]}" Tip="{Binding L[HelpRegionOrganicNoiseStrength]}">
+                            <views:SettingsRow.Value>
+                                <NumericUpDown Value="{Binding RegionOrganicNoiseStrength}" Minimum="0" Maximum="1" Increment="0.05" FormatString="N2"/>
+                            </views:SettingsRow.Value>
+                        </views:SettingsRow>
+                        <views:SettingsRow Label="{Binding L[RegionRelaxationIterations]}" Tip="{Binding L[HelpRegionRelaxationIterations]}">
+                            <views:SettingsRow.Value>
+                                <NumericUpDown Value="{Binding RegionRelaxationIterations}" Minimum="0" Maximum="5" FormatString="N0"/>
+                            </views:SettingsRow.Value>
+                        </views:SettingsRow>
+                        <views:SettingsRow Label="{Binding L[RegionBoundarySmoothingIterations]}" Tip="{Binding L[HelpRegionBoundarySmoothingIterations]}">
+                            <views:SettingsRow.Value>
+                                <NumericUpDown Value="{Binding RegionBoundarySmoothingIterations}" Minimum="0" Maximum="4" FormatString="N0"/>
+                            </views:SettingsRow.Value>
+                        </views:SettingsRow>
+                    </StackPanel>
+
                     <CheckBox Content="{Binding L[DistortionEnabled]}" IsChecked="{Binding BoundaryDistortionEnabled}" ToolTip.Tip="{Binding L[HelpDistortionEnabled]}"/>
-                    <Button Content="Открыть редактор регионов" Command="{Binding OpenRegionEditorCommand}" IsEnabled="{Binding !IsGenerating}"/>
-                    <Button Content="Редактировать видимый результат (без повторного distortion)" Command="{Binding OpenVisibleRegionEditorCommand}" IsEnabled="{Binding !IsGenerating}"/>
-                    <Button Content="{Binding L[ResetAutomaticRegions]}" Command="{Binding ResetAutomaticRegionsCommand}" IsVisible="{Binding HasManualRegionDraft}" IsEnabled="{Binding !IsGenerating}"/>
+                    <views:SettingsRow Label="{Binding L[BoundaryAlgorithm]}" Tip="{Binding L[HelpBoundaryAlgorithm]}">
+                        <views:SettingsRow.Value>
+                            <ComboBox ItemsSource="{Binding BoundaryAlgorithms}" SelectedItem="{Binding BoundaryAlgorithm}"/>
+                        </views:SettingsRow.Value>
+                    </views:SettingsRow>
+                    <CheckBox Content="{Binding L[PreserveTerrainAlignedBorders]}" IsChecked="{Binding PreserveTerrainAlignedBorders}" ToolTip.Tip="{Binding L[HelpPreserveTerrainAlignedBorders]}"/>
+                    <CheckBox Content="{Binding L[UseMaxOffsetKm]}" IsChecked="{Binding UseMaxOffsetKm}" ToolTip.Tip="{Binding L[HelpUseMaxOffsetKm]}"/>
+                    <views:SettingsRow Label="{Binding L[MaxOffsetKm]}" Tip="{Binding L[HelpMaxOffsetKm]}" IsVisible="{Binding UseMaxOffsetKm}">
+                        <views:SettingsRow.Value>
+                            <NumericUpDown Value="{Binding MaxOffsetKm}" Minimum="0" Increment="1" FormatString="N1"/>
+                        </views:SettingsRow.Value>
+                    </views:SettingsRow>
+                    <views:SettingsRow Label="{Binding L[MaxOffset]}" Tip="{Binding L[HelpMaxOffset]}" IsVisible="{Binding UseMaxOffsetMapUnits}">
+                        <views:SettingsRow.Value>
+                            <NumericUpDown Value="{Binding MaxOffset}" Minimum="0" FormatString="N2"/>
+                        </views:SettingsRow.Value>
+                    </views:SettingsRow>
                     <views:SettingsRow Label="{Binding L[BoundaryDetail]}" Tip="{Binding L[HelpBoundaryDetail]}">
                         <views:SettingsRow.Value>
                             <NumericUpDown Value="{Binding BoundaryDetail, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0.01" Maximum="1" FormatString="N2"/>
-                        </views:SettingsRow.Value>
-                    </views:SettingsRow>
-                    <views:SettingsRow Label="{Binding L[MaxOffset]}" Tip="{Binding L[HelpMaxOffset]}">
-                        <views:SettingsRow.Value>
-                            <NumericUpDown Value="{Binding MaxOffset}" Minimum="0" FormatString="N2"/>
                         </views:SettingsRow.Value>
                     </views:SettingsRow>
                     <views:SettingsRow Label="{Binding L[MinLineLengthToCurve]}" Tip="{Binding L[HelpMinLineLengthToCurve]}">
@@ -541,6 +608,9 @@
                             <NumericUpDown Value="{Binding MinLineLengthToCurve}" Minimum="0" FormatString="N1"/>
                         </views:SettingsRow.Value>
                     </views:SettingsRow>
+                    <Button Content="Открыть редактор регионов" Command="{Binding OpenRegionEditorCommand}" IsEnabled="{Binding !IsGenerating}"/>
+                    <Button Content="Редактировать видимый результат (без повторного distortion)" Command="{Binding OpenVisibleRegionEditorCommand}" IsEnabled="{Binding !IsGenerating}"/>
+                    <Button Content="{Binding L[ResetAutomaticRegions]}" Command="{Binding ResetAutomaticRegionsCommand}" IsVisible="{Binding HasManualRegionDraft}" IsEnabled="{Binding !IsGenerating}"/>
                 </StackPanel>
 
                 <StackPanel Spacing="8" IsVisible="{Binding IsExportSectionSelected}">

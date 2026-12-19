@@ -57,9 +57,29 @@ It does not guess at a material overlap, gap, an invalid/self-intersecting ring,
 
 Positive, unique IDs supplied by a draft are retained. Missing IDs are allocated in draft order using the smallest available positive integer, making manual input deterministic. Normal vertex/edge edits retain face IDs. Split and merge policies are editor operations to be added later; until then they must supply already-valid IDs in the draft. `RegionRaster` consumes the final IDs unchanged.
 
+## Physical Sizing and Optional Terrain-Guided Partitioning
+
+Automatic land region partitioning (`GenerateRegionsStage`) supports two sizing modes and an optional terrain/hydrology-guided algorithm while preserving exact historical defaults:
+
+- **Legacy map-unit area sizing (default):** when `RegionGenerationOptions.TargetDiameterKm` is `null` and `TerrainGuidance.Enabled` is `false`, landmasses are partitioned with the historical `TargetArea` (in `GridMapUnits²`) Voronoi workflow.
+- **Physical kilometer diameter sizing:** when `RegionGenerationOptions.TargetDiameterKm` is specified (`> 0`), the target physical area is computed from the equal-area circle diameter $A_{\text{target}} = \frac{\pi}{4} D_{\text{km}}^2$ using `PhysicalGridMetrics` (`Spherical` latitude-weighted `AreaKm2` across `Equirectangular` and `WebMercator` grids, or conventional planar kilometer scaling). Both continuous Voronoi and terrain-guided partitioning respect this physical target, keeping region sizes consistent across latitudes.
+- **Optional terrain- and river-guided partitioning (`RegionGenerationOptions.TerrainGuidance`):**
+  - Disabled by default (`Enabled = false`), keeping full and regions-only default runs identical.
+  - Uses `IConditionalDependencyStage` with `RegionTerrainDependencyMode.UseIfAvailable` by default: if `Elevation` and/or `Hydrology` are already populated and clean in `MapGenerationContext` (such as during `RunFull()`), `GenerateRegionsStage` consumes them; on regions-only runs or stripped pipelines without terrain stages, it never forces terrain generation and falls back cleanly to geometry-only partitioning with an informational `terrain-guidance-unavailable` diagnostic. Setting `DependencyMode = EnsureIfRegistered` auto-runs registered `Elevation`/`Hydrology` producers before regions while still falling back safely when no terrain producer exists in the pipeline. Whenever `TerrainGuidance.Enabled` is `true`, invalidating `Elevation` or `Hydrology` marks `RegionDraft` and downstream region data dirty.
+  - Builds per-landmass physical edge-crossing barriers from `HydrologyMap.Rivers` (`RiverWeight`, `MinRiverOrder`, `MajorRiversOnly`), plain/foothill-to-mountain transitions (`MountainTransitionWeight`), mountain crests attenuated at passes (`RidgeWeight`), drainage-basin divides (`WatershedWeight`), and resolution-independent 3D organic noise (`OrganicNoiseStrength`).
+  - Places area-weighted blue-noise seeds away from barriers, runs multi-source physical-kilometer cost-weighted Dijkstra (with optional `RelaxationIterations`), merges undersized faces preferring same-bank / same-regime neighbors, polygonizes shared arcs once via `SharedArcGridPolygonizer` (`BoundarySmoothingIterations`), optionally snaps river-following arcs onto continuous `RiverSegment.Polyline` curves (`SnapBordersToRivers`), and clips to `Landmass.Shape` while enforcing one valid `Polygon` per region.
+  - If the raster grid is too coarse for the requested `TargetDiameterKm` (`< 1.5` base cells across), emits a `region-resolution-too-coarse` warning and falls back to continuous physical-km Voronoi partitioning.
+
 ## Boundary distortion safety
 
-`DistortRegionBoundariesStage` accepts only canonical `RawRegions`. It validates the candidate result for every landmass with the same geometry contract used by drafts. `MaxOffset` is a strict upper bound on the distance an inserted boundary point can move; a value of `0` preserves raw geometry exactly. If the requested deformation violates the contract, the stage retries with deterministically reduced offset and detail, adding a `distortion-reduced` diagnostic if that succeeds. If every safe attempt causes an invalid polygon, an overlap, a gap, a broken shared edge, or a coastline violation, that landmass keeps its original raw boundaries and a `distortion-reverted` warning is added to `RegionDiagnostics`. The final `Regions` collection is always validated before it is exposed to rasterization or export.
+`DistortRegionBoundariesStage` accepts only canonical `RawRegions`. It validates the candidate result for every landmass with the same geometry contract used by drafts. `MaxOffset` is a strict upper bound on the distance an inserted boundary point can move (optionally specified in physical kilometers via `MaxOffsetKm`); a value of `0` preserves raw geometry exactly.
+
+Two algorithms are available via `BoundaryDistortionOptions.Algorithm`:
+
+- `Legacy` (default): historical per-segment curving with landmass-level deterministic reduction (`distortion-reduced`) and fallback (`distortion-reverted`).
+- `Organic`: maximal shared-arc multi-octave perpendicular curving with adaptive offset capping for small micro-regions and per-arc topology fallback so a narrow peninsula never forces reverting an entire continent.
+
+When `PreserveTerrainAlignedBorders` is `true` (default) and `RegionDraft` was generated with active terrain guidance, `DistortRegionBoundariesStage` preserves the already organic, river- and mountain-aligned boundaries rather than pulling them off natural features. The final `Regions` collection is always validated before it is exposed to rasterization or export.
 
 ## Portable editable GeoJSON
 
@@ -93,7 +113,7 @@ There are two entry points in the Regions settings:
 - **Open region editor** starts from automatic canonical `RawRegions`; the user may choose whether the completed draft will be distorted.
 - **Edit visible result** starts from current final `Regions`, marks them `GeneratedAndEdited`, and forces distortion off, preventing a second pass over a user-confirmed outline.
 
-Automatic region settings (`Seed`, target area, point multiplier, and area limits) invalidate the automatic `RegionDraft` source, rather than only its canonical `RawRegions` result. The region generator and boundary-distortion stages use independent deterministic random streams, so running just the region branch produces the same automatic regions as a fresh map run with the same mask, options, and seed. A draft applied from the editor remains the active source until the user selects **Return to automatic regions**; while it is active, automatic region settings do not overwrite the confirmed edit.
+Automatic region settings (`Seed`, target area/diameter in km, point multiplier, area limits, and terrain-guidance options) invalidate the automatic `RegionDraft` source, rather than only its canonical `RawRegions` result. The region generator and boundary-distortion stages use independent deterministic random streams, so running just the region branch produces the same automatic regions as a fresh map run with the same mask, options, and seed when terrain guidance is disabled. A draft applied from the editor remains the active source until the user selects **Return to automatic regions**; while it is active, automatic region settings do not overwrite the confirmed edit.
 
 A background image is an editor-only visual layer. Its visibility, lock, opacity, scale, offset, and rotation are editor state and never alter the mask, landmasses, or portable draft document. Saving a draft also writes a `<draft>.editor.json` sidecar with these values and a relative background-image path when possible. When any landmass receives a `distortion-reverted` warning, the desktop App shows that the distortion settings are too strong and provides an expandable list of the affected landmasses.
 
