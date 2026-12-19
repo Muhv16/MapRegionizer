@@ -106,6 +106,22 @@ The default and `-Full` modes restore, verify formatting, build, test, generate 
 
 `.dotnet-home` is a local tool/runtime cache and should not be committed.
 
+## Local NuGet Packages
+
+Pack the five library projects (`Core`, `GeoJson`, `Rendering`, `Rendering.ImageSharp`, and `Runner`) with an auto-incrementing prerelease suffix into `artifacts/packages`:
+
+```powershell
+./scripts/pack-local.ps1                         # e.g. 0.2.0-dev.2 (Debug, reads VersionPrefix from Directory.Build.props)
+./scripts/pack-local.ps1 -Label local            # custom prerelease label (0.2.0-local.N)
+./scripts/pack-local.ps1 -KeepLast 3             # prune older prerelease packages for the same prefix/label
+./scripts/pack-local.ps1 -Zip                    # also update artifacts/packages/packages.zip
+./scripts/pack-local.ps1 -Stable                 # pack release version without suffix (Release, e.g. 0.2.0)
+./scripts/pack-local.ps1 -Configuration Release  # explicit build configuration override
+./scripts/pack-local.ps1 -OutputDir ..\feed      # write directly to another local NuGet feed folder
+```
+
+The next suffix number is computed as `max(state, outputDir, nugetCaches) + 1`, where `state` is persisted in `artifacts/packages/.pack-state.json` and NuGet global caches are inspected to avoid stale-cache collisions even after cleaning `artifacts/packages`. Using the dot-separated SemVer 2.0 format (`0.2.0-dev.N`) allows consumer projects to reference `Version="0.2.0-dev.*"` and pull the newest local build on `dotnet restore`.
+
 ## Useful Options
 
 ```text
