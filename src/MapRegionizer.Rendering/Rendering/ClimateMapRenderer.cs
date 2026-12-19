@@ -24,7 +24,11 @@ internal static class ClimateMapRenderer
         var image = new Image<Rgba32>(width, height);
         var pixelSize = Math.Max(double.Epsilon, map.Bounds.UnitsPerCell * options.Scale);
         var elevationOptions = options.Elevation;
-        var hillshadeMetrics = options.DrawHillshade && elevation is not null && options.Mode == ClimateRenderMode.Biomes
+        var hillshadeMetrics = options.DrawHillshade && elevation is not null &&
+            options.Mode is ClimateRenderMode.Biomes or
+                ClimateRenderMode.ChemicalWeathering or
+                ClimateRenderMode.EvaporitePotential or
+                ClimateRenderMode.CoastalUpwelling
             ? ElevationMapRenderer.HillshadeGridMetrics.Create(elevation.Width, elevation.Height, map.SpatialReference)
             : null;
 
@@ -76,8 +80,110 @@ internal static class ClimateMapRenderer
             ClimateRenderMode.Habitability => ColorBlending.GetUnitColor(climate.GetHabitability(x, y), options.LowHabitabilityColor, options.HighHabitabilityColor),
             ClimateRenderMode.Agriculture => ColorBlending.GetUnitColor(climate.GetAgriculturalPotential(x, y), options.LowAgricultureColor, options.HighAgricultureColor),
             ClimateRenderMode.Ice => ColorBlending.GetUnitColor(climate.GetIceScore(x, y), options.NoIceColor, options.IceColor),
+            ClimateRenderMode.ChemicalWeathering => GetChemicalWeatheringColor(map, climate, x, y, shade, options),
+            ClimateRenderMode.EvaporitePotential => GetEvaporitePotentialColor(map, climate, x, y, shade, options),
+            ClimateRenderMode.CoastalUpwelling => GetCoastalUpwellingColor(map, climate, x, y, shade, options),
             _ => GetBiomeReliefColor(map, climate, x, y, shade, options)
         };
+    }
+
+    internal static Rgba32 GetChemicalWeatheringColor(GeneratedMap map, ClimateMap climate, int x, int y, double shade, ClimateRenderOptions options)
+    {
+        var isWater = IsDiagnosticWater(map, climate, x, y, out var isInlandLake, out var elevMeters);
+        if (isWater)
+            return GetDiagnosticWaterColor(options, isInlandLake, elevMeters);
+
+        var baseColor = GetDiagnosticLandBaseColor(options, elevMeters, shade);
+        var value = Math.Clamp(climate.GetChemicalWeathering(x, y), 0.0, 1.0);
+        if (value <= 0.03)
+            return baseColor;
+
+        var ramp = value < 0.48
+            ? ColorBlending.LerpColor(options.DiagnosticLandBaseColor, options.WeatheringMidColor, value / 0.48)
+            : ColorBlending.LerpColor(options.WeatheringMidColor, options.WeatheringHighColor, (value - 0.48) / 0.52);
+        var blend = Math.Clamp(0.28 + Math.Pow(value, 0.78) * 0.72, 0.0, 1.0);
+        return ColorBlending.ApplyShade(ColorBlending.Blend(baseColor, ramp, blend), shade, 0.28);
+    }
+
+    internal static Rgba32 GetEvaporitePotentialColor(GeneratedMap map, ClimateMap climate, int x, int y, double shade, ClimateRenderOptions options)
+    {
+        var isWater = IsDiagnosticWater(map, climate, x, y, out var isInlandLake, out var elevMeters);
+        if (isWater)
+            return GetDiagnosticWaterColor(options, isInlandLake, elevMeters);
+
+        var baseColor = GetDiagnosticLandBaseColor(options, elevMeters, shade);
+        var value = Math.Clamp(climate.GetEvaporitePotential(x, y), 0.0, 1.0);
+        if (value <= 0.03)
+            return baseColor;
+
+        var ramp = value < 0.45
+            ? ColorBlending.LerpColor(options.DiagnosticLandBaseColor, options.EvaporiteMidColor, value / 0.45)
+            : ColorBlending.LerpColor(options.EvaporiteMidColor, options.EvaporiteHighColor, (value - 0.45) / 0.55);
+        var blend = Math.Clamp(0.32 + Math.Pow(value, 0.72) * 0.68, 0.0, 1.0);
+        return ColorBlending.ApplyShade(ColorBlending.Blend(baseColor, ramp, blend), shade, 0.24);
+    }
+
+    internal static Rgba32 GetCoastalUpwellingColor(GeneratedMap map, ClimateMap climate, int x, int y, double shade, ClimateRenderOptions options)
+    {
+        var isWater = IsDiagnosticWater(map, climate, x, y, out var isInlandLake, out var elevMeters);
+        if (!isWater)
+            return GetDiagnosticLandBaseColor(options, elevMeters, shade);
+
+        var waterBase = GetDiagnosticWaterColor(options, isInlandLake, elevMeters);
+        var value = Math.Clamp(climate.GetCoastalUpwelling(x, y), 0.0, 1.0);
+        if (value <= 0.02)
+            return waterBase;
+
+        var ramp = value < 0.48
+            ? ColorBlending.LerpColor(options.DiagnosticOceanColor, options.UpwellingMidColor, value / 0.48)
+            : ColorBlending.LerpColor(options.UpwellingMidColor, options.UpwellingHighColor, (value - 0.48) / 0.52);
+        var blend = Math.Clamp(0.35 + Math.Pow(value, 0.70) * 0.65, 0.0, 1.0);
+        return ColorBlending.Blend(waterBase, ramp, blend);
+    }
+
+    private static bool IsDiagnosticWater(GeneratedMap map, ClimateMap climate, int x, int y, out bool isInlandLake, out double elevationMeters)
+    {
+        isInlandLake = false;
+        elevationMeters = 0.0;
+        var elevation = map.Elevation;
+        if (elevation is null)
+            return climate.GetBiome(x, y) == BiomeKind.Ocean;
+
+        var sx = Math.Min(x, elevation.Width - 1);
+        var sy = Math.Min(y, elevation.Height - 1);
+        elevationMeters = elevation.GetBedElevation(sx, sy);
+        if (!elevation.HasWaterSurface(sx, sy) && climate.GetBiome(x, y) != BiomeKind.Ocean)
+            return false;
+
+        if (map.WaterBodyTopology is not null)
+        {
+            var kind = map.WaterBodyTopology.GetKind(sx, sy);
+            isInlandLake = kind is WaterBodyKind.InlandLake or WaterBodyKind.InlandSea;
+        }
+        else if (elevation.GetWaterSurface(sx, sy) > 0.0)
+        {
+            isInlandLake = true;
+        }
+
+        return true;
+    }
+
+    private static Rgba32 GetDiagnosticWaterColor(ClimateRenderOptions options, bool isInlandLake, double bedElevationMeters)
+    {
+        var ocean = options.DiagnosticOceanColor.ToRgba32();
+        if (isInlandLake)
+            return ColorBlending.Blend(ocean, new Rgba32(46, 98, 134, 255), 0.55);
+
+        // Subtle shelf brightening so continental shelves remain visible behind coastal upwelling and land indices.
+        var shelfFactor = Math.Clamp(1.0 - Math.Abs(Math.Min(0.0, bedElevationMeters)) / 1800.0, 0.0, 1.0);
+        return ColorBlending.Blend(ocean, new Rgba32(34, 72, 108, 255), shelfFactor * 0.36);
+    }
+
+    private static Rgba32 GetDiagnosticLandBaseColor(ClimateRenderOptions options, double elevationMeters, double shade)
+    {
+        var elevNorm = Math.Clamp(Math.Max(0.0, elevationMeters) / 4200.0, 0.0, 1.0);
+        var baseLand = ColorBlending.Blend(options.DiagnosticLandBaseColor.ToRgba32(), new Rgba32(118, 114, 108, 255), elevNorm * 0.55);
+        return ColorBlending.ApplyShade(baseLand, shade, 0.34);
     }
 
     internal static Rgba32 GetBiomeReliefColor(GeneratedMap map, ClimateMap climate, int x, int y, double shade, ClimateRenderOptions options)

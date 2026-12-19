@@ -18,7 +18,8 @@ namespace MapRegionizer.GeoJson;
 /// <para>
 /// <see cref="ClimateJsonExportMode.Summary"/> emits core classification, temperature, moisture, habitability, and
 /// agricultural fields; <see cref="ClimateJsonExportMode.Diagnostic"/> additionally includes seasonal temperatures,
-/// precipitation, rain shadow, monsoon, river-valley, wetland, snow, mountain, and ice fields.
+/// precipitation, rain shadow, monsoon, river-valley, wetland, snow, mountain, ice, and optional ore-forming
+/// (chemical weathering, evaporite potential, coastal upwelling) fields.
 /// </para>
 /// </remarks>
 public static class ClimateJsonWriter
@@ -84,6 +85,7 @@ public static class ClimateJsonWriter
     private static ClimateMapDto ToDto(ClimateMap climate, ClimateJsonExportOptions options)
     {
         var diagnostic = options.Mode == ClimateJsonExportMode.Diagnostic;
+        var includeOreIndices = diagnostic && climate.HasOreFormingIndices;
         return new ClimateMapDto(
             climate.Width,
             climate.Height,
@@ -107,7 +109,10 @@ public static class ClimateJsonWriter
             diagnostic ? EncodeUnitRows(climate, climate.GetWetlandInfluence, 1000) : null,
             diagnostic ? EncodeUnitRows(climate, climate.GetSnowOverlay, 1000) : null,
             diagnostic ? EncodeUnitRows(climate, climate.GetMountainOverlay, 1000) : null,
-            diagnostic ? EncodeUnitRows(climate, climate.GetIceScore, 1000) : null);
+            diagnostic ? EncodeUnitRows(climate, climate.GetIceScore, 1000) : null,
+            includeOreIndices ? EncodeUnitRows(climate, climate.GetChemicalWeathering, 1000) : null,
+            includeOreIndices ? EncodeUnitRows(climate, climate.GetEvaporitePotential, 1000) : null,
+            includeOreIndices ? EncodeUnitRows(climate, climate.GetCoastalUpwelling, 1000) : null);
     }
 
     private static ClimateSummaryDto BuildSummary(ClimateMap climate)
@@ -117,6 +122,13 @@ public static class ClimateJsonWriter
         var minTemp = double.PositiveInfinity;
         var maxTemp = double.NegativeInfinity;
         var maxIce = 0.0;
+        var hasOreIndices = climate.HasOreFormingIndices;
+        var maxChem = 0.0;
+        var maxEvap = 0.0;
+        var maxUpwelling = 0.0;
+        var highChemCells = 0;
+        var highEvapCells = 0;
+        var highUpwellingCells = 0;
 
         for (var y = 0; y < climate.Height; y++)
         {
@@ -130,6 +142,19 @@ public static class ClimateJsonWriter
                 minTemp = Math.Min(minTemp, temp);
                 maxTemp = Math.Max(maxTemp, temp);
                 maxIce = Math.Max(maxIce, climate.GetIceScore(x, y));
+
+                if (!hasOreIndices)
+                    continue;
+
+                var chem = climate.GetChemicalWeathering(x, y);
+                var evap = climate.GetEvaporitePotential(x, y);
+                var upw = climate.GetCoastalUpwelling(x, y);
+                if (chem > maxChem) maxChem = chem;
+                if (evap > maxEvap) maxEvap = evap;
+                if (upw > maxUpwelling) maxUpwelling = upw;
+                if (chem >= 0.45) highChemCells++;
+                if (evap >= 0.45) highEvapCells++;
+                if (upw >= 0.45) highUpwellingCells++;
             }
         }
 
@@ -138,7 +163,13 @@ public static class ClimateJsonWriter
             Math.Round(maxTemp, 2),
             Math.Round(maxIce, 3),
             biomeCounts.Where(pair => pair.Value > 0).OrderBy(pair => pair.Key.ToString()).ToDictionary(pair => pair.Key.ToString(), pair => pair.Value),
-            classCounts.Where(pair => pair.Value > 0).OrderBy(pair => pair.Key.ToString()).ToDictionary(pair => pair.Key.ToString(), pair => pair.Value));
+            classCounts.Where(pair => pair.Value > 0).OrderBy(pair => pair.Key.ToString()).ToDictionary(pair => pair.Key.ToString(), pair => pair.Value),
+            hasOreIndices ? Math.Round(maxChem, 3) : null,
+            hasOreIndices ? Math.Round(maxEvap, 3) : null,
+            hasOreIndices ? Math.Round(maxUpwelling, 3) : null,
+            hasOreIndices ? highChemCells : null,
+            hasOreIndices ? highEvapCells : null,
+            hasOreIndices ? highUpwellingCells : null);
     }
 
     private static IReadOnlyList<string> EncodeRows(ClimateMap climate, Func<int, int, double> readValue, int binSize)
@@ -354,14 +385,23 @@ public static class ClimateJsonWriter
         IReadOnlyList<string>? WetlandInfluenceRows,
         IReadOnlyList<string>? SnowOverlayRows,
         IReadOnlyList<string>? MountainOverlayRows,
-        IReadOnlyList<string>? IceScoreRows);
+        IReadOnlyList<string>? IceScoreRows,
+        IReadOnlyList<string>? ChemicalWeatheringRows = null,
+        IReadOnlyList<string>? EvaporitePotentialRows = null,
+        IReadOnlyList<string>? CoastalUpwellingRows = null);
 
     private sealed record ClimateSummaryDto(
         double MinMeanAnnualTemperature,
         double MaxMeanAnnualTemperature,
         double MaxIceScore,
         IReadOnlyDictionary<string, int> BiomeCounts,
-        IReadOnlyDictionary<string, int> ClimateClassCounts);
+        IReadOnlyDictionary<string, int> ClimateClassCounts,
+        double? MaxChemicalWeathering = null,
+        double? MaxEvaporitePotential = null,
+        double? MaxCoastalUpwelling = null,
+        int? HighChemicalWeatheringCellCount = null,
+        int? HighEvaporitePotentialCellCount = null,
+        int? HighCoastalUpwellingCellCount = null);
 }
 
 /// <summary>

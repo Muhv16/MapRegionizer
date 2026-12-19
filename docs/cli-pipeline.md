@@ -32,6 +32,18 @@ elevation-terrain-zones.png
 elevation-mountain.png
 elevation-basin.png
 elevation-rivers.png
+hydrology-alluvial.png (when detailed hydrology/climate diagnostic maps are enabled)
+climate-biomes-debug.png
+climate-biomes-presentation.png
+climate-temperature.png
+climate-moisture.png
+climate-precipitation.png
+climate-habitability.png
+climate-agriculture.png
+climate-ice.png
+climate-weathering.png (when detailed hydrology/climate diagnostic maps are enabled)
+climate-evaporite.png (when detailed hydrology/climate diagnostic maps are enabled)
+climate-upwelling.png (when detailed hydrology/climate diagnostic maps are enabled)
 regions.geojson
 region-draft.geojson (when requested)
 landmasses.geojson
@@ -149,6 +161,8 @@ The default and `-Full` modes restore, verify formatting, build, test, generate 
 --tectonic-basin-depth <number>          # default 1
 --tectonic-lip-count <int>               # default automatic
 --detailed-tectonic-maps [bool]          # alias --tectonic-detail; auto-on when --tectonic-json-mode != Summary or --debug
+--detailed-hydrology-climate-maps [bool] # alias --detailed-climate-maps; auto-on when --climate-json-mode Diagnostic or --debug
+--detailed-diagnostic-maps [bool]        # alias --detailed-maps; toggles both detailed tectonic and hydrology/climate diagnostic maps
 --generate-small-lakes <bool>
 --small-lake-count-multiplier <number>
 --small-lake-scatter-multiplier <number>

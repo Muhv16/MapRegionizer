@@ -59,6 +59,10 @@ public sealed record MapGenerationRunResult(
 /// <param name="TectonicOrogenyAgeImage">Detailed chronostratigraphic crust and last-orogeny age image when detailed tectonic maps are enabled.</param>
 /// <param name="TectonicBasinsImage">Detailed sedimentary basins and thermal maturity image when detailed tectonic maps are enabled.</param>
 /// <param name="TectonicMagmatismLithosphereImage">Detailed magmatism, plume tracks, and lithospheric thickness image when detailed tectonic maps are enabled.</param>
+/// <param name="HydrologyAlluvialImage">Detailed alluvial sediment deposition and heavy-mineral placer transport image when detailed hydrology/climate maps are enabled.</param>
+/// <param name="ClimateWeatheringImage">Detailed tropical chemical weathering (bauxite/laterite) diagnostic image when detailed hydrology/climate maps are enabled.</param>
+/// <param name="ClimateEvaporiteImage">Detailed arid evaporite potential (Li/B/K/Na/gypsum) diagnostic image when detailed hydrology/climate maps are enabled.</param>
+/// <param name="ClimateUpwellingImage">Detailed western-margin coastal upwelling (marine phosphorite) diagnostic image when detailed hydrology/climate maps are enabled.</param>
 public sealed record MapGenerationArtifactPaths(
     string ResultImage,
     string? TectonicPlatesImage,
@@ -101,7 +105,11 @@ public sealed record MapGenerationArtifactPaths(
     string? TectonicProvincesImage = null,
     string? TectonicOrogenyAgeImage = null,
     string? TectonicBasinsImage = null,
-    string? TectonicMagmatismLithosphereImage = null);
+    string? TectonicMagmatismLithosphereImage = null,
+    string? HydrologyAlluvialImage = null,
+    string? ClimateWeatheringImage = null,
+    string? ClimateEvaporiteImage = null,
+    string? ClimateUpwellingImage = null);
 
 /// <summary>
 /// Top-level summary serialized to <c>summary.json</c> for a completed generation run.
@@ -171,6 +179,7 @@ public sealed record MapGenerationRunSummary(
 /// <param name="TectonicBasinDepth">Configured sedimentary basin thickness multiplier.</param>
 /// <param name="TectonicLargeIgneousProvinceCount">Configured LIP target count, or <see langword="null"/> for automatic sizing.</param>
 /// <param name="DetailedTectonicMaps">Whether detailed tectonic diagnostic maps were exported.</param>
+/// <param name="DetailedHydrologyClimateMaps">Whether detailed hydrology alluvial/placer and climate ore-forming diagnostic maps were exported.</param>
 public sealed record MapGenerationRunOptionSummary(
     double PixelSize,
     double SimplifyTolerance,
@@ -219,7 +228,8 @@ public sealed record MapGenerationRunOptionSummary(
     double? TectonicFoldBeltDensity = null,
     double? TectonicBasinDepth = null,
     int? TectonicLargeIgneousProvinceCount = null,
-    bool? DetailedTectonicMaps = null);
+    bool? DetailedTectonicMaps = null,
+    bool? DetailedHydrologyClimateMaps = null);
 
 /// <summary>
 /// Aggregate dimensions, feature counts, and value ranges of a generated map recorded in <see cref="MapGenerationRunSummary"/>.

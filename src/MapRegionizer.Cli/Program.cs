@@ -44,6 +44,9 @@ static int Run(string[] args)
             Console.WriteLine($"Tectonic plates: {plates}");
         if (result.Artifacts.TectonicProvincesImage is { } provincesImage)
             Console.WriteLine($"Detailed tectonic maps: {Path.GetDirectoryName(provincesImage)}");
+        var detailedHydroClimateImage = result.Artifacts.HydrologyAlluvialImage ?? result.Artifacts.ClimateWeatheringImage;
+        if (detailedHydroClimateImage is not null)
+            Console.WriteLine($"Detailed hydrology/climate maps: {Path.GetDirectoryName(detailedHydroClimateImage)}");
         if (result.Summary.Map.MinElevationMeters is { } minElevation &&
             result.Summary.Map.MaxElevationMeters is { } maxElevation)
             Console.WriteLine($"Elevation range: {minElevation:F0}..{maxElevation:F0} m");
@@ -105,6 +108,33 @@ static MapGenerationRunOptions ParseGenerateOptions(string[] args)
                 options.DetailedTectonicMaps = ParseBool(args[index++], name);
             else
                 options.DetailedTectonicMaps = true;
+            continue;
+        }
+
+        if (normalized is "detailed-hydrology-climate-maps" or "detailed-climate-maps")
+        {
+            var separatorIndex = name.IndexOf('=');
+            if (separatorIndex >= 0)
+                options.DetailedHydrologyClimateMaps = ParseBool(name[(separatorIndex + 1)..], name);
+            else if (index < args.Length && !args[index].StartsWith('-'))
+                options.DetailedHydrologyClimateMaps = ParseBool(args[index++], name);
+            else
+                options.DetailedHydrologyClimateMaps = true;
+            continue;
+        }
+
+        if (normalized is "detailed-diagnostic-maps" or "detailed-maps")
+        {
+            bool enabled;
+            var separatorIndex = name.IndexOf('=');
+            if (separatorIndex >= 0)
+                enabled = ParseBool(name[(separatorIndex + 1)..], name);
+            else if (index < args.Length && !args[index].StartsWith('-'))
+                enabled = ParseBool(args[index++], name);
+            else
+                enabled = true;
+            options.DetailedTectonicMaps = enabled;
+            options.DetailedHydrologyClimateMaps = enabled;
             continue;
         }
 
@@ -605,6 +635,8 @@ static void PrintGenerateUsage()
     Console.WriteLine("  --tectonic-basin-depth <number>  Sedimentary basin thickness multiplier. Default: 1.");
     Console.WriteLine("  --tectonic-lip-count <int>       Override target large igneous province count.");
     Console.WriteLine("  --detailed-tectonic-maps [bool]  Export detailed tectonic maps (alias: --tectonic-detail). Auto-on for non-Summary tectonic JSON or --debug.");
+    Console.WriteLine("  --detailed-hydrology-climate-maps [bool]  Export alluvial/placer & climate ore-forming maps (alias: --detailed-climate-maps). Auto-on for Diagnostic climate JSON or --debug.");
+    Console.WriteLine("  --detailed-diagnostic-maps [bool]  Enable both detailed tectonic and hydrology/climate diagnostic maps (alias: --detailed-maps).");
     Console.WriteLine("  --generate-small-lakes <bool>    Generate small terrain-derived lakes. Default: true.");
     Console.WriteLine("  --small-lake-count-multiplier <number>  Scales generated small-lake count. Default: 1.");
     Console.WriteLine("  --small-lake-scatter-multiplier <number>  Scales scattered standalone lakes. Default: 1.");

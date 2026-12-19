@@ -1,8 +1,14 @@
+using System.Globalization;
+using System.Text.Json;
 using MapRegionizer.Core.Climate;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Generation;
 using MapRegionizer.Core.Options;
 using MapRegionizer.Core.Spatial;
+using MapRegionizer.GeoJson;
+using MapRegionizer.Rendering;
+using MapRegionizer.Rendering.ImageSharp;
+using MapRegionizer.Runner;
 using NetTopologySuite.Geometries;
 using Xunit;
 
@@ -449,6 +455,168 @@ public sealed class ClimateGenerationContractTests
         Assert.True(aridYoungVolcCount > 0, "Expected BiomeKind.VolcanicBadlands on young arid active volcanic center.");
         Assert.Equal(0, aridAncientTrapCount);
         Assert.Equal(0, wetEquatorialVolcCount);
+    }
+
+    [Fact]
+    public void ClimateJsonWriterDiagnosticModeExportsOreFormingIndicesAndSummaryAggregates()
+    {
+        var mask = CreateContinentMask(80, 48);
+        var session = MapGenerationSession.Create(mask, new MapGenerationOptions { Seed = 42 });
+        session.RunUntil(MapDataKeys.Climate);
+        var climate = session.Climate!;
+        Assert.True(climate.HasOreFormingIndices);
+
+        using var summaryDoc = JsonDocument.Parse(ClimateJsonWriter.Write(climate, new ClimateJsonExportOptions { Mode = ClimateJsonExportMode.Summary }));
+        var summaryRoot = summaryDoc.RootElement;
+        var summaryBlock = summaryRoot.GetProperty("Summary");
+        Assert.True(summaryBlock.TryGetProperty("MaxChemicalWeathering", out _));
+        Assert.True(summaryBlock.TryGetProperty("MaxEvaporitePotential", out _));
+        Assert.True(summaryBlock.TryGetProperty("MaxCoastalUpwelling", out _));
+        Assert.True(summaryBlock.TryGetProperty("HighChemicalWeatheringCellCount", out _));
+        Assert.True(summaryBlock.TryGetProperty("HighEvaporitePotentialCellCount", out _));
+        Assert.True(summaryBlock.TryGetProperty("HighCoastalUpwellingCellCount", out _));
+        Assert.False(summaryRoot.TryGetProperty("ChemicalWeatheringRows", out _));
+        Assert.False(summaryRoot.TryGetProperty("EvaporitePotentialRows", out _));
+        Assert.False(summaryRoot.TryGetProperty("CoastalUpwellingRows", out _));
+
+        using var diagnosticDoc = JsonDocument.Parse(ClimateJsonWriter.Write(climate, new ClimateJsonExportOptions { Mode = ClimateJsonExportMode.Diagnostic }));
+        var diagRoot = diagnosticDoc.RootElement;
+        foreach (var field in new[] { "ChemicalWeatheringRows", "EvaporitePotentialRows", "CoastalUpwellingRows" })
+        {
+            var rows = diagRoot.GetProperty(field);
+            Assert.Equal(climate.Height, rows.GetArrayLength());
+            foreach (var row in rows.EnumerateArray())
+            {
+                var decodedWidth = row.GetString()!
+                    .Split(',')
+                    .Sum(token => int.Parse(token[(token.IndexOf('x') + 1)..], CultureInfo.InvariantCulture));
+                Assert.Equal(climate.Width, decodedWidth);
+            }
+        }
+    }
+
+    [Fact]
+    public void DetailedHydrologyAndClimateDiagnosticMapsRenderAndWireThroughArtifactWriter()
+    {
+        var mask = CreateContinentMask(80, 48);
+        var options = new MapGenerationOptions { Seed = 42 };
+        var session = MapGenerationSession.Create(mask, options);
+        session.RunFull();
+        var map = session.CurrentMap;
+
+        // Verify all 3 new climate diagnostic render modes produce full-size RGBA images.
+        foreach (var mode in new[]
+                 {
+                     ClimateRenderMode.ChemicalWeathering,
+                     ClimateRenderMode.EvaporitePotential,
+                     ClimateRenderMode.CoastalUpwelling
+                 })
+        {
+            var rendered = MapImageRenderer.RenderClimate(map, new ClimateRenderOptions { Mode = mode, DrawRivers = false });
+            Assert.Equal(mask.Width, rendered.Width);
+            Assert.Equal(mask.Height, rendered.Height);
+            Assert.Equal(mask.Width * mask.Height * 4, rendered.GetPixelBytes().Length);
+        }
+
+        // Verify neutral and ImageSharp alluvial renderers produce bit-identical pixels.
+        var alluvialOptions = new HydrologyAlluvialRenderOptions { Scale = 1 };
+        var neutralAlluvial = MapImageRenderer.RenderHydrologyAlluvial(map, alluvialOptions);
+        using var directAlluvial = MapImageSharpRenderer.RenderHydrologyAlluvial(map, alluvialOptions);
+        var roundTripped = directAlluvial.ToRenderedImage();
+        Assert.Equal(directAlluvial.Width, neutralAlluvial.Width);
+        Assert.Equal(directAlluvial.Height, neutralAlluvial.Height);
+        Assert.True(neutralAlluvial.GetPixelBytes().SequenceEqual(roundTripped.GetPixelBytes()));
+
+        // Verify MapGenerationArtifactWriter gates detailed hydrology/climate maps properly.
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"mapregionizer-stage5-{Guid.NewGuid():N}");
+        try
+        {
+            var defaultOut = Path.Combine(tempRoot, "default");
+            var detailedOut = Path.Combine(tempRoot, "detailed");
+
+            var defaultResult = MapGenerationArtifactWriter.Write(
+                map,
+                Path.Combine(tempRoot, "mask.png"),
+                defaultOut,
+                options);
+            Assert.Null(defaultResult.Artifacts.HydrologyAlluvialImage);
+            Assert.Null(defaultResult.Artifacts.ClimateWeatheringImage);
+            Assert.Null(defaultResult.Artifacts.ClimateEvaporiteImage);
+            Assert.Null(defaultResult.Artifacts.ClimateUpwellingImage);
+            Assert.Equal(false, defaultResult.Summary.Options.DetailedHydrologyClimateMaps);
+
+            var detailedResult = MapGenerationArtifactWriter.Write(
+                map,
+                Path.Combine(tempRoot, "mask.png"),
+                detailedOut,
+                options,
+                climateJsonMode: ClimateJsonExportMode.Diagnostic,
+                renderOptions: new MapArtifactRenderOptions { ExportDetailedHydrologyAndClimateMaps = true });
+            Assert.NotNull(detailedResult.Artifacts.HydrologyAlluvialImage);
+            Assert.NotNull(detailedResult.Artifacts.ClimateWeatheringImage);
+            Assert.NotNull(detailedResult.Artifacts.ClimateEvaporiteImage);
+            Assert.NotNull(detailedResult.Artifacts.ClimateUpwellingImage);
+            Assert.True(File.Exists(detailedResult.Artifacts.HydrologyAlluvialImage));
+            Assert.True(File.Exists(detailedResult.Artifacts.ClimateWeatheringImage));
+            Assert.True(File.Exists(detailedResult.Artifacts.ClimateEvaporiteImage));
+            Assert.True(File.Exists(detailedResult.Artifacts.ClimateUpwellingImage));
+            Assert.Equal(true, detailedResult.Summary.Options.DetailedHydrologyClimateMaps);
+
+            using var riversJson = JsonDocument.Parse(File.ReadAllText(detailedResult.Artifacts.RiversJson!));
+            Assert.True(riversJson.RootElement.TryGetProperty("AlluvialDepositionRows", out _));
+            using var climateJson = JsonDocument.Parse(File.ReadAllText(detailedResult.Artifacts.ClimateJson!));
+            Assert.True(climateJson.RootElement.TryGetProperty("ChemicalWeatheringRows", out _));
+
+            var avifPaths = MapGenerationArtifactWriter.BuildArtifactPaths(
+                detailedOut,
+                map,
+                RenderedImageFormat.Avif,
+                exportDetailedHydrologyAndClimateMaps: true);
+            Assert.EndsWith(".avif", avifPaths.HydrologyAlluvialImage!, StringComparison.Ordinal);
+            Assert.EndsWith(".avif", avifPaths.ClimateWeatheringImage!, StringComparison.Ordinal);
+            Assert.EndsWith(".avif", avifPaths.ClimateEvaporiteImage!, StringComparison.Ordinal);
+            Assert.EndsWith(".avif", avifPaths.ClimateUpwellingImage!, StringComparison.Ordinal);
+
+            // Auto-enabling rules on MapGenerationRunOptions.
+            var runOptions = new MapGenerationRunOptions();
+            Assert.False(runOptions.ToRequestOptions().RenderOptions.ExportDetailedHydrologyAndClimateMaps);
+            runOptions.ClimateJsonMode = ClimateJsonExportMode.Diagnostic;
+            Assert.True(runOptions.ToRequestOptions().RenderOptions.ExportDetailedHydrologyAndClimateMaps);
+            runOptions.DetailedHydrologyClimateMaps = false;
+            Assert.False(runOptions.ToRequestOptions().RenderOptions.ExportDetailedHydrologyAndClimateMaps);
+            runOptions.ClimateJsonMode = ClimateJsonExportMode.Summary;
+            runOptions.DetailedHydrologyClimateMaps = null;
+            runOptions.Debug = true;
+            Assert.True(runOptions.ToRequestOptions().RenderOptions.ExportDetailedHydrologyAndClimateMaps);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private static MapMask CreateContinentMask(int width, int height)
+    {
+        var land = new HashSet<GridPoint>();
+        var cx = width * 0.5;
+        var cy = height * 0.5;
+        var rx = width * 0.36;
+        var ry = height * 0.36;
+
+        for (var y = 3; y < height - 3; y++)
+        {
+            for (var x = 3; x < width - 3; x++)
+            {
+                var nx = (x - cx) / rx;
+                var ny = (y - cy) / ry;
+                var wobble = Math.Sin(x * 0.14) * 0.12 + Math.Cos(y * 0.17) * 0.10;
+                if (nx * nx + ny * ny <= 1.0 + wobble)
+                    land.Add(new GridPoint(x, y));
+            }
+        }
+
+        return new MapMask(width, height, land);
     }
 
     private static (ElevationMap Elevation, WaterBodyTopology Topology, WaterSurfaceMap Surfaces, HydrologyMap Hydrology) BuildSyntheticInputs(

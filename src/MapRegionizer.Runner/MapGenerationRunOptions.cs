@@ -412,6 +412,12 @@ public sealed class MapGenerationRunOptions
     public ElevationJsonExportMode ElevationJsonMode { get; set; } = ElevationJsonExportMode.Summary;
     /// <summary>Detail level for <c>climate.json</c>.</summary>
     public ClimateJsonExportMode ClimateJsonMode { get; set; } = ClimateJsonExportMode.Summary;
+    /// <summary>
+    /// Optional explicit toggle for exporting detailed hydrology alluvial/placer and climate ore-forming
+    /// diagnostic maps. When <see langword="null"/>, automatically enabled when <see cref="ClimateJsonMode"/>
+    /// is <see cref="ClimateJsonExportMode.Diagnostic"/> or <see cref="Debug"/> is <see langword="true"/>.
+    /// </summary>
+    public bool? DetailedHydrologyClimateMaps { get; set; }
     /// <summary>Output image format for rendered map artifacts (default: <see cref="RenderedImageFormat.Png"/>).</summary>
     public RenderedImageFormat ImageFormat { get; set; } = RenderedImageFormat.Png;
     /// <summary>AVIF lossy quality in <c>[0, 100]</c> when <see cref="ImageFormat"/> is <see cref="RenderedImageFormat.Avif"/>.</summary>
@@ -678,6 +684,8 @@ public sealed class MapGenerationRunOptions
             {
                 ExportDetailedTectonicMaps = DetailedTectonicMaps
                     ?? (TectonicJsonMode != TectonicPlateJsonExportMode.Summary || Debug),
+                ExportDetailedHydrologyAndClimateMaps = DetailedHydrologyClimateMaps
+                    ?? (ClimateJsonMode == ClimateJsonExportMode.Diagnostic || Debug),
                 ImageFormat = ImageFormat,
                 AvifOptions = ImageFormat == RenderedImageFormat.Avif
                     ? new AvifEncodeOptions

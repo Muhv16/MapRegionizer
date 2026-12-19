@@ -1,5 +1,6 @@
 using MapRegionizer.Core.Domain;
 using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Drawing.Processing;
 using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp.Processing;
 
@@ -41,10 +42,23 @@ internal static class RiverOverlayRenderer
 
             var color = ApplyRiverOpacity(GetRiverColor(river, options), options);
             var width = RiverRendering.GetRiverWidth(river, options, widthScale);
+            var taperDryEndorheicTail = !river.ParentRiverId.HasValue &&
+                                        river.TargetKind == DrainageTargetKind.EndorheicDryBasin;
             RenderingGeometry.Paint(image, canvas =>
             {
-                foreach (var run in RiverRendering.BuildRiverRenderRuns(river.Polyline, hydrology.Width, pixelSize, options.Scale))
-                    RenderingGeometry.DrawLine(canvas, color, width, run);
+                var runs = RiverRendering.BuildRiverRenderRuns(river.Polyline, hydrology.Width, pixelSize, options.Scale);
+                for (var runIndex = 0; runIndex < runs.Count; runIndex++)
+                {
+                    var run = runs[runIndex];
+                    if (taperDryEndorheicTail && runIndex == runs.Count - 1 && run.Length >= 5)
+                    {
+                        DrawTaperedDryBasinRun(canvas, color, width, run);
+                    }
+                    else
+                    {
+                        RenderingGeometry.DrawLine(canvas, color, width, run);
+                    }
+                }
             }, antialias: true);
 
             if (options.DrawDebugMarkers && river.MouthKind is RiverMouthKind.Delta or RiverMouthKind.MarshDelta or RiverMouthKind.InlandDelta)
@@ -57,6 +71,27 @@ internal static class RiverOverlayRenderer
                 TectonicFeatureRenderer.DrawPointMarker(image, outlet.OutletCell!.Value, pixelSize, Math.Max(1, (int)Math.Round(options.OutletMarkerRadius)), options.OutletColor, options.Scale);
         }
     }
+
+    private static void DrawTaperedDryBasinRun(DrawingCanvas canvas, RgbaColor color, float width, PointF[] run)
+    {
+        var split0 = Math.Max(1, (int)Math.Floor(run.Length * 0.76));
+        var split1 = Math.Max(split0 + 1, (int)Math.Floor(run.Length * 0.88));
+        var split2 = Math.Max(split1 + 1, (int)Math.Floor(run.Length * 0.95));
+        split1 = Math.Min(split1, run.Length - 1);
+        split2 = Math.Min(split2, run.Length - 1);
+
+        if (split0 >= 1)
+            RenderingGeometry.DrawLine(canvas, color, width, run[..(split0 + 1)]);
+        if (split1 > split0)
+            RenderingGeometry.DrawLine(canvas, ScaleAlpha(color, 0.84), Math.Max(0.35f, width * 0.76f), run[split0..(split1 + 1)]);
+        if (split2 > split1)
+            RenderingGeometry.DrawLine(canvas, ScaleAlpha(color, 0.64), Math.Max(0.30f, width * 0.54f), run[split1..(split2 + 1)]);
+        if (run.Length - 1 > split2)
+            RenderingGeometry.DrawLine(canvas, ScaleAlpha(color, 0.44), Math.Max(0.25f, width * 0.36f), run[split2..]);
+    }
+
+    private static RgbaColor ScaleAlpha(RgbaColor color, double factor) =>
+        new(color.R, color.G, color.B, (byte)Math.Clamp((int)Math.Round(color.A * factor), 0, 255));
 
     internal static void DrawMouthMarker(Image<Rgba32> image, RiverSegment river, double pixelSize, RiverRenderOptions options)
     {

@@ -286,6 +286,309 @@ internal sealed class FluvialErosionSolver
             context.SedimentaryBasins,
             context.RiftProvinces);
 
+    internal List<int> FindEndorheicDrySinkCandidates(
+        HydrologyGenerationContext context,
+        double[] hydroSurface,
+        int[] lakeIds)
+    {
+        var maxBasins = context.Options.MaxEndorheicBasins;
+        if (maxBasins <= 0)
+            return [];
+
+        var candidatePool = Math.Clamp(maxBasins * 4, maxBasins, Math.Max(maxBasins, 16));
+        return _priorityFlood.FindEndorheicDrySinkCandidates(
+            context.Mask,
+            context.Elevation,
+            context.Topology,
+            context.GeneratedLakes,
+            hydroSurface,
+            lakeIds,
+            context.Options,
+            context.GridTopology,
+            context.Climate,
+            context.GetFastGrid(),
+            context.SedimentaryBasins,
+            context.RiftProvinces,
+            maxCandidates: candidatePool);
+    }
+
+    /// <summary>
+    /// Validates candidate lakeless endorheic sinks against physical arid-playa evaporative capacity before fluvial erosion.
+    /// Any depression whose captured catchment area or arriving physical discharge exceeds what an arid playa / inland delta
+    /// can evaporate without forming a large sea naturally fills and overflows exorheically to the ocean.
+    /// </summary>
+    internal HashSet<int> FilterEndorheicDrySinksByWaterBalance(
+        HydrologyGenerationContext context,
+        double[] initialHydroSurface,
+        int[] lakeIds,
+        int[] lakeNext,
+        IReadOnlyList<LakeOutlet> outlets,
+        Dictionary<int, List<GridPoint>> lakeCells,
+        double[] localRunoff,
+        double[] transmissionRetention,
+        IReadOnlyList<int> candidates)
+    {
+        var maxBasins = context.Options.MaxEndorheicBasins;
+        if (candidates.Count == 0 || maxBasins <= 0)
+            return [];
+
+        var fastGrid = context.GetFastGrid();
+        BuildJitteredCenters(context.Width, context.Height, context.WorldOriginX, context.WorldOriginY, out var jitterX, out var jitterY);
+        var active = new HashSet<int>(candidates);
+
+        // Iteratively breach overflowing sinks; removing one overflowing sink can redirect flow into
+        // a neighboring sink and overflow it too, so re-solve until every surviving sink is balanced.
+        for (var guard = 0; guard < candidates.Count && active.Count > 0; guard++)
+        {
+            var flood = _priorityFlood.Solve(
+                context.Mask,
+                context.Elevation,
+                context.Topology,
+                context.GeneratedLakes,
+                initialHydroSurface,
+                lakeIds,
+                lakeNext,
+                outlets,
+                lakeCells,
+                context.Options,
+                context.GridTopology,
+                jitterX,
+                jitterY,
+                context.Boundary,
+                context.WorldOriginX,
+                context.WorldOriginY,
+                active,
+                fastGrid);
+
+            var overflowed = DetectOverflowingSinks(
+                context,
+                fastGrid,
+                flood.FlowDirections,
+                flood.PopOrder,
+                flood.PopCount,
+                localRunoff,
+                transmissionRetention,
+                active,
+                toleranceMultiplier: 1.0);
+
+            if (overflowed.Count == 0)
+                break;
+
+            foreach (var sink in overflowed)
+                active.Remove(sink);
+        }
+
+        if (active.Count <= maxBasins)
+            return active;
+
+        // Keep the top-ranked surviving candidates up to MaxEndorheicBasins, then re-verify
+        // that dropping excess candidates did not enlarge a remaining sink above its evaporative cap.
+        var trimmed = new HashSet<int>();
+        foreach (var candidate in candidates)
+        {
+            if (active.Contains(candidate))
+            {
+                trimmed.Add(candidate);
+                if (trimmed.Count >= maxBasins)
+                    break;
+            }
+        }
+
+        for (var guard = 0; guard < trimmed.Count && trimmed.Count > 0; guard++)
+        {
+            var flood = _priorityFlood.Solve(
+                context.Mask,
+                context.Elevation,
+                context.Topology,
+                context.GeneratedLakes,
+                initialHydroSurface,
+                lakeIds,
+                lakeNext,
+                outlets,
+                lakeCells,
+                context.Options,
+                context.GridTopology,
+                jitterX,
+                jitterY,
+                context.Boundary,
+                context.WorldOriginX,
+                context.WorldOriginY,
+                trimmed,
+                fastGrid);
+
+            var overflowed = DetectOverflowingSinks(
+                context,
+                fastGrid,
+                flood.FlowDirections,
+                flood.PopOrder,
+                flood.PopCount,
+                localRunoff,
+                transmissionRetention,
+                trimmed,
+                toleranceMultiplier: 1.0);
+
+            if (overflowed.Count == 0)
+                break;
+
+            foreach (var sink in overflowed)
+                trimmed.Remove(sink);
+        }
+
+        return trimmed;
+    }
+
+    /// <summary>
+    /// Post-erosion safety check verifying that fluvial valley capture did not enlarge a dry endorheic sink
+    /// past its physical evaporative capacity.
+    /// </summary>
+    internal List<int> FindOverflowingEndorheicSinks(
+        HydrologyGenerationContext context,
+        int[] flowDirections,
+        double[] localRunoff,
+        double[] transmissionRetention,
+        IReadOnlySet<int> endorheicSinks,
+        double toleranceMultiplier = 1.25)
+    {
+        if (endorheicSinks.Count == 0)
+            return [];
+
+        var fastGrid = context.GetFastGrid();
+        var length = flowDirections.Length;
+        var width = context.Width;
+        var height = context.Height;
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
+
+        // Build exact topological pop order (downstream before upstream) from flowDirections.
+        var indegree = new int[length];
+        var downstream = new int[length];
+        for (var i = 0; i < length; i++)
+        {
+            var next = DownstreamIndexFast(i, flowDirections[i], width, height, leftX, rightX);
+            downstream[i] = next;
+            if (next >= 0 && next < length)
+                indegree[next]++;
+        }
+
+        var upstreamOrder = new int[length];
+        var queue = new Queue<int>();
+        for (var i = 0; i < length; i++)
+        {
+            if (indegree[i] == 0)
+                queue.Enqueue(i);
+        }
+
+        var count = 0;
+        while (queue.Count > 0)
+        {
+            var u = queue.Dequeue();
+            upstreamOrder[count++] = u;
+            var v = downstream[u];
+            if (v >= 0 && v < length && --indegree[v] == 0)
+                queue.Enqueue(v);
+        }
+
+        // Reverse upstream-first order into downstream-before-upstream popOrder for DetectOverflowingSinks.
+        Array.Reverse(upstreamOrder, 0, count);
+        return DetectOverflowingSinks(
+            context,
+            fastGrid,
+            flowDirections,
+            upstreamOrder,
+            count,
+            localRunoff,
+            transmissionRetention,
+            endorheicSinks,
+            toleranceMultiplier);
+    }
+
+    private static List<int> DetectOverflowingSinks(
+        HydrologyGenerationContext context,
+        HydrologyFastGrid fastGrid,
+        int[] flowDirections,
+        int[] popOrder,
+        int popCount,
+        double[] localRunoff,
+        double[] transmissionRetention,
+        IReadOnlySet<int> activeSinks,
+        double toleranceMultiplier)
+    {
+        var width = context.Width;
+        var height = context.Height;
+        var length = width * height;
+        var leftX = fastGrid.LeftX;
+        var rightX = fastGrid.RightX;
+        var isOcean = fastGrid.IsOcean;
+        var rows = fastGrid.Metrics.Rows;
+        var climate = context.Climate;
+        var areaScale = Math.Max(0.05, fastGrid.PlanetAreaScale);
+
+        var areaKm2 = new double[length];
+        var dischargeQ = new double[length];
+        var weightedAridity = climate is not null ? new double[length] : null;
+
+        for (var y = 0; y < height; y++)
+        {
+            var row = y * width;
+            var cellArea = rows[y].AreaKm2;
+            var runoffToQ = cellArea * HydrologySpatialMetrics.SpecificRunoffM3PerSecPerKm2;
+            for (var x = 0; x < width; x++)
+            {
+                var idx = row + x;
+                if (isOcean[idx])
+                    continue;
+
+                areaKm2[idx] = cellArea;
+                dischargeQ[idx] = Math.Max(0.0, localRunoff[idx]) * runoffToQ;
+                if (weightedAridity is not null)
+                    weightedAridity[idx] = cellArea * climate!.GetAridity(idx);
+            }
+        }
+
+        for (var i = popCount - 1; i >= 0; i--)
+        {
+            var u = popOrder[i];
+            var dir = flowDirections[u];
+            if (dir < 0)
+                continue;
+
+            var v = DownstreamIndexFast(u, dir, width, height, leftX, rightX);
+            if (v < 0 || v >= length)
+                continue;
+
+            areaKm2[v] += areaKm2[u];
+            dischargeQ[v] += dischargeQ[u] * transmissionRetention[u];
+            if (weightedAridity is not null)
+                weightedAridity[v] += weightedAridity[u];
+        }
+
+        var overflowed = new List<int>();
+        foreach (var sink in activeSinks)
+        {
+            var basinArea = areaKm2[sink];
+            var sinkQ = dischargeQ[sink];
+            var sinkAridity = climate?.GetAridity(sink) ?? 0.55;
+            var sinkWetness = climate?.GetPhysicalWetness(sink) ?? 0.25;
+            var meanBasinAridity = weightedAridity is not null && basinArea > 1e-6
+                ? weightedAridity[sink] / basinArea
+                : sinkAridity;
+
+            // Physical evaporative ceiling for a lakeless arid playa / inland delta (Tarim / Okavango / Helmand / Lake Eyre scale):
+            // larger or wetter catchments fill their depression to the rim and breach exorheically to the ocean.
+            var maxDryAreaKm2 = (950_000.0 + 1_350_000.0 * sinkAridity) * areaScale * toleranceMultiplier;
+            var maxDryDischargeQ = (550.0 + 1_950.0 * Math.Pow(Math.Clamp(sinkAridity, 0.0, 1.0), 1.5)) * areaScale * toleranceMultiplier;
+            var humidCatchmentOverflow = climate is not null &&
+                                         sinkQ > 750.0 * areaScale * toleranceMultiplier &&
+                                         meanBasinAridity < 0.32;
+            var nonAridSinkOverflow = climate is not null && (sinkWetness > 0.36 || sinkAridity < 0.34);
+
+            if (basinArea > maxDryAreaKm2 || sinkQ > maxDryDischargeQ || humidCatchmentOverflow || nonAridSinkOverflow)
+                overflowed.Add(sink);
+        }
+
+        return overflowed;
+    }
+
     internal static ElevationMap BuildCarvedElevation(
         ElevationMap original,
         MapMask mask,

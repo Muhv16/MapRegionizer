@@ -154,6 +154,8 @@ public static class RiverJsonWriter
 
         var quality = BuildQuality(hydrology, options);
         var outletLakeIds = hydrology.LakeOutlets.Where(o => o.HasOutlet).Select(o => o.LakeId.Value).ToHashSet();
+        var alluvialSummary = BuildAlluvialSummary(hydrology);
+        var includeAlluvialRows = options.IncludeDiagnosticRasters && hydrology.HasAlluvialTransportRasters;
 
         return new RiverMapDto(
             hydrology.Width,
@@ -175,7 +177,13 @@ public static class RiverJsonWriter
                 Math.Round(rivers.Count == 0 ? 0 : rivers.Average(r => r.LengthCells), 2),
                 Math.Round(rivers.Count == 0 ? 0 : rivers.Max(r => r.LengthCells), 2),
                 outlets.Count(o => o.HasOutlet),
-                outlets.Count(o => !o.HasOutlet)),
+                outlets.Count(o => !o.HasOutlet),
+                alluvialSummary.MaxAlluvialDeposition,
+                alluvialSummary.ActiveAlluvialCellCount,
+                alluvialSummary.MaxPreciousOrogenicPlacer,
+                alluvialSummary.MaxGraniticPlacer,
+                alluvialSummary.MaxDurableHeavyMineralPlacer,
+                alluvialSummary.HighPlacerCellCount),
             quality,
             rivers,
             mouths,
@@ -183,7 +191,11 @@ public static class RiverJsonWriter
             basins,
             options.IncludeDiagnosticRasters ? EncodeRows(hydrology, hydrology.GetHydroSurface, 1) : null,
             options.IncludeDiagnosticRasters ? EncodeRows(hydrology, hydrology.GetFlowAccumulation, 1) : null,
-            options.IncludeDiagnosticRasters ? EncodeIntRows(hydrology, hydrology.GetDrainageBasinId) : null);
+            options.IncludeDiagnosticRasters ? EncodeIntRows(hydrology, hydrology.GetDrainageBasinId) : null,
+            includeAlluvialRows ? EncodeUnitRows(hydrology, hydrology.GetAlluvialDeposition, 1000) : null,
+            includeAlluvialRows ? EncodeUnitRows(hydrology, hydrology.GetPreciousOrogenicPlacer, 1000) : null,
+            includeAlluvialRows ? EncodeUnitRows(hydrology, hydrology.GetGraniticPlacer, 1000) : null,
+            includeAlluvialRows ? EncodeUnitRows(hydrology, hydrology.GetDurableHeavyMineralPlacer, 1000) : null);
     }
 
     private static RiverDto ToRiverDto(RiverSegment river, RiverJsonExportOptions options, MapCoordinateTransformer? transformer = null)
@@ -320,6 +332,82 @@ public static class RiverJsonWriter
         sb.Append(value).Append('x').Append(length);
     }
 
+    private static IReadOnlyList<string> EncodeUnitRows(HydrologyMap hydrology, Func<int, int, double> readValue, int multiplier)
+    {
+        var rows = new string[hydrology.Height];
+        var sb = new StringBuilder();
+        for (var y = 0; y < hydrology.Height; y++)
+        {
+            sb.Clear();
+            var runStart = 0;
+            var current = UnitCode(readValue(0, y), multiplier);
+            for (var x = 1; x < hydrology.Width; x++)
+            {
+                var value = UnitCode(readValue(x, y), multiplier);
+                if (value == current)
+                    continue;
+
+                AppendRun(sb, current, x - runStart);
+                current = value;
+                runStart = x;
+            }
+
+            AppendRun(sb, current, hydrology.Width - runStart);
+            rows[y] = sb.ToString();
+        }
+
+        return rows;
+    }
+
+    private static AlluvialSummary BuildAlluvialSummary(HydrologyMap hydrology)
+    {
+        if (!hydrology.HasAlluvialTransportRasters)
+            return default;
+
+        var alluvialSpan = hydrology.AlluvialDepositionSpan;
+        var preciousSpan = hydrology.PreciousOrogenicPlacerSpan;
+        var graniticSpan = hydrology.GraniticPlacerSpan;
+        var durableSpan = hydrology.DurableHeavyMineralPlacerSpan;
+        var length = hydrology.Width * hydrology.Height;
+
+        var maxAlluvial = 0.0;
+        var activeAlluvialCells = 0;
+        var maxPrecious = 0.0;
+        var maxGranitic = 0.0;
+        var maxDurable = 0.0;
+        var highPlacerCells = 0;
+
+        for (var i = 0; i < length; i++)
+        {
+            var a = i < alluvialSpan.Length ? alluvialSpan[i] : 0.0;
+            var p = i < preciousSpan.Length ? preciousSpan[i] : 0.0;
+            var g = i < graniticSpan.Length ? graniticSpan[i] : 0.0;
+            var d = i < durableSpan.Length ? durableSpan[i] : 0.0;
+
+            if (a > maxAlluvial) maxAlluvial = a;
+            if (a >= 0.15) activeAlluvialCells++;
+            if (p > maxPrecious) maxPrecious = p;
+            if (g > maxGranitic) maxGranitic = g;
+            if (d > maxDurable) maxDurable = d;
+            if (p >= 0.25 || g >= 0.25 || d >= 0.25)
+                highPlacerCells++;
+        }
+
+        return new AlluvialSummary(
+            Math.Round(maxAlluvial, 3),
+            activeAlluvialCells,
+            Math.Round(maxPrecious, 3),
+            Math.Round(maxGranitic, 3),
+            Math.Round(maxDurable, 3),
+            highPlacerCells);
+    }
+
+    private static string UnitCode(double value, int multiplier)
+    {
+        var bin = (int)Math.Round(Math.Clamp(value, 0.0, 1.0) * multiplier);
+        return bin.ToString(CultureInfo.InvariantCulture);
+    }
+
     private static string Code(double value, int binSize)
     {
         var bin = (int)Math.Round(value / Math.Max(1, binSize));
@@ -371,7 +459,11 @@ public static class RiverJsonWriter
         IReadOnlyList<DrainageBasinDto> Basins,
         IReadOnlyList<string>? HydroSurfaceRows,
         IReadOnlyList<string>? FlowAccumulationRows,
-        IReadOnlyList<string>? DrainageBasinRows);
+        IReadOnlyList<string>? DrainageBasinRows,
+        IReadOnlyList<string>? AlluvialDepositionRows = null,
+        IReadOnlyList<string>? PreciousOrogenicPlacerRows = null,
+        IReadOnlyList<string>? GraniticPlacerRows = null,
+        IReadOnlyList<string>? DurableHeavyMineralPlacerRows = null);
 
     private sealed record RiverSummaryDto(
         int RiverCount,
@@ -388,7 +480,21 @@ public static class RiverJsonWriter
         double MeanLengthCells,
         double MaxLengthCells,
         int LakeOutletCount,
-        int EndorheicLakeCount);
+        int EndorheicLakeCount,
+        double? MaxAlluvialDeposition = null,
+        int? ActiveAlluvialCellCount = null,
+        double? MaxPreciousOrogenicPlacer = null,
+        double? MaxGraniticPlacer = null,
+        double? MaxDurableHeavyMineralPlacer = null,
+        int? HighPlacerCellCount = null);
+
+    private readonly record struct AlluvialSummary(
+        double? MaxAlluvialDeposition,
+        int? ActiveAlluvialCellCount,
+        double? MaxPreciousOrogenicPlacer,
+        double? MaxGraniticPlacer,
+        double? MaxDurableHeavyMineralPlacer,
+        int? HighPlacerCellCount);
 
     private static RiverQualityDto BuildQuality(HydrologyMap hydrology, RiverJsonExportOptions options)
     {

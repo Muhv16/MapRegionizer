@@ -447,6 +447,63 @@ public sealed class ClimateRenderOptions
     public RgbaColor HighAgricultureColor { get; init; } = RenderingColor.FromRgb(194, 187, 83);
     /// <summary>Background color for ice-free cells in <see cref="ClimateRenderMode.Ice"/> mode.</summary>
     public RgbaColor NoIceColor { get; init; } = RenderingColor.FromRgb(58, 111, 134);
+    /// <summary>Muted ocean background color for ore-forming climate diagnostic modes.</summary>
+    public RgbaColor DiagnosticOceanColor { get; init; } = RenderingColor.FromRgb(18, 40, 68);
+    /// <summary>Muted land base color for ore-forming climate diagnostic modes.</summary>
+    public RgbaColor DiagnosticLandBaseColor { get; init; } = RenderingColor.FromRgb(64, 68, 72);
+    /// <summary>Mid-range color stop for <see cref="ClimateRenderMode.ChemicalWeathering"/> mode.</summary>
+    public RgbaColor WeatheringMidColor { get; init; } = RenderingColor.FromRgb(214, 144, 52);
+    /// <summary>High-end laterite/bauxite color stop for <see cref="ClimateRenderMode.ChemicalWeathering"/> mode.</summary>
+    public RgbaColor WeatheringHighColor { get; init; } = RenderingColor.FromRgb(186, 46, 28);
+    /// <summary>Mid-range gypsum/playa color stop for <see cref="ClimateRenderMode.EvaporitePotential"/> mode.</summary>
+    public RgbaColor EvaporiteMidColor { get; init; } = RenderingColor.FromRgb(224, 184, 96);
+    /// <summary>High-end salar/halite color stop for <see cref="ClimateRenderMode.EvaporitePotential"/> mode.</summary>
+    public RgbaColor EvaporiteHighColor { get; init; } = RenderingColor.FromRgb(246, 248, 224);
+    /// <summary>Mid-range shelf upwelling color stop for <see cref="ClimateRenderMode.CoastalUpwelling"/> mode.</summary>
+    public RgbaColor UpwellingMidColor { get; init; } = RenderingColor.FromRgb(26, 158, 142);
+    /// <summary>High-end phosphorite upwelling color stop for <see cref="ClimateRenderMode.CoastalUpwelling"/> mode.</summary>
+    public RgbaColor UpwellingHighColor { get; init; } = RenderingColor.FromRgb(148, 244, 152);
+}
+
+/// <summary>
+/// Options for rendering diagnostic alluvial sediment deposition and heavy-mineral placer transport (<c>hydrology-alluvial</c>).
+/// </summary>
+public sealed class HydrologyAlluvialRenderOptions
+{
+    /// <summary>Output pixel scale factor applied to map bounds (default: <c>1</c>).</summary>
+    public float Scale { get; init; } = 1;
+    /// <summary>Whether to apply subtle relief hillshading to the terrain base (default: <see langword="true"/>).</summary>
+    public bool DrawHillshade { get; init; } = true;
+    /// <summary>Whether to overlay semi-transparent river lines over alluvial corridors (default: <see langword="true"/>).</summary>
+    public bool DrawRivers { get; init; } = true;
+    /// <summary>Whether to draw subtle coastline outlines around landmasses (default: <see langword="true"/>).</summary>
+    public bool DrawCoastlines { get; init; } = true;
+    /// <summary>Opacity in <c>[0, 1]</c> of overlaid river lines (default: <c>0.55</c>).</summary>
+    public double RiverOpacity { get; init; } = 0.55;
+    /// <summary>Minimum normalized alluvial deposition index rendered over the relief base (default: <c>0.06</c>).</summary>
+    public double MinVisibleAlluvialDeposition { get; init; } = 0.06;
+    /// <summary>Minimum normalized heavy-mineral placer index rendered over the alluvial carpet (default: <c>0.06</c>).</summary>
+    public double MinVisiblePlacerIntensity { get; init; } = 0.06;
+    /// <summary>Muted ocean background color.</summary>
+    public RgbaColor OceanColor { get; init; } = RenderingColor.FromRgb(16, 36, 62);
+    /// <summary>Muted inland lake and inland-sea fill color.</summary>
+    public RgbaColor InlandWaterColor { get; init; } = RenderingColor.FromRgb(28, 66, 98);
+    /// <summary>Low-elevation muted terrain base color.</summary>
+    public RgbaColor LandLowColor { get; init; } = RenderingColor.FromRgb(54, 58, 64);
+    /// <summary>High-elevation muted terrain base color.</summary>
+    public RgbaColor LandHighColor { get; init; } = RenderingColor.FromRgb(108, 102, 96);
+    /// <summary>Subtle coastline outline color.</summary>
+    public RgbaColor CoastlineColor { get; init; } = RenderingColor.FromRgba(18, 24, 34, 175);
+    /// <summary>Warm sandy-ochre color for bulk alluvial clastic deposition.</summary>
+    public RgbaColor AlluvialDepositionColor { get; init; } = RenderingColor.FromRgb(196, 148, 74);
+    /// <summary>Gold color for precious/orogenic placers (Au, Pt/PGE, Cr).</summary>
+    public RgbaColor PreciousOrogenicPlacerColor { get; init; } = RenderingColor.FromRgb(255, 206, 48);
+    /// <summary>Magenta-violet color for granitic placers (Sn, W, monazite/REE).</summary>
+    public RgbaColor GraniticPlacerColor { get; init; } = RenderingColor.FromRgb(228, 86, 214);
+    /// <summary>Aqua-cyan color for durable heavy-mineral placers (diamonds, Ti-Zr).</summary>
+    public RgbaColor DurableHeavyMineralPlacerColor { get; init; } = RenderingColor.FromRgb(56, 224, 236);
+    /// <summary>River overlay stroke color.</summary>
+    public RgbaColor RiverColor { get; init; } = RenderingColor.FromRgba(92, 168, 230, 175);
 }
 
 /// <summary>
@@ -859,7 +916,13 @@ public enum ClimateRenderMode
     /// <summary>Agricultural potential heatmap.</summary>
     Agriculture,
     /// <summary>Ice-sheet and glaciation score heatmap.</summary>
-    Ice
+    Ice,
+    /// <summary>Tropical chemical weathering (bauxite/laterite) ore-forming diagnostic map.</summary>
+    ChemicalWeathering,
+    /// <summary>Arid evaporite potential (Li-brine/B/K/Na/gypsum) ore-forming diagnostic map.</summary>
+    EvaporitePotential,
+    /// <summary>Subtropical western-margin coastal upwelling (marine phosphorite) diagnostic map.</summary>
+    CoastalUpwelling
 }
 
 /// <summary>

@@ -242,6 +242,28 @@ public static class MapImageRenderer
     }
 
     /// <summary>
+    /// Renders diagnostic alluvial sediment deposition and heavy-mineral placer transport channels to an image file.
+    /// </summary>
+    /// <param name="map">The generated map with <see cref="GeneratedMap.Hydrology"/> populated.</param>
+    /// <param name="filePath">Destination file path; the extension determines the image format.</param>
+    /// <param name="options">Optional alluvial and placer palette, hillshade, and river overlay settings. Defaults are used when <see langword="null"/>.</param>
+    /// <param name="avifOptions">Optional AVIF encoder settings used when saving as <c>.avif</c>.</param>
+    public static void RenderHydrologyAlluvialToFile(GeneratedMap map, string filePath, HydrologyAlluvialRenderOptions? options = null, AvifEncodeOptions? avifOptions = null)
+        => HydrologyAlluvialRenderer.RenderHydrologyAlluvialToFile(map, filePath, options, avifOptions);
+
+    /// <summary>
+    /// Renders diagnostic alluvial sediment deposition and heavy-mineral placer transport channels into an in-memory <see cref="RenderedImage"/>.
+    /// </summary>
+    /// <param name="map">The generated map with <see cref="GeneratedMap.Hydrology"/> populated.</param>
+    /// <param name="options">Optional alluvial and placer palette, hillshade, and river overlay settings. Defaults are used when <see langword="null"/>.</param>
+    /// <returns>An RGBA8888 rendered image of alluvial deposition and placer transport.</returns>
+    public static RenderedImage RenderHydrologyAlluvial(GeneratedMap map, HydrologyAlluvialRenderOptions? options = null)
+    {
+        using var image = HydrologyAlluvialRenderer.RenderHydrologyAlluvial(map, options);
+        return RenderedImage.FromImageSharp(image);
+    }
+
+    /// <summary>
     /// Renders climate biomes or climate diagnostic fields (temperature, moisture, precipitation, habitability, agriculture, ice) to an image file.
     /// </summary>
     /// <param name="map">The generated map with <see cref="GeneratedMap.Climate"/> populated.</param>

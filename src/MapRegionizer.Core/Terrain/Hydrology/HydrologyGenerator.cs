@@ -118,8 +118,19 @@ internal sealed class HydrologyGenerator
         var transmissionRetention = FlowAccumulationSolver.BuildTransmissionRetention(context.Mask, lakeIds, climate, fastGrid);
 
         // Identify genuine arid/dry-basin endorheic sinks (favoring arid intermontane, rift-graben,
-        // and intracratonic sag basins) before Priority-Flood; all other depressions are breached in O(N log N).
-        var endorheicSinks = erosion.FindEndorheicDrySinks(context, initialHydroSurface, lakeIds);
+        // and intracratonic sag basins) and validate physical water balance before fluvial erosion:
+        // depressions whose captured watershed exceeds arid-playa evaporative capacity overflow to the ocean.
+        var endorheicCandidates = erosion.FindEndorheicDrySinkCandidates(context, initialHydroSurface, lakeIds);
+        var endorheicSinks = erosion.FilterEndorheicDrySinksByWaterBalance(
+            context,
+            initialHydroSurface,
+            lakeIds,
+            lakeNext,
+            outlets,
+            lakeCells,
+            localRunoff,
+            transmissionRetention,
+            endorheicCandidates);
 
         // Coupled Priority-Flood + implicit Braun-Willett Stream Power fluvial erosion
         // guided by tectonic bedrock erodibility builds dendritic valleys and a guaranteed-acyclic flow graph.
@@ -134,18 +145,37 @@ internal sealed class HydrologyGenerator
             transmissionRetention,
             endorheicSinks);
 
-        if (lakes.ForceLakeOutlets(
-                context.Mask,
-                context.Elevation,
-                context.Topology,
-                context.WaterSurfaces,
-                lakeCells,
-                lakeIds,
+        var needsReSolve = lakes.ForceLakeOutlets(
+            context.Mask,
+            context.Elevation,
+            context.Topology,
+            context.WaterSurfaces,
+            lakeCells,
+            lakeIds,
+            erosionResult.FlowDirections,
+            erosionResult.Accumulation,
+            outlets,
+            context.Options,
+            context.GridTopology);
+
+        if (endorheicSinks.Count > 0)
+        {
+            var postErosionOverflows = erosion.FindOverflowingEndorheicSinks(
+                context,
                 erosionResult.FlowDirections,
-                erosionResult.Accumulation,
-                outlets,
-                context.Options,
-                context.GridTopology))
+                localRunoff,
+                transmissionRetention,
+                endorheicSinks,
+                toleranceMultiplier: 1.25);
+            if (postErosionOverflows.Count > 0)
+            {
+                foreach (var sink in postErosionOverflows)
+                    endorheicSinks.Remove(sink);
+                needsReSolve = true;
+            }
+        }
+
+        if (needsReSolve)
         {
             lakeNext = LakeConnector.BuildLakeRouting(context.Width, context.Height, lakeCells, outlets, context.GridTopology);
             erosionResult = erosion.ReSolveFlowOnly(

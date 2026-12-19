@@ -1616,6 +1616,242 @@ public sealed class HydrologySimulationContractTests
         return chord <= 1e-6 ? 1.0 : arc / chord;
     }
 
+    [Fact]
+    public void TectonicBedrockErodibilityShieldResistsIncisionMoreThanContinentalRift()
+    {
+        const int width = 64;
+        const int height = 40;
+        const int length = width * height;
+        var land = new HashSet<GridPoint>();
+        var heights = new double[length];
+        var classes = new byte[length];
+        var crust = new byte[length];
+        var coastal = new byte[length];
+        var province = new byte[length];
+        var graben = new double[length];
+        var riftAxis = new double[length];
+        var sedIds = new int[length];
+        var sedKinds = new byte[length];
+        var sedThick = new double[length];
+        var nanAges = Enumerable.Repeat(double.NaN, length).ToArray();
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var idx = y * width + x;
+                if (x >= 56)
+                {
+                    heights[idx] = -60.0;
+                    classes[idx] = (byte)TerrainClassKind.ShelfSea;
+                    crust[idx] = (byte)CrustKind.Shelf;
+                    coastal[idx] = (byte)CoastalZoneKind.Shelf;
+                    province[idx] = (byte)TectonicProvinceKind.PassiveMarginShelf;
+                    continue;
+                }
+
+                land.Add(new GridPoint(x, y));
+                crust[idx] = (byte)CrustKind.Continental;
+                coastal[idx] = x >= 52 ? (byte)CoastalZoneKind.PassiveMargin : (byte)CoastalZoneKind.None;
+
+                var inNorth = y < 20;
+                var valleyCenterY = inNorth ? 10 : 30;
+                var crossDist = Math.Abs(y - valleyCenterY);
+                var wallHeight = y == 20 || y == 0 || y == height - 1
+                    ? 1200.0
+                    : crossDist * crossDist * 4.5;
+                var slopeZ = 120.0 + (55 - x) * 28.0;
+                heights[idx] = slopeZ + wallHeight;
+                classes[idx] = (byte)(heights[idx] >= 900.0 ? TerrainClassKind.Mountain : TerrainClassKind.Highland);
+
+                if (inNorth)
+                {
+                    province[idx] = (byte)TectonicProvinceKind.CratonShield;
+                }
+                else
+                {
+                    province[idx] = (byte)TectonicProvinceKind.ContinentalRift;
+                    graben[idx] = crossDist <= 3 ? 0.90 : 0.35;
+                    riftAxis[idx] = crossDist <= 1 ? 0.95 : 0.25;
+                    sedIds[idx] = 1;
+                    sedKinds[idx] = (byte)SedimentaryBasinKind.RiftGraben;
+                    sedThick[idx] = 6.0;
+                }
+            }
+        }
+
+        var crustFields = new CrustFieldMap(width, height, crust, coastal, nanAges, nanAges, nanAges, nanAges, nanAges, provinceKind: province);
+        var riftMap = new RiftProvinceMap(width, height, [], graben, new double[length], graben, riftAxis, new double[length], new double[length]);
+        var sedMap = new SedimentaryBasinMap(width, height, [], sedIds, sedKinds, sedThick, nanAges, new double[length]);
+
+        var mask = new MapMask(width, height, land);
+        var options = new MapGenerationOptions
+        {
+            Seed = 42,
+            Spatial = new MapSpatialOptions
+            {
+                Topology = GridTopologyKind.OpenRectangular,
+                Coverage = MapCoverage.Regional(new LongitudeInterval(-16.0, 32.0), -10.0, 10.0)
+            },
+            Hydrology = new HydrologyGenerationOptions { AllowRiverCarving = true }
+        };
+
+        var pipeline = new MapGenerationPipeline(
+        [
+            new SyntheticTerrainFixtureStage(width, height, heights, classes, crustFields, riftProvinces: riftMap, sedimentaryBasins: sedMap),
+            new GenerateHydrologyStage()
+        ]);
+        var session = MapGenerationSession.Create(mask, options, pipeline);
+        session.RunUntil(MapDataKeys.Hydrology);
+
+        var carved = session.Elevation!;
+        double MeanIncision(int yCenter)
+        {
+            var sum = 0.0;
+            var count = 0;
+            for (var y = yCenter - 2; y <= yCenter + 2; y++)
+            {
+                for (var x = 10; x <= 50; x++)
+                {
+                    sum += Math.Max(0.0, heights[y * width + x] - carved.GetElevation(x, y));
+                    count++;
+                }
+            }
+
+            return sum / count;
+        }
+
+        var shieldIncision = MeanIncision(10);
+        var riftIncision = MeanIncision(30);
+
+        Assert.True(shieldIncision > 2.0, $"Expected measurable valley incision on shield slope, got {shieldIncision:F2} m.");
+        Assert.True(
+            riftIncision > shieldIncision * 1.35,
+            $"Expected soft continental rift graben ({riftIncision:F2} m) to incise deeper than hard crystalline shield ({shieldIncision:F2} m).");
+    }
+
+    [Fact]
+    public void EndorheicDryBasinWaterBalanceOverflowsGiantHumidCatchmentsToOcean()
+    {
+        const int width = 112;
+        const int height = 64;
+        const int length = width * height;
+        var land = new HashSet<GridPoint>();
+        var heights = new double[length];
+        var classes = new byte[length];
+        var basinInfluence = new double[length];
+
+        // Large equatorial bowl-shaped continent (~15M+ km^2) whose interior floor dips to 45 m
+        // behind a 260 m coastal rim. Without physical evaporative water-balance overflow,
+        // Priority-Flood would trap the entire humid continent inside a single dry pixel.
+        var cx = width / 2.0;
+        var cy = height / 2.0;
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var idx = y * width + x;
+                var nx = (x - cx) / 38.0;
+                var ny = (y - cy) / 20.0;
+                var r = Math.Sqrt(nx * nx + ny * ny);
+                if (r > 1.0)
+                {
+                    heights[idx] = -1200.0;
+                    classes[idx] = (byte)TerrainClassKind.Ocean;
+                    continue;
+                }
+
+                land.Add(new GridPoint(x, y));
+                if (r <= 0.72)
+                {
+                    // Bowl floor sloping down to the exact center at (cx, cy).
+                    heights[idx] = 45.0 + (r / 0.72) * 215.0;
+                    classes[idx] = (byte)(r < 0.25 ? TerrainClassKind.DryBasin : TerrainClassKind.SedimentaryBasin);
+                    basinInfluence[idx] = Math.Clamp(1.0 - r, 0.0, 1.0);
+                }
+                else
+                {
+                    // Coastal rim dropping outward to sea level.
+                    var rimT = (r - 0.72) / 0.28;
+                    heights[idx] = 260.0 * (1.0 - rimT) + 12.0 * rimT;
+                    classes[idx] = (byte)TerrainClassKind.CoastalPlain;
+                }
+            }
+        }
+
+        var mask = new MapMask(width, height, land);
+        var options = new MapGenerationOptions
+        {
+            Seed = 42,
+            Hydrology = new HydrologyGenerationOptions
+            {
+                EndorheicBasinChance = 1.0,
+                MaxEndorheicBasins = 3,
+                AllowRiverCarving = true
+            }
+        };
+
+        var pipeline = new MapGenerationPipeline(
+        [
+            new SyntheticTerrainFixtureStage(width, height, heights, classes, basinInfluence: basinInfluence),
+            new GenerateHydrologyStage()
+        ]);
+        var session = MapGenerationSession.Create(mask, options, pipeline);
+        session.RunUntil(MapDataKeys.Hydrology);
+
+        var hydro = session.Hydrology!;
+        Assert.NotEmpty(hydro.Rivers);
+
+        // No giant river system may terminate in a lakeless dry basin; the humid continental bowl must breach to the ocean.
+        var giantDryBasinRivers = hydro.Rivers
+            .Where(r => r.TargetKind == DrainageTargetKind.EndorheicDryBasin && r.CatchmentAreaKm2 > 3_500_000.0)
+            .ToList();
+        Assert.Empty(giantDryBasinRivers);
+        Assert.Contains(hydro.Rivers, r => !r.ParentRiverId.HasValue && r.TargetKind == DrainageTargetKind.Ocean);
+    }
+
+    [Fact]
+    public void RiverJsonWriterExportsAlluvialAndPlacerDiagnosticRastersWhenEnabled()
+    {
+        var mask = CreateContinentMask(80, 48);
+        var session = RunHydrology(mask, new MapGenerationOptions { Seed = 42 });
+        var hydro = session.Hydrology!;
+        Assert.True(hydro.HasAlluvialTransportRasters);
+
+        using var summaryDoc = JsonDocument.Parse(RiverJsonWriter.Write(hydro));
+        var summaryRoot = summaryDoc.RootElement;
+        var summaryBlock = summaryRoot.GetProperty("Summary");
+        Assert.True(summaryBlock.TryGetProperty("MaxAlluvialDeposition", out var maxAlluvial));
+        Assert.True(maxAlluvial.GetDouble() >= 0.0);
+        Assert.True(summaryBlock.TryGetProperty("ActiveAlluvialCellCount", out _));
+        Assert.True(summaryBlock.TryGetProperty("HighPlacerCellCount", out _));
+        Assert.False(summaryRoot.TryGetProperty("AlluvialDepositionRows", out _));
+        Assert.False(summaryRoot.TryGetProperty("PreciousOrogenicPlacerRows", out _));
+        Assert.False(summaryRoot.TryGetProperty("GraniticPlacerRows", out _));
+        Assert.False(summaryRoot.TryGetProperty("DurableHeavyMineralPlacerRows", out _));
+
+        using var diagnosticDoc = JsonDocument.Parse(RiverJsonWriter.Write(hydro, new RiverJsonExportOptions { IncludeDiagnosticRasters = true }));
+        var diagRoot = diagnosticDoc.RootElement;
+        foreach (var field in new[]
+                 {
+                     "AlluvialDepositionRows",
+                     "PreciousOrogenicPlacerRows",
+                     "GraniticPlacerRows",
+                     "DurableHeavyMineralPlacerRows"
+                 })
+        {
+            var rows = diagRoot.GetProperty(field);
+            Assert.Equal(hydro.Height, rows.GetArrayLength());
+            foreach (var row in rows.EnumerateArray())
+            {
+                var decodedWidth = row.GetString()!
+                    .Split(',')
+                    .Sum(token => int.Parse(token[(token.IndexOf('x') + 1)..], System.Globalization.CultureInfo.InvariantCulture));
+                Assert.Equal(hydro.Width, decodedWidth);
+            }
+        }
+    }
+
     private sealed class SyntheticTerrainFixtureStage(
         int width,
         int height,
@@ -1624,7 +1860,8 @@ public sealed class HydrologySimulationContractTests
         CrustFieldMap? crustFields = null,
         OrogenProvinceMap? orogenProvinces = null,
         RiftProvinceMap? riftProvinces = null,
-        SedimentaryBasinMap? sedimentaryBasins = null) : IMapGenerationStage
+        SedimentaryBasinMap? sedimentaryBasins = null,
+        double[]? basinInfluence = null) : IMapGenerationStage
     {
         public string Id => "syntheticTerrainFixture";
         public IReadOnlySet<MapDataKey> Requires { get; } = new HashSet<MapDataKey> { MapDataKeys.Mask };
@@ -1685,7 +1922,7 @@ public sealed class HydrologySimulationContractTests
                 new double[length],
                 new double[length],
                 new double[length],
-                new double[length],
+                basinInfluence?.ToArray() ?? new double[length],
                 heights.ToArray(),
                 waterSurface,
                 waterSurfaces);

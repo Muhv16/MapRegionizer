@@ -284,16 +284,19 @@ climate-precipitation.png
 climate-habitability.png
 climate-agriculture.png
 climate-ice.png
+climate-weathering.png (when detailed hydrology/climate diagnostic maps are enabled)
+climate-evaporite.png (when detailed hydrology/climate diagnostic maps are enabled)
+climate-upwelling.png (when detailed hydrology/climate diagnostic maps are enabled)
 climate.json
 ```
 
-`climate-biomes-debug.png` is a flat class mask. `climate-biomes-presentation.png` is the game-facing map. Water uses the final elevation renderer so oceans, seas, and lakes keep bathymetry and lake-depth tone. Land blends biome color with final terrain color, hillshade, ridge/foothill influence, mountain tint, river-valley tint, wetland tint, texture, and snow overlay. Visible hydrology rivers are drawn over the biome-relief map so the layer can be used directly as a strategy-game world map.
+`climate-biomes-debug.png` is a flat class mask. `climate-biomes-presentation.png` is the game-facing map. Water uses the final elevation renderer so oceans, seas, and lakes keep bathymetry and lake-depth tone. Land blends biome color with final terrain color, hillshade, ridge/foothill influence, mountain tint, river-valley tint, wetland tint, texture, and snow overlay. Visible hydrology rivers are drawn over the biome-relief map so the layer can be used directly as a strategy-game world map. When detailed diagnostic maps are enabled (`ExportDetailedHydrologyAndClimateMaps`, `--detailed-hydrology-climate-maps`, `--detailed-diagnostic-maps`, `--climate-json-mode Diagnostic`, or `--debug`), `ClimateRenderMode.ChemicalWeathering`, `EvaporitePotential`, and `CoastalUpwelling` additionally render hillshaded ore-forming diagnostic maps.
 
 The presentation palette deliberately separates transitional dry biomes by value and saturation: grassland is brighter green, steppe is golden, savanna is yellow-green, Mediterranean shrubland is darker olive, xeric shrubland is gray-ochre, semi-desert is pale sand, rocky desert is gray-brown, hot desert is warmer orange, and cold desert is cooler gray. Desert biomes also receive dune/rock texture modifiers so large arid regions read as strategic obstacles rather than generic tan land.
 
 Biome edges are lightly blended with neighboring biome colors, while uninterrupted biome interiors get a small saturation/value lift. River-valley accents are rendered separately from broad floodplain data: floodplain and wetland biomes may occupy lowlands, but the presentation layer draws a thinner, brighter green/blue-green accent directly along river polylines based on discharge.
 
-`climate.json` includes compact run-length encoded rows for climate class, biome, mean annual temperature, physical moisture, biome moisture, habitability, and agricultural potential. Diagnostic mode adds summer and winter temperature, seasonality, latitude, atmospheric moisture, precipitation, rain shadow, monsoon influence, river-valley influence, wetland influence, snow overlay, mountain overlay, and ice score rows.
+`climate.json` includes compact run-length encoded rows for climate class, biome, mean annual temperature, physical moisture, biome moisture, habitability, and agricultural potential, along with summary statistics (including ore-forming maxima and high-index cell counts `MaxChemicalWeathering`, `MaxEvaporitePotential`, `MaxCoastalUpwelling`, `HighChemicalWeatheringCellCount`, `HighEvaporitePotentialCellCount`, and `HighCoastalUpwellingCellCount` when populated). Diagnostic mode adds summer and winter temperature, seasonality, latitude, atmospheric moisture, precipitation, rain shadow, monsoon influence, river-valley influence, wetland influence, snow overlay, mountain overlay, ice score, and `[0, 1000]`-quantized `ChemicalWeatheringRows`, `EvaporitePotentialRows`, and `CoastalUpwellingRows`.
 
 ## Regional boundary contract
 

@@ -266,10 +266,40 @@ internal sealed class PriorityFloodFlowSolver
         ClimateRunoffEstimate? climate = null,
         HydrologyFastGrid? fastGrid = null,
         SedimentaryBasinMap? sedimentaryBasins = null,
-        RiftProvinceMap? riftProvinces = null)
+        RiftProvinceMap? riftProvinces = null) =>
+        FindEndorheicDrySinkCandidates(
+            mask,
+            elevation,
+            topology,
+            generatedLakes,
+            hydroSurface,
+            lakeIds,
+            options,
+            gridTopology,
+            climate,
+            fastGrid,
+            sedimentaryBasins,
+            riftProvinces,
+            maxCandidates: options.MaxEndorheicBasins).ToHashSet();
+
+    internal List<int> FindEndorheicDrySinkCandidates(
+        MapMask mask,
+        ElevationMap elevation,
+        WaterBodyTopology topology,
+        GeneratedLakeMap generatedLakes,
+        double[] hydroSurface,
+        int[] lakeIds,
+        HydrologyGenerationOptions options,
+        IGridTopology gridTopology,
+        ClimateRunoffEstimate? climate = null,
+        HydrologyFastGrid? fastGrid = null,
+        SedimentaryBasinMap? sedimentaryBasins = null,
+        RiftProvinceMap? riftProvinces = null,
+        int? maxCandidates = null)
     {
-        var sinks = new HashSet<int>();
-        if (options.EndorheicBasinChance <= 0.001 || options.MaxEndorheicBasins <= 0)
+        var sinks = new List<int>();
+        var candidateLimit = maxCandidates ?? options.MaxEndorheicBasins;
+        if (options.EndorheicBasinChance <= 0.001 || options.MaxEndorheicBasins <= 0 || candidateLimit <= 0)
             return sinks;
 
         fastGrid ??= HydrologyFastGrid.Create(mask, topology, generatedLakes, spatialContext: null, gridTopology);
@@ -312,16 +342,16 @@ internal sealed class PriorityFloodFlowSolver
                 bool plausible;
                 if (climate is not null)
                 {
-                    // Endorheic dry terminals emerge physically in arid / rain-shadow interior basins
-                    // (especially intermontane, rift-graben, and intracratonic sag traps) and are suppressed in humid zones.
-                    if (aridity < 0.18 && wetness > 0.50)
+                    // Lakeless dry endorheic sinks (playas, salars, arid inland deltas) require genuine local aridity;
+                    // humid and sub-humid continental plains fill their depressions and overflow exorheically to the sea.
+                    if (aridity < 0.34 || wetness > 0.34)
                         continue;
 
                     plausible =
-                        (aridity >= 0.45 && basin >= 0.22) ||
-                        (isTectonicTrap && aridity >= 0.28 && (basin >= 0.14 || riftGraben >= 0.35)) ||
-                        (terrain == TerrainClassKind.DryBasin && basin >= 0.30 && aridity >= 0.20) ||
-                        (rainShadow >= 0.35 && basin >= 0.35 && aridity >= 0.25);
+                        (aridity >= 0.54 && basin >= 0.22) ||
+                        (isTectonicTrap && aridity >= 0.42 && (basin >= 0.16 || riftGraben >= 0.35)) ||
+                        (terrain == TerrainClassKind.DryBasin && basin >= 0.30 && aridity >= 0.38) ||
+                        (rainShadow >= 0.42 && basin >= 0.34 && aridity >= 0.40);
                 }
                 else
                 {
@@ -375,12 +405,12 @@ internal sealed class PriorityFloodFlowSolver
                 var rimDepth = Math.Max(0.0, minNeighbor - h);
                 var tectonicBonus = sedKind switch
                 {
-                    SedimentaryBasinKind.Intermontane => 55.0,
-                    SedimentaryBasinKind.RiftGraben => 42.0,
-                    SedimentaryBasinKind.IntracratonicSag => 26.0,
+                    SedimentaryBasinKind.Intermontane => 58.0,
+                    SedimentaryBasinKind.RiftGraben => 46.0,
+                    SedimentaryBasinKind.IntracratonicSag => 14.0,
                     _ => 0.0
                 } + riftGraben * 30.0;
-                var score = basin * 100.0 + aridity * 95.0 + rainShadow * 35.0 + rimDepth * 2.5 +
+                var score = basin * 95.0 + aridity * 115.0 + rainShadow * 40.0 + rimDepth * 2.5 +
                             tectonicBonus + (terrain == TerrainClassKind.DryBasin ? 30.0 : 0.0) - h * 0.04;
                 candidates.Add((index, score));
             }
@@ -398,7 +428,7 @@ internal sealed class PriorityFloodFlowSolver
         var chosenPoints = new List<GridPoint>();
         foreach (var (index, _) in candidates)
         {
-            if (sinks.Count >= options.MaxEndorheicBasins)
+            if (sinks.Count >= candidateLimit)
                 break;
 
             var pt = new GridPoint(index % width, index / width);

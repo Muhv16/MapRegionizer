@@ -50,6 +50,10 @@ public static class MapImageSharpRenderer
     public static Image<Rgba32> RenderElevationRivers(GeneratedMap map, RiverRenderOptions? options = null)
         => RiverOverlayRenderer.RenderElevationRivers(map, options);
 
+    /// <summary>Renders diagnostic alluvial deposition and heavy-mineral placer transport directly to an ImageSharp <see cref="Image{Rgba32}"/>.</summary>
+    public static Image<Rgba32> RenderHydrologyAlluvial(GeneratedMap map, HydrologyAlluvialRenderOptions? options = null)
+        => HydrologyAlluvialRenderer.RenderHydrologyAlluvial(map, options);
+
     /// <summary>Renders climate biomes or diagnostic climate fields directly to an ImageSharp <see cref="Image{Rgba32}"/>.</summary>
     public static Image<Rgba32> RenderClimate(GeneratedMap map, ClimateRenderOptions? options = null)
         => ClimateMapRenderer.RenderClimate(map, options);

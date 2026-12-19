@@ -50,7 +50,8 @@ public static class MapGenerationArtifactWriter
         ArgumentNullException.ThrowIfNull(options);
         renderOptions ??= new MapArtifactRenderOptions
         {
-            ExportDetailedTectonicMaps = tectonicJsonMode != TectonicPlateJsonExportMode.Summary
+            ExportDetailedTectonicMaps = tectonicJsonMode != TectonicPlateJsonExportMode.Summary,
+            ExportDetailedHydrologyAndClimateMaps = climateJsonMode == ClimateJsonExportMode.Diagnostic
         };
         renderOptions.AvifOptions?.Validate();
         outputOptions ??= new MapOutputOptions();
@@ -59,7 +60,12 @@ public static class MapGenerationArtifactWriter
         outputDirectory = Path.GetFullPath(outputDirectory);
         Directory.CreateDirectory(outputDirectory);
 
-        var artifacts = BuildArtifactPaths(outputDirectory, map, renderOptions.ImageFormat, renderOptions.ExportDetailedTectonicMaps);
+        var artifacts = BuildArtifactPaths(
+            outputDirectory,
+            map,
+            renderOptions.ImageFormat,
+            renderOptions.ExportDetailedTectonicMaps,
+            renderOptions.ExportDetailedHydrologyAndClimateMaps);
         WriteArtifacts(map, artifacts, outputDirectory, tectonicJsonMode, elevationJsonMode, climateJsonMode, renderOptions, outputOptions);
 
         var summary = BuildSummary(
@@ -71,7 +77,8 @@ public static class MapGenerationArtifactWriter
             tectonicJsonMode,
             elevationJsonMode,
             climateJsonMode,
-            renderOptions.ExportDetailedTectonicMaps);
+            renderOptions.ExportDetailedTectonicMaps,
+            renderOptions.ExportDetailedHydrologyAndClimateMaps);
         WriteSummary(summary);
 
         return new MapGenerationRunResult(map, artifacts, summary);
@@ -96,13 +103,15 @@ public static class MapGenerationArtifactWriter
     /// <param name="map">Generated map whose populated layers determine which artifacts are planned.</param>
     /// <param name="imageFormat">Image format used to choose the file extension (<c>.png</c> or <c>.avif</c>).</param>
     /// <param name="exportDetailedTectonicMaps">Whether detailed tectonic diagnostic maps (provinces, orogeny age, basins, magmatism/lithosphere) are planned.</param>
+    /// <param name="exportDetailedHydrologyAndClimateMaps">Whether detailed hydrology alluvial/placer and climate ore-forming diagnostic maps are planned.</param>
     /// <returns>A <see cref="MapGenerationArtifactPaths"/> record describing all output paths.</returns>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="imageFormat"/> is unsupported.</exception>
     public static MapGenerationArtifactPaths BuildArtifactPaths(
         string outputDirectory,
         GeneratedMap map,
         RenderedImageFormat imageFormat = RenderedImageFormat.Png,
-        bool exportDetailedTectonicMaps = false)
+        bool exportDetailedTectonicMaps = false,
+        bool exportDetailedHydrologyAndClimateMaps = false)
     {
         var hasTectonics = map.TectonicPlates is not null;
         var hasDetailedCrustFields = hasTectonics && exportDetailedTectonicMaps && map.TectonicPlates?.CrustFields is not null;
@@ -110,7 +119,9 @@ public static class MapGenerationArtifactWriter
         var hasElevation = map.Elevation is not null;
         var hasLakes = map.WaterSurfaces is not null || map.Elevation?.WaterSurfaces is not null;
         var hasHydrology = map.Hydrology is not null;
+        var hasDetailedAlluvial = hasHydrology && exportDetailedHydrologyAndClimateMaps && map.Hydrology!.HasAlluvialTransportRasters;
         var hasClimate = map.Climate is not null;
+        var hasDetailedClimateOre = hasClimate && exportDetailedHydrologyAndClimateMaps && map.Climate!.HasOreFormingIndices;
         var hasRegionRaster = map.RegionRaster is not null;
         var hasMaritimeZones = map.MaritimeZones is not null;
         var imageExtension = imageFormat switch
@@ -161,7 +172,11 @@ public static class MapGenerationArtifactWriter
             TectonicProvincesImage: hasDetailedCrustFields ? Path.Combine(outputDirectory, $"tectonic-provinces{imageExtension}") : null,
             TectonicOrogenyAgeImage: hasDetailedCrustFields ? Path.Combine(outputDirectory, $"tectonic-orogeny-age{imageExtension}") : null,
             TectonicBasinsImage: hasDetailedBasins ? Path.Combine(outputDirectory, $"tectonic-basins{imageExtension}") : null,
-            TectonicMagmatismLithosphereImage: hasDetailedCrustFields ? Path.Combine(outputDirectory, $"tectonic-magmatism-lithosphere{imageExtension}") : null);
+            TectonicMagmatismLithosphereImage: hasDetailedCrustFields ? Path.Combine(outputDirectory, $"tectonic-magmatism-lithosphere{imageExtension}") : null,
+            HydrologyAlluvialImage: hasDetailedAlluvial ? Path.Combine(outputDirectory, $"hydrology-alluvial{imageExtension}") : null,
+            ClimateWeatheringImage: hasDetailedClimateOre ? Path.Combine(outputDirectory, $"climate-weathering{imageExtension}") : null,
+            ClimateEvaporiteImage: hasDetailedClimateOre ? Path.Combine(outputDirectory, $"climate-evaporite{imageExtension}") : null,
+            ClimateUpwellingImage: hasDetailedClimateOre ? Path.Combine(outputDirectory, $"climate-upwelling{imageExtension}") : null);
     }
 
     private static void WriteArtifacts(
@@ -274,7 +289,19 @@ public static class MapGenerationArtifactWriter
             {
                 Scale = renderOptions.Scale
             }, avifOptions);
-            RiverJsonWriter.WriteToFile(map, artifacts.RiversJson, outputOptions);
+            if (artifacts.HydrologyAlluvialImage is not null)
+            {
+                MapImageRenderer.RenderHydrologyAlluvialToFile(map, artifacts.HydrologyAlluvialImage, new HydrologyAlluvialRenderOptions
+                {
+                    Scale = renderOptions.Scale,
+                    DrawHillshade = renderOptions.DrawElevationHillshade
+                }, avifOptions);
+            }
+
+            RiverJsonWriter.WriteToFile(map, artifacts.RiversJson, outputOptions, new RiverJsonExportOptions
+            {
+                IncludeDiagnosticRasters = renderOptions.ExportDetailedHydrologyAndClimateMaps || climateJsonMode == ClimateJsonExportMode.Diagnostic
+            });
         }
 
         if (artifacts.ClimateJson is not null)
@@ -287,6 +314,12 @@ public static class MapGenerationArtifactWriter
             MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateHabitabilityImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Habitability), avifOptions);
             MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateAgricultureImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Agriculture), avifOptions);
             MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateIceImage!, CreateClimateOptions(renderOptions, ClimateRenderMode.Ice), avifOptions);
+            if (artifacts.ClimateWeatheringImage is not null)
+                MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateWeatheringImage, CreateClimateOptions(renderOptions, ClimateRenderMode.ChemicalWeathering, drawRivers: false), avifOptions);
+            if (artifacts.ClimateEvaporiteImage is not null)
+                MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateEvaporiteImage, CreateClimateOptions(renderOptions, ClimateRenderMode.EvaporitePotential, drawRivers: false), avifOptions);
+            if (artifacts.ClimateUpwellingImage is not null)
+                MapImageRenderer.RenderClimateToFile(map, artifacts.ClimateUpwellingImage, CreateClimateOptions(renderOptions, ClimateRenderMode.CoastalUpwelling, drawRivers: false), avifOptions);
             ClimateJsonWriter.WriteToFile(map, artifacts.ClimateJson, new ClimateJsonExportOptions
             {
                 Mode = climateJsonMode
@@ -340,7 +373,8 @@ public static class MapGenerationArtifactWriter
         TectonicPlateJsonExportMode tectonicJsonMode,
         ElevationJsonExportMode elevationJsonMode,
         ClimateJsonExportMode climateJsonMode,
-        bool detailedTectonicMaps)
+        bool detailedTectonicMaps,
+        bool detailedHydrologyClimateMaps)
     {
         var (minElevation, maxElevation) = GetElevationRange(map.Elevation);
         var (minTemperature, maxTemperature) = GetTemperatureRange(map.Climate);
@@ -401,7 +435,8 @@ public static class MapGenerationArtifactWriter
                 options.TectonicPlates.AncientFoldBeltDensity,
                 options.TectonicPlates.SedimentaryBasinDepthFactor,
                 options.TectonicPlates.LargeIgneousProvinceCount,
-                detailedTectonicMaps),
+                detailedTectonicMaps,
+                detailedHydrologyClimateMaps),
             new MapGenerationMapSummary(
                 map.Bounds.Width,
                 map.Bounds.Height,
@@ -549,6 +584,12 @@ public sealed class MapArtifactRenderOptions
     /// colors on <c>tectonic-plates</c> (default: <see langword="false"/>).
     /// </summary>
     public bool ExportDetailedTectonicMaps { get; init; }
+    /// <summary>
+    /// Whether to export detailed hydrology alluvial/placer (<c>hydrology-alluvial</c>) and climate ore-forming
+    /// diagnostic maps (<c>climate-weathering</c>, <c>climate-evaporite</c>, <c>climate-upwelling</c>) alongside
+    /// diagnostic hydrology rasters in <c>rivers.json</c> (default: <see langword="false"/>).
+    /// </summary>
+    public bool ExportDetailedHydrologyAndClimateMaps { get; init; }
     /// <summary>Whether to apply hillshading on elevation images (default: <see langword="true"/>).</summary>
     public bool DrawElevationHillshade { get; init; } = true;
     /// <summary>Whether to overlay plate boundaries on elevation images.</summary>
