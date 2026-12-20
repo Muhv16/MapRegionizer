@@ -1,7 +1,6 @@
 using MapRegionizer.Core.Domain;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.Index.Strtree;
-using NetTopologySuite.Operation.Union;
 using System.Threading;
 
 namespace MapRegionizer.Core.Regions;
@@ -128,7 +127,7 @@ public static class RegionGeometryContract
                 if (j <= i)
                     continue;
 
-                if (regions[i].Shape.Intersection(regions[j].Shape).Area > RegionGeometryPrecision.GetAreaTolerance(regions[i].Shape))
+                if (RegionGeometryPrecision.Intersection(regions[i].Shape, regions[j].Shape).Area > RegionGeometryPrecision.GetAreaTolerance(regions[i].Shape))
                     violations.Add($"Regions {regions[i].Id.Value} and {regions[j].Id.Value} overlap.");
             }
         }
@@ -141,13 +140,13 @@ public static class RegionGeometryContract
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var union = UnaryUnionOp.Union(regions.Select(region => region.Shape).ToArray());
+        var union = RegionGeometryPrecision.UnaryUnion(regions.Select(region => region.Shape).ToArray());
         cancellationToken.ThrowIfCancellationRequested();
         var toleranceArea = RegionGeometryPrecision.GetAreaTolerance(landmass.Shape);
-        if (landmass.Shape.Difference(union).Area > toleranceArea)
+        if (RegionGeometryPrecision.Difference(landmass.Shape, union).Area > toleranceArea)
             violations.Add($"Regions leave uncovered area in landmass {landmass.Id.Value}.");
         cancellationToken.ThrowIfCancellationRequested();
-        if (union.Difference(landmass.Shape).Area > toleranceArea)
+        if (RegionGeometryPrecision.Difference(union, landmass.Shape).Area > toleranceArea)
             violations.Add($"Regions of landmass {landmass.Id.Value} extend into water or another landmass.");
     }
 

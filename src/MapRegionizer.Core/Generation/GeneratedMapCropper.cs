@@ -102,7 +102,7 @@ internal static class GeneratedMapCropper
         var units = context.SpatialReference.UnitsPerCell;
         var envelope = new Envelope(offsetX * units, (offsetX + requested.Width) * units,
             offsetY * units, (offsetY + requested.Height) * units);
-        var clipped = polygon.Intersection(context.GeometryFactory.ToGeometry(envelope));
+        var clipped = GeometryOverlayOps.RobustIntersection(polygon, context.GeometryFactory.ToGeometry(envelope));
         foreach (var child in EnumeratePolygons(clipped))
         {
             if (child.IsEmpty || child.Area <= 1e-10)
@@ -1218,7 +1218,7 @@ internal static class GeneratedMapCropper
             if (!counts.TryGetValue(zone.Id.Value, out var cellCount) || cellCount <= 0)
                 return null;
 
-            var clipped = zone.Shape.Intersection(clipBox);
+            var clipped = GeometryOverlayOps.RobustIntersection(zone.Shape, clipBox);
             var polygons = EnumeratePolygons(clipped)
                 .Where(poly => !poly.IsEmpty && poly.Area > 1e-10)
                 .Select(poly => TranslatePolygon(poly, -arrays.OffsetX * units, -arrays.OffsetY * units, context.GeometryFactory))

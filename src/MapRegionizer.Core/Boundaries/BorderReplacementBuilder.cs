@@ -1,4 +1,5 @@
 using MapRegionizer.Core.Options;
+using MapRegionizer.Core.Spatial;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.LinearReferencing;
 
@@ -89,7 +90,7 @@ internal sealed class BorderReplacementBuilder
         if (landmass.Covers(curved))
             return curved;
 
-        var clipped = curved.Intersection(landmass);
+        var clipped = GeometryOverlayOps.RobustIntersection(curved, landmass);
         return clipped switch
         {
             LineString safeLine => safeLine,

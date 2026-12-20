@@ -1,4 +1,5 @@
 using MapRegionizer.Core.Domain;
+using MapRegionizer.Core.Spatial;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.Operation.Polygonize;
 
@@ -33,7 +34,7 @@ public static class RegionDraftEditor
             return false;
         }
 
-        var merged = retainedShape.Union(removedShape);
+        var merged = GeometryOverlayOps.Union(retainedShape, removedShape);
         if (merged is not Polygon polygon || !polygon.IsValid)
         {
             result = null;
@@ -78,7 +79,7 @@ public static class RegionDraftEditor
         }
 
         var polygonizer = new Polygonizer();
-        polygonizer.Add(polygon.Boundary.Union(interiorCut));
+        polygonizer.Add(GeometryOverlayOps.Union(polygon.Boundary, interiorCut));
         var pieces = polygonizer.GetPolygons().OfType<Polygon>()
             .Where(piece => polygon.Covers(piece.InteriorPoint))
             .OrderByDescending(piece => piece.Area)
@@ -144,7 +145,7 @@ public static class RegionDraftEditor
             new Coordinate(first.X - directionX / directionLength * extension, first.Y - directionY / directionLength * extension),
             new Coordinate(last.X + directionX / directionLength * extension, last.Y + directionY / directionLength * extension)
         ]);
-        var clipped = polygon.Intersection(extended);
+        var clipped = GeometryOverlayOps.Intersection(polygon, extended);
         var segments = GetLineStrings(clipped)
             .Where(segment => segment.Length > RegionGeometryPrecision.LengthTolerance)
             .Where(segment => IsBoundaryEndpoint(polygon, segment.GetCoordinateN(0)) &&

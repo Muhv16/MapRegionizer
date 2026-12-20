@@ -13,7 +13,7 @@ namespace MapRegionizer.Core.Regions;
 /// </summary>
 public sealed class RegionCoverageCanonicalizer
 {
-    private readonly GeometryPrecisionReducer _precisionReducer = new(new PrecisionModel(RegionGeometryPrecision.Scale))
+    private readonly GeometryPrecisionReducer _precisionReducer = new(RegionGeometryPrecision.PrecisionModel)
     {
         ChangePrecisionModel = true,
         RemoveCollapsedComponents = true
@@ -105,11 +105,13 @@ public sealed class RegionCoverageCanonicalizer
 
             var isCoveredByLandmass = preparedLandmassesById[landmassId].Covers(polygon);
             cancellationToken.ThrowIfCancellationRequested();
-            if (!isCoveredByLandmass)
+            if (!isCoveredByLandmass && ExtendsBeyondLandmass(polygon, landmass.Shape, preparedLandmassesById[landmassId], cancellationToken))
             {
-                var clipped = polygon.Intersection(landmass.Shape);
+                var clipped = RegionGeometryPrecision.Intersection(polygon, landmass.Shape);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (clipped is not Polygon clippedPolygon || clippedPolygon.IsEmpty || clippedPolygon.Area <= 0)
+                var clippedReduced = _precisionReducer.Reduce(clipped);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (clippedReduced is not Polygon clippedPolygon || clippedPolygon.IsEmpty || !clippedPolygon.IsValid || clippedPolygon.Area <= 0)
                 {
                     diagnostics.Add(new("ambiguous-landmass-clipping", RegionDiagnosticSeverity.Error,
                         "Clipping the draft region to its landmass did not produce one polygon.", requestedId, landmassId));
@@ -130,7 +132,32 @@ public sealed class RegionCoverageCanonicalizer
         return new RegionCanonicalizationResult(canonical, diagnostics);
     }
 
-    private static void RepairSlivers(
+    private static bool ExtendsBeyondLandmass(
+        Polygon polygon,
+        Polygon landmass,
+        IPreparedGeometry preparedLandmass,
+        CancellationToken cancellationToken)
+    {
+        var overflow = RegionGeometryPrecision.Difference(polygon, landmass);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (overflow.IsEmpty || overflow.Area <= 0)
+            return false;
+
+        if (overflow.Area > RegionGeometryPrecision.GetAreaTolerance(polygon))
+            return true;
+
+        foreach (var coordinate in overflow.Coordinates)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var point = landmass.Factory.CreatePoint(coordinate);
+            if (!preparedLandmass.Covers(point) && landmass.Distance(point) > RegionGeometryPrecision.LengthTolerance)
+                return true;
+        }
+
+        return false;
+    }
+
+    private void RepairSlivers(
         List<MapRegion> regions,
         ICollection<RegionDiagnostic> diagnostics,
         CancellationToken cancellationToken)
@@ -197,7 +224,7 @@ public sealed class RegionCoverageCanonicalizer
                     continue;
                 cancellationToken.ThrowIfCancellationRequested();
 
-                var sharedLength = region.Shape.Boundary.Intersection(currentSliver.Shape.Boundary).Length;
+                var sharedLength = RegionGeometryPrecision.Intersection(region.Shape.Boundary, currentSliver.Shape.Boundary).Length;
                 cancellationToken.ThrowIfCancellationRequested();
                 targets.Add((candidateIdx, region, sharedLength));
             }
@@ -209,7 +236,7 @@ public sealed class RegionCoverageCanonicalizer
             if (best.Region is null)
                 continue;
 
-            var merged = best.Region.Shape.Union(currentSliver.Shape);
+            var merged = _precisionReducer.Reduce(RegionGeometryPrecision.Union(best.Region.Shape, currentSliver.Shape));
             if (merged is not Polygon mergedPolygon || !mergedPolygon.IsValid)
                 continue;
 
@@ -277,7 +304,8 @@ public sealed class RegionCoverageCanonicalizer
             foreach (var coordinate in shape.Coordinates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                nodes.TryAdd(RegionGeometryPrecision.GetCoordinateKey(coordinate), coordinate.Copy());
+                var canonicalCoordinate = RegionGeometryPrecision.Canonicalize(coordinate);
+                nodes.TryAdd(RegionGeometryPrecision.GetCoordinateKey(canonicalCoordinate), canonicalCoordinate);
             }
 
             segments.AddRange(GetSegments(shape, cancellationToken));
@@ -304,7 +332,10 @@ public sealed class RegionCoverageCanonicalizer
                 var intersection = first.Intersection(segments[secondIndex]);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (intersection is not null)
-                    nodes.TryAdd(RegionGeometryPrecision.GetCoordinateKey(intersection), intersection);
+                {
+                    var canonicalIntersection = RegionGeometryPrecision.Canonicalize(intersection);
+                    nodes.TryAdd(RegionGeometryPrecision.GetCoordinateKey(canonicalIntersection), canonicalIntersection);
+                }
             }
         }
 
@@ -345,7 +376,7 @@ public sealed class RegionCoverageCanonicalizer
             cancellationToken.ThrowIfCancellationRequested();
             var start = ring.GetCoordinateN(index);
             var end = ring.GetCoordinateN(index + 1);
-            coordinates.Add(start.Copy());
+            AddCoordinateIfDistinct(coordinates, start);
             var segment = new LineSegment(start, end);
             var searchEnvelope = new Envelope(start, end);
             searchEnvelope.ExpandBy(RegionGeometryPrecision.LengthTolerance);
@@ -357,20 +388,44 @@ public sealed class RegionCoverageCanonicalizer
                     matchingNodes.Add(node);
             }
 
-            coordinates.AddRange(matchingNodes
-                .OrderBy(node => segment.ProjectionFactor(node.Coordinate))
-                .ThenBy(node => node.Order)
-                .Select(node => node.Coordinate.Copy()));
+            if (matchingNodes.Count > 0)
+            {
+                var forwardKeyOrder = string.CompareOrdinal(
+                    RegionGeometryPrecision.GetCoordinateKey(start),
+                    RegionGeometryPrecision.GetCoordinateKey(end)) <= 0;
+                var orderedNodes = forwardKeyOrder
+                    ? matchingNodes
+                        .OrderBy(node => segment.ProjectionFactor(node.Coordinate))
+                        .ThenBy(node => node.Order)
+                    : matchingNodes
+                        .OrderBy(node => segment.ProjectionFactor(node.Coordinate))
+                        .ThenByDescending(node => node.Order);
+
+                foreach (var node in orderedNodes)
+                    AddCoordinateIfDistinct(coordinates, node.Coordinate);
+            }
         }
-        coordinates.Add(coordinates[0].Copy());
+
+        if (coordinates.Count > 0 && !coordinates[^1].Equals2D(coordinates[0]))
+            coordinates.Add(coordinates[0].Copy());
         return factory.CreateLinearRing(coordinates.ToArray());
+    }
+
+    private static void AddCoordinateIfDistinct(List<Coordinate> coordinates, Coordinate coordinate)
+    {
+        if (coordinates.Count == 0 || !coordinates[^1].Equals2D(coordinate))
+            coordinates.Add(coordinate.Copy());
     }
 
     private static bool IsStrictlyOnSegment(LineSegment segment, Coordinate coordinate)
     {
+        if (RegionGeometryPrecision.IsEquivalent(coordinate, segment.P0) ||
+            RegionGeometryPrecision.IsEquivalent(coordinate, segment.P1))
+            return false;
+
         var projection = segment.ProjectionFactor(coordinate);
-        return projection > RegionGeometryPrecision.LengthTolerance
-            && projection < 1 - RegionGeometryPrecision.LengthTolerance
+        return projection > 0.0
+            && projection < 1.0
             && segment.Distance(coordinate) <= RegionGeometryPrecision.LengthTolerance;
     }
 

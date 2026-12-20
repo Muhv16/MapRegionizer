@@ -1,5 +1,6 @@
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
+using MapRegionizer.Core.Spatial;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.Simplify;
 
@@ -86,7 +87,7 @@ internal sealed class PixelPolygonBuilder
     public Polygon? Build(IReadOnlyCollection<GridPoint> pixels, double pixelSize)
     {
         var rectangles = BuildRectangles(pixels, pixelSize);
-        var unioned = NetTopologySuite.Operation.Union.CascadedPolygonUnion.Union(rectangles);
+        var unioned = GeometryOverlayOps.RobustUnaryUnion(rectangles, _geometryFactory);
         if (unioned is null || unioned.IsEmpty)
             return null;
 

@@ -463,7 +463,7 @@ public sealed class MapCoordinateTransformer : ICoordinateTransformer
             var minX = world.Min + strip * world.Width;
             var maxX = minX + world.Width;
             var clippingEnvelope = new Envelope(minX, maxX, clipMinY, clipMaxY);
-            var clipped = polygon.Intersection(polygon.Factory.ToGeometry(clippingEnvelope));
+            var clipped = GeometryOverlayOps.RobustIntersection(polygon, polygon.Factory.ToGeometry(clippingEnvelope));
             foreach (var clippedPolygon in EnumeratePolygons(clipped))
             {
                 if (clippedPolygon.IsEmpty || clippedPolygon.Area <= GeometryEpsilon)

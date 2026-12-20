@@ -1,7 +1,7 @@
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Options;
 using NetTopologySuite.Geometries;
-using NetTopologySuite.Operation.Union;
+using MapRegionizer.Core.Spatial;
 using NetTopologySuite.Simplify;
 using System.Threading;
 
@@ -35,7 +35,7 @@ internal sealed class WaterShapeExtractor
 
         Geometry land = landmasses.Count == 0
             ? _geometryFactory.CreateGeometryCollection(Array.Empty<Geometry>())
-            : CascadedPolygonUnion.Union(landmasses.Select(l => l.Shape).Cast<Geometry>().ToList()) ?? _geometryFactory.CreateGeometryCollection(Array.Empty<Geometry>());
+            : GeometryOverlayOps.RobustUnaryUnion(landmasses.Select(l => l.Shape).Cast<Geometry>().ToList(), _geometryFactory);
 
         cancellationToken.ThrowIfCancellationRequested();
         if (!land.IsValid)
@@ -45,7 +45,7 @@ internal sealed class WaterShapeExtractor
             cancellationToken.ThrowIfCancellationRequested();
         }
 
-        var water = fullMap.Difference(land);
+        var water = GeometryOverlayOps.RobustDifference(fullMap, land);
         cancellationToken.ThrowIfCancellationRequested();
         if (water.IsEmpty)
             yield break;

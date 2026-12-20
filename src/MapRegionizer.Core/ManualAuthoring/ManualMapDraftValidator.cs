@@ -1,5 +1,6 @@
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Regions;
+using MapRegionizer.Core.Spatial;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.Index.Strtree;
 using NetTopologySuite.Operation.Valid;
@@ -263,7 +264,7 @@ public sealed class ManualMapDraftValidator
                 Geometry intersection;
                 try
                 {
-                    intersection = ordered[i].Value.Intersection(ordered[j].Value);
+                    intersection = GeometryOverlayOps.Intersection(ordered[i].Value, ordered[j].Value);
                 }
                 catch (TopologyException exception)
                 {

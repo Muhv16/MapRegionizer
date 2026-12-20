@@ -43,9 +43,11 @@ internal sealed class RegionTerrainField
     public int[]? BasinIds { get; }
     public bool[] NearRiver { get; }
     public Dictionary<int, Coordinate[]> RiverPolylinesMapUnits { get; }
+    public Dictionary<int, (bool IsMajor, int Order)> RiverMetadata { get; }
 
     private readonly float[] _edgeRiverPenalty;
     private readonly int[] _edgeRiverId;
+    private readonly byte[] _edgeRiverFlags;
     private readonly bool _hasElevation;
 
     private RegionTerrainField(
@@ -72,7 +74,9 @@ internal sealed class RegionTerrainField
         bool[] nearRiver,
         float[] edgeRiverPenalty,
         int[] edgeRiverId,
+        byte[] edgeRiverFlags,
         Dictionary<int, Coordinate[]> riverPolylinesMapUnits,
+        Dictionary<int, (bool IsMajor, int Order)> riverMetadata,
         bool hasElevation)
     {
         Width = width;
@@ -98,7 +102,9 @@ internal sealed class RegionTerrainField
         NearRiver = nearRiver;
         _edgeRiverPenalty = edgeRiverPenalty;
         _edgeRiverId = edgeRiverId;
+        _edgeRiverFlags = edgeRiverFlags;
         RiverPolylinesMapUnits = riverPolylinesMapUnits;
+        RiverMetadata = riverMetadata;
         _hasElevation = hasElevation;
     }
 
@@ -367,11 +373,13 @@ internal sealed class RegionTerrainField
             }
         }
 
-        // 3. Build exact edge-crossing river barriers from HydrologyMap.Rivers.
+        // 3. Build exact edge-crossing river barriers from final simulated HydrologyMap.Rivers polylines.
         var edgeRiverPenalty = new float[length * 4];
         var edgeRiverId = new int[length * 4];
+        var edgeRiverFlags = new byte[length * 4];
         var nearRiver = new bool[length];
         var riverPolylines = new Dictionary<int, Coordinate[]>();
+        var riverMetadata = new Dictionary<int, (bool IsMajor, int Order)>();
 
         if (hasHydrology && guidance.RiverWeight > 0 && hydrology!.Rivers.Count > 0)
         {
@@ -387,8 +395,10 @@ internal sealed class RegionTerrainField
                 inLandmass,
                 edgeRiverPenalty,
                 edgeRiverId,
+                edgeRiverFlags,
                 nearRiver,
-                riverPolylines);
+                riverPolylines,
+                riverMetadata);
         }
 
         return new RegionTerrainField(
@@ -415,7 +425,9 @@ internal sealed class RegionTerrainField
             nearRiver,
             edgeRiverPenalty,
             edgeRiverId,
+            edgeRiverFlags,
             riverPolylines,
+            riverMetadata,
             hasElevation);
     }
 
@@ -438,6 +450,16 @@ internal sealed class RegionTerrainField
     public int GetEdgeRiverId(int x0, int y0, int dx, int dy)
     {
         return TryGetForwardEdgeSlot(x0, y0, dx, dy, out var slot) ? _edgeRiverId[slot] : 0;
+    }
+
+    public bool IsEdgeMajorRiver(int x0, int y0, int dx, int dy)
+    {
+        return TryGetForwardEdgeSlot(x0, y0, dx, dy, out var slot) && (_edgeRiverFlags[slot] & 0x80) != 0;
+    }
+
+    public int GetEdgeRiverOrder(int x0, int y0, int dx, int dy)
+    {
+        return TryGetForwardEdgeSlot(x0, y0, dx, dy, out var slot) ? (_edgeRiverFlags[slot] & 0x7F) : 0;
     }
 
     public double ComputeEdgeCostKm(
@@ -531,8 +553,10 @@ internal sealed class RegionTerrainField
         bool[] inLandmass,
         float[] edgeRiverPenalty,
         int[] edgeRiverId,
+        byte[] edgeRiverFlags,
         bool[] nearRiver,
-        Dictionary<int, Coordinate[]> riverPolylines)
+        Dictionary<int, Coordinate[]> riverPolylines,
+        Dictionary<int, (bool IsMajor, int Order)> riverMetadata)
     {
         // Tiny deterministic offset avoids exact collinearity between river vertices and sub-cell centers
         // so every river segment cleanly partitions opposite banks across both cardinal and diagonal edges.
@@ -550,6 +574,7 @@ internal sealed class RegionTerrainField
                 (river.IsMajor ? 1.65 : 0.80) +
                 0.28 * Math.Min(4, river.Order - 1) +
                 0.45 * Math.Clamp(river.VisibleRank, 0.0, 1.0));
+            var flags = (byte)((river.IsMajor ? 0x80 : 0) | Math.Clamp(river.Order, 1, 127));
 
             IReadOnlyList<MapPoint> rawLine = river.Polyline.Count >= 2
                 ? river.Polyline
@@ -593,7 +618,7 @@ internal sealed class RegionTerrainField
                         {
                             if (inLandmass[uIdx] || inLandmass[uIdx + 1])
                             {
-                                StampEdge(uIdx, uIdx + 1, uIdx * 4 + DirE, prominence, river.Id, edgeRiverPenalty, edgeRiverId, nearRiver);
+                                StampEdge(uIdx, uIdx + 1, uIdx * 4 + DirE, prominence, river.Id, flags, edgeRiverPenalty, edgeRiverId, edgeRiverFlags, nearRiver);
                                 touchedThisLandmass = true;
                             }
                         }
@@ -604,7 +629,7 @@ internal sealed class RegionTerrainField
                             var vIdx = uIdx + w;
                             if (inLandmass[uIdx] || inLandmass[vIdx])
                             {
-                                StampEdge(uIdx, vIdx, uIdx * 4 + DirS, prominence, river.Id, edgeRiverPenalty, edgeRiverId, nearRiver);
+                                StampEdge(uIdx, vIdx, uIdx * 4 + DirS, prominence, river.Id, flags, edgeRiverPenalty, edgeRiverId, edgeRiverFlags, nearRiver);
                                 touchedThisLandmass = true;
                             }
                         }
@@ -615,7 +640,7 @@ internal sealed class RegionTerrainField
                             var vIdx = uIdx + w + 1;
                             if (inLandmass[uIdx] || inLandmass[vIdx])
                             {
-                                StampEdge(uIdx, vIdx, uIdx * 4 + DirSE, prominence, river.Id, edgeRiverPenalty, edgeRiverId, nearRiver);
+                                StampEdge(uIdx, vIdx, uIdx * 4 + DirSE, prominence, river.Id, flags, edgeRiverPenalty, edgeRiverId, edgeRiverFlags, nearRiver);
                                 touchedThisLandmass = true;
                             }
                         }
@@ -626,7 +651,7 @@ internal sealed class RegionTerrainField
                             var vIdx = uIdx + w - 1;
                             if (inLandmass[uIdx] || inLandmass[vIdx])
                             {
-                                StampEdge(uIdx, vIdx, uIdx * 4 + DirSW, prominence, river.Id, edgeRiverPenalty, edgeRiverId, nearRiver);
+                                StampEdge(uIdx, vIdx, uIdx * 4 + DirSW, prominence, river.Id, flags, edgeRiverPenalty, edgeRiverId, edgeRiverFlags, nearRiver);
                                 touchedThisLandmass = true;
                             }
                         }
@@ -634,12 +659,16 @@ internal sealed class RegionTerrainField
                 }
             }
 
-            if (touchedThisLandmass && guidance.SnapBordersToRivers)
+            if (touchedThisLandmass)
             {
-                var coords = new Coordinate[rawLine.Count];
-                for (var i = 0; i < rawLine.Count; i++)
-                    coords[i] = new Coordinate(rawLine[i].X * unitsPerCell, rawLine[i].Y * unitsPerCell);
-                riverPolylines[river.Id] = coords;
+                riverMetadata[river.Id] = (river.IsMajor, river.Order);
+                if (guidance.SnapBordersToRivers)
+                {
+                    var coords = new Coordinate[rawLine.Count];
+                    for (var i = 0; i < rawLine.Count; i++)
+                        coords[i] = new Coordinate(rawLine[i].X * unitsPerCell, rawLine[i].Y * unitsPerCell);
+                    riverPolylines[river.Id] = coords;
+                }
             }
         }
     }
@@ -650,14 +679,17 @@ internal sealed class RegionTerrainField
         int slot,
         float prominence,
         int riverId,
+        byte flags,
         float[] edgeRiverPenalty,
         int[] edgeRiverId,
+        byte[] edgeRiverFlags,
         bool[] nearRiver)
     {
         if (prominence > edgeRiverPenalty[slot])
         {
             edgeRiverPenalty[slot] = prominence;
             edgeRiverId[slot] = riverId;
+            edgeRiverFlags[slot] = flags;
         }
 
         nearRiver[uIdx] = true;
@@ -674,11 +706,14 @@ internal sealed class RegionTerrainField
 
         var d1 = Cross(cx, cy, dx, dy, ax, ay);
         var d2 = Cross(cx, cy, dx, dy, bx, by);
+        if (!((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)))
+            return false;
+
         var d3 = Cross(ax, ay, bx, by, cx, cy);
         var d4 = Cross(ax, ay, bx, by, dx, dy);
-
-        return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
-               ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+        // Allow a polyline joint (c or d) to lie exactly on the cell-center edge (a-b)
+        // so resampled RiverMeanderSimulator vertices cannot slip between edges unflagged.
+        return (d3 >= 0 && d4 <= 0) || (d3 <= 0 && d4 >= 0);
     }
 
     private static double Cross(double ax, double ay, double bx, double by, double px, double py) =>

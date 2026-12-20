@@ -1,8 +1,8 @@
 using System.Globalization;
 using MapRegionizer.Core.Domain;
 using MapRegionizer.Core.Regions;
+using MapRegionizer.Core.Spatial;
 using NetTopologySuite.Geometries;
-using NetTopologySuite.Operation.Union;
 
 namespace MapRegionizer.Core.ManualAuthoring;
 
@@ -22,7 +22,7 @@ public sealed class ManualLandmassBuilder
         if (polygons.Length == 0)
             return [];
 
-        var union = UnaryUnionOp.Union(polygons);
+        var union = GeometryOverlayOps.UnaryUnion(polygons);
         if (union.IsEmpty)
             return [];
         if (!union.IsValid)

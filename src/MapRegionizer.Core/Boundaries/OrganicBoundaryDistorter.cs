@@ -234,7 +234,7 @@ internal sealed class OrganicBoundaryDistorter
             if (!candidate.Intersects(coastSeg))
                 continue;
 
-            var inter = candidate.Intersection(coastSeg);
+            var inter = GeometryOverlayOps.RobustIntersection(candidate, coastSeg);
             if (!OnlyMatchesEndpoints(inter, candidate.StartPoint.Coordinate, candidate.EndPoint.Coordinate))
                 return false;
         }
@@ -253,7 +253,7 @@ internal sealed class OrganicBoundaryDistorter
             if (!candidate.Intersects(otherLine))
                 continue;
 
-            var inter = candidate.Intersection(otherLine);
+            var inter = GeometryOverlayOps.RobustIntersection(candidate, otherLine);
             if (!OnlyMatchesEndpoints(inter, candidate.StartPoint.Coordinate, candidate.EndPoint.Coordinate))
                 return false;
         }

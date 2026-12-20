@@ -313,6 +313,161 @@ public sealed class RegionGenerationContractTests
         Assert.Equal("protected-coast", diagnostic!.Code);
     }
 
+    [Fact]
+    public void CanonicalizerAndContractHandleDiagonalCoastlineSixthDecimalRoundingWithoutTopologyException()
+    {
+        // Landmass with a slanted coastline from (804, 278) to (793, 281) (slope = -3/11).
+        // Interior borders meet the diagonal coastline at repeating-decimal intersections whose
+        // 1e-6 snap-rounded coordinates sit ~2e-7 on either side of the floating coastline edge.
+        var factory = new GeometryFactory();
+        var coastStart = new Coordinate(804, 278);
+        var coastEnd = new Coordinate(793, 281);
+        Coordinate PointOnCoast(double x) => new(x, 278.0 + (x - 804.0) * (-3.0 / 11.0));
+
+        var p1 = PointOnCoast(802.2118389423077);
+        var p2 = PointOnCoast(800.2771226415094);
+        var p3 = PointOnCoast(798.754375);
+
+        var landmassPolygon = factory.CreatePolygon([
+            coastStart, coastEnd,
+            new Coordinate(793, 286),
+            new Coordinate(804, 286),
+            coastStart
+        ]);
+        var landmass = new Landmass(new LandmassId(1), landmassPolygon);
+
+        var draft = new RegionDraft([
+            new RegionDraftRegion(new RegionId(1), landmass.Id, factory.CreatePolygon([
+                coastStart, p1, new Coordinate(802, 286), new Coordinate(804, 286), coastStart
+            ])),
+            new RegionDraftRegion(new RegionId(2), landmass.Id, factory.CreatePolygon([
+                p1, p2, new Coordinate(800, 286), new Coordinate(802, 286), p1
+            ])),
+            new RegionDraftRegion(new RegionId(3), landmass.Id, factory.CreatePolygon([
+                p2, p3, new Coordinate(798, 286), new Coordinate(800, 286), p2
+            ])),
+            new RegionDraftRegion(new RegionId(4), landmass.Id, factory.CreatePolygon([
+                p3, coastEnd, new Coordinate(793, 286), new Coordinate(798, 286), p3
+            ]))
+        ]);
+
+        var result = new RegionCoverageCanonicalizer().Canonicalize([landmass], draft);
+
+        Assert.True(result.IsSuccessful, string.Join(Environment.NewLine, result.Diagnostics.Select(d => d.Message)));
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code == "clipped-to-landmass");
+        Assert.Empty(RegionGeometryContract.Validate([landmass], result.Regions));
+        Assert.True(RegionGeometryContract.ShareBoundary(result.Regions[0].Shape, result.Regions[1].Shape));
+        Assert.True(RegionGeometryContract.ShareBoundary(result.Regions[1].Shape, result.Regions[2].Shape));
+        Assert.True(RegionGeometryContract.ShareBoundary(result.Regions[2].Shape, result.Regions[3].Shape));
+
+        foreach (var coordinate in result.Regions.SelectMany(region => region.Shape.Coordinates))
+        {
+            Assert.Equal(RegionGeometryPrecision.Canonicalize(coordinate.X), coordinate.X);
+            Assert.Equal(RegionGeometryPrecision.Canonicalize(coordinate.Y), coordinate.Y);
+        }
+    }
+
+    [Fact]
+    public void CanonicalizerClipsMaterialOverflowOnDiagonalCoastlineToCanonicalGrid()
+    {
+        var factory = new GeometryFactory();
+        var landmass = new Landmass(new LandmassId(1), factory.CreatePolygon([
+            new Coordinate(0, 0),
+            new Coordinate(11, 3),
+            new Coordinate(11, 10),
+            new Coordinate(0, 10),
+            new Coordinate(0, 0)
+        ]));
+
+        // Region 1 extends 0.5 map units outside the diagonal coastline; Region 2 covers the right side cleanly.
+        var splitX = 16.0 / 3.0;
+        var splitCoastY = splitX * (3.0 / 11.0);
+        var draft = new RegionDraft([
+            new RegionDraftRegion(new RegionId(1), landmass.Id, factory.CreatePolygon([
+                new Coordinate(0, -0.5),
+                new Coordinate(splitX, splitCoastY - 0.5),
+                new Coordinate(splitX, 10),
+                new Coordinate(0, 10),
+                new Coordinate(0, -0.5)
+            ])),
+            new RegionDraftRegion(new RegionId(2), landmass.Id, factory.CreatePolygon([
+                new Coordinate(splitX, splitCoastY),
+                new Coordinate(11, 3),
+                new Coordinate(11, 10),
+                new Coordinate(splitX, 10),
+                new Coordinate(splitX, splitCoastY)
+            ]))
+        ]);
+
+        var result = new RegionCoverageCanonicalizer().Canonicalize([landmass], draft);
+
+        Assert.True(result.IsSuccessful, string.Join(Environment.NewLine, result.Diagnostics.Select(d => d.Message)));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "clipped-to-landmass" && diagnostic.RegionId == new RegionId(1));
+        Assert.Empty(RegionGeometryContract.Validate([landmass], result.Regions));
+        foreach (var coordinate in result.Regions.SelectMany(region => region.Shape.Coordinates))
+        {
+            Assert.Equal(RegionGeometryPrecision.Canonicalize(coordinate.X), coordinate.X);
+            Assert.Equal(RegionGeometryPrecision.Canonicalize(coordinate.Y), coordinate.Y);
+        }
+    }
+
+    [Fact]
+    public void ContractValidationHandlesSubToleranceMicroDifferenceWithoutTopologyException()
+    {
+        // Reproduces the exact 6th-decimal micro-segment topology pattern where legacy NTS OverlayOp
+        // threw TopologyException: found non-noded intersection in ValidateNoOverlaps/ValidateCoverage.
+        var fixedFactory = new GeometryFactory(new PrecisionModel(RegionGeometryPrecision.Scale));
+        var floatingFactory = new GeometryFactory();
+        var coastStart = new Coordinate(458, 274.5);
+        var coastEnd = new Coordinate(464, 271.5); // slope = -0.5 through (462.12642, 272.43679)
+        var pLeft = new Coordinate(459.63953493023257, 273.6802325348837);
+        var pRightMicro = new Coordinate(462.12641985863695, 272.4367900706815);
+        var pRightRounded = new Coordinate(462.12642, 272.43679);
+
+        var landmass = new Landmass(new LandmassId(1), floatingFactory.CreatePolygon([
+            coastStart, coastEnd,
+            new Coordinate(464, 270),
+            new Coordinate(458, 270),
+            coastStart
+        ]));
+
+        var left = new MapRegion(new RegionId(1), landmass.Id, fixedFactory.CreatePolygon([
+            coastStart, pLeft, new Coordinate(459.5, 270), new Coordinate(458, 270), coastStart
+        ]));
+        var middle = new MapRegion(new RegionId(2), landmass.Id, fixedFactory.CreatePolygon([
+            pLeft, pRightMicro, pRightRounded, new Coordinate(462, 270), new Coordinate(459.5, 270), pLeft
+        ]));
+        var right = new MapRegion(new RegionId(3), landmass.Id, fixedFactory.CreatePolygon([
+            pRightRounded, coastEnd, new Coordinate(464, 270), new Coordinate(462, 270), pRightRounded
+        ]));
+
+        Assert.Empty(RegionGeometryContract.Validate([landmass], [left, middle, right]));
+    }
+
+    [Fact]
+    public void GeometryOverlayOpsSupportsCanonicalGridAndLargeProjectedCoordinates()
+    {
+        var factory = new GeometryFactory();
+        // Large Web Mercator-scale coordinates (~2e7 meters) clipped cleanly via RobustIntersection without 1e-6 overflow.
+        var largePoly = factory.CreatePolygon([
+            new Coordinate(19_900_000.1234567, -1_000_000.5),
+            new Coordinate(20_100_000.8765432, -1_000_000.5),
+            new Coordinate(20_100_000.8765432, 1_000_000.5),
+            new Coordinate(19_900_000.1234567, 1_000_000.5),
+            new Coordinate(19_900_000.1234567, -1_000_000.5)
+        ]);
+        var mercatorStrip = factory.ToGeometry(new Envelope(-20_037_508.342789244, 20_037_508.342789244, -20_037_508.342789244, 20_037_508.342789244));
+
+        var clipped = MapRegionizer.Core.Spatial.GeometryOverlayOps.RobustIntersection(largePoly, mercatorStrip);
+        Assert.IsType<Polygon>(clipped);
+        Assert.True(clipped.IsValid);
+        Assert.InRange(clipped.Area, 2.74e11, 2.76e11);
+
+        // Empty collection UnaryUnion returns empty collection cleanly.
+        var emptyUnion = MapRegionizer.Core.Spatial.GeometryOverlayOps.UnaryUnion([], factory);
+        Assert.True(emptyUnion.IsEmpty);
+    }
+
     private static MapGenerationSession Generate(MapMask mask, MapGenerationOptions options)
     {
         var session = MapGenerationSession.Create(mask, options);

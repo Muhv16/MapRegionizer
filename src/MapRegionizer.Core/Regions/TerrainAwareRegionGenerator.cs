@@ -99,7 +99,10 @@ internal sealed class TerrainAwareRegionGenerator
 
         EnsureConnectedComponents(field, labels, guidance);
         MergeSmallRegions(field, labels, targetAreaKm2, options, guidance);
+        MergeNarrowSliverRegions(field, labels, targetAreaKm2, guidance);
+        PruneNarrowCorridors(field, labels, guidance);
         SmoothSingleCellSpikes(field, labels, guidance);
+        EnsureConnectedComponents(field, labels, guidance);
 
         var dilated = DilateLabelsToCollar(field, labels);
         var polygonized = SharedArcGridPolygonizer.Polygonize(
@@ -112,8 +115,9 @@ internal sealed class TerrainAwareRegionGenerator
             guidance.BoundarySmoothingIterations,
             simplifyTolerance: Math.Min(simplifyTolerance, field.SubUnitsPerCell * 0.5),
             _geometryFactory,
-            customInteriorArcTransform: guidance.SnapBordersToRivers && field.RiverPolylinesMapUnits.Count > 0
-                ? (arc, raw) => TrySnapArcToRiver(field, arc, raw)
+            customArcPlanner: guidance.SnapBordersToRivers && field.RiverPolylinesMapUnits.Count > 0
+                ? (arcs, originX, originY, subUnits, smoothIter, internalTol) =>
+                    BuildRiverAwareArcPlans(field, dilated, arcs, originX, originY, subUnits, smoothIter, internalTol)
                 : null);
 
         if (polygonized.Count == 0)
@@ -731,6 +735,433 @@ internal sealed class TerrainAwareRegionGenerator
         }
     }
 
+    private static void MergeNarrowSliverRegions(
+        RegionTerrainField field,
+        int[] labels,
+        double targetAreaKm2,
+        RegionTerrainGuidanceOptions guidance)
+    {
+        var w = field.Width;
+        var h = field.Height;
+        var length = field.Length;
+
+        var meanRowArea = Math.Max(1e-6, field.RowAreaKm2[h / 2]);
+        var expectedRadiusSubCells = Math.Sqrt(targetAreaKm2 / (Math.PI * meanRowArea));
+        // Any region whose entire interior lies within <= sliverHalfWidth sub-cells of neighboring regions
+        // has effective width <= 2 * sliverHalfWidth sub-cells (< 3 base pixels when subScale == 1, or <= 2 base pixels when subScale == 2).
+        var sliverHalfWidth = Math.Min(field.SubScale, Math.Max(1, (int)Math.Floor(expectedRadiusSubCells * 0.45)));
+
+        var distToOther = new int[length];
+        var bfs = new Queue<int>();
+
+        for (var round = 0; round < 4; round++)
+        {
+            Array.Fill(distToOther, 0);
+            bfs.Clear();
+
+            var regionCountSet = new HashSet<int>();
+            for (var sy = 0; sy < h; sy++)
+            {
+                var rowOff = sy * w;
+                for (var sx = 0; sx < w; sx++)
+                {
+                    var idx = rowOff + sx;
+                    var label = labels[idx];
+                    if (label <= 0)
+                        continue;
+
+                    regionCountSet.Add(label);
+                    var touchesOtherRegion = false;
+                    foreach (var (dx, dy) in Offsets4)
+                    {
+                        var nx = sx + dx;
+                        var ny = sy + dy;
+                        if ((uint)nx >= (uint)w || (uint)ny >= (uint)h)
+                            continue;
+                        var nLabel = labels[ny * w + nx];
+                        if (nLabel > 0 && nLabel != label)
+                        {
+                            touchesOtherRegion = true;
+                            break;
+                        }
+                    }
+
+                    if (touchesOtherRegion)
+                    {
+                        distToOther[idx] = 1;
+                        bfs.Enqueue(idx);
+                    }
+                }
+            }
+
+            if (regionCountSet.Count <= 1)
+                return;
+
+            while (bfs.Count > 0)
+            {
+                var curr = bfs.Dequeue();
+                var currDist = distToOther[curr];
+                if (currDist > sliverHalfWidth)
+                    continue;
+
+                var label = labels[curr];
+                var cx = curr % w;
+                var cy = curr / w;
+                foreach (var (dx, dy) in Offsets4)
+                {
+                    var nx = cx + dx;
+                    var ny = cy + dy;
+                    if ((uint)nx >= (uint)w || (uint)ny >= (uint)h)
+                        continue;
+
+                    var next = ny * w + nx;
+                    if (distToOther[next] != 0 || labels[next] != label)
+                        continue;
+
+                    distToOther[next] = currDist + 1;
+                    bfs.Enqueue(next);
+                }
+            }
+
+            var maxDistByRegion = new Dictionary<int, int>(regionCountSet.Count);
+            var cellsByRegion = new Dictionary<int, List<int>>(regionCountSet.Count);
+            for (var i = 0; i < length; i++)
+            {
+                var label = labels[i];
+                if (label <= 0)
+                    continue;
+
+                if (!cellsByRegion.TryGetValue(label, out var list))
+                {
+                    list = [];
+                    cellsByRegion[label] = list;
+                    maxDistByRegion[label] = 0;
+                }
+
+                list.Add(i);
+                var d = distToOther[i];
+                // d == 0 means the cell wasn't reached within sliverHalfWidth+1 steps from any other region, i.e. wide core.
+                var effectiveD = d == 0 ? sliverHalfWidth + 2 : d;
+                if (effectiveD > maxDistByRegion[label])
+                    maxDistByRegion[label] = effectiveD;
+            }
+
+            var slivers = maxDistByRegion
+                .Where(p => p.Value <= sliverHalfWidth)
+                .OrderBy(p => cellsByRegion[p.Key].Count)
+                .ThenBy(p => p.Key)
+                .Select(p => p.Key)
+                .ToList();
+
+            if (slivers.Count == 0)
+                return;
+
+            var mergedAny = false;
+            var activeRegions = regionCountSet.Count;
+            foreach (var sliverId in slivers)
+            {
+                if (activeRegions <= 1)
+                    break;
+
+                var sliverCells = cellsByRegion[sliverId];
+                if (sliverCells.Count == 0 || labels[sliverCells[0]] != sliverId)
+                    continue;
+
+                var bestTarget = FindBestNeighborForSliver(field, labels, sliverId, sliverCells, guidance);
+                if (bestTarget <= 0)
+                    continue;
+
+                foreach (var idx in sliverCells)
+                    labels[idx] = bestTarget;
+
+                mergedAny = true;
+                activeRegions--;
+            }
+
+            if (!mergedAny)
+                return;
+        }
+    }
+
+    private static int FindBestNeighborForSliver(
+        RegionTerrainField field,
+        int[] labels,
+        int selfLabel,
+        List<int> cells,
+        RegionTerrainGuidanceOptions guidance)
+    {
+        var w = field.Width;
+        var h = field.Height;
+        var borderStats = new Dictionary<int, (double BorderKm, double RiverPenaltyKm, bool HasMajorRiver)>();
+
+        foreach (var idx in cells)
+        {
+            var x = idx % w;
+            var y = idx / w;
+            foreach (var (dx, dy) in Offsets4)
+            {
+                var nx = x + dx;
+                var ny = y + dy;
+                if ((uint)nx >= (uint)w || (uint)ny >= (uint)h)
+                    continue;
+
+                var nLabel = labels[ny * w + nx];
+                if (nLabel <= 0 || nLabel == selfLabel)
+                    continue;
+
+                var edgeKm = dy == 0 ? field.RowStepYKm[y] : field.RowStepXKm[y];
+                var riverPen = field.GetEdgeRiverPenalty(x, y, dx, dy);
+                var isMajor = field.IsEdgeMajorRiver(x, y, dx, dy);
+
+                if (borderStats.TryGetValue(nLabel, out var prev))
+                {
+                    borderStats[nLabel] = (
+                        prev.BorderKm + edgeKm,
+                        prev.RiverPenaltyKm + edgeKm * riverPen,
+                        prev.HasMajorRiver || isMajor);
+                }
+                else
+                {
+                    borderStats[nLabel] = (edgeKm, edgeKm * riverPen, isMajor);
+                }
+            }
+        }
+
+        var best = -1;
+        var bestScore = double.NegativeInfinity;
+        foreach (var (candidate, stat) in borderStats)
+        {
+            // Strongly prefer crossing a land border first, then a minor tributary, keeping major rivers intact.
+            var avgRiverPen = stat.RiverPenaltyKm / Math.Max(1e-6, stat.BorderKm);
+            var majorMult = stat.HasMajorRiver ? 4.0 : 1.0;
+            var penalty = 1.0 + 10.0 * guidance.RiverWeight * avgRiverPen * majorMult;
+            var score = stat.BorderKm / penalty;
+
+            if (score > bestScore || (Math.Abs(score - bestScore) <= 1e-12 && (best < 0 || candidate < best)))
+            {
+                bestScore = score;
+                best = candidate;
+            }
+        }
+
+        return best;
+    }
+
+    private static void PruneNarrowCorridors(
+        RegionTerrainField field,
+        int[] labels,
+        RegionTerrainGuidanceOptions guidance)
+    {
+        var w = field.Width;
+        var h = field.Height;
+        var length = field.Length;
+        var isInner = new bool[length];
+        var isCore = new bool[length];
+        var visited = new bool[length];
+        var bfs = new Queue<int>();
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            Array.Fill(isInner, false);
+            Array.Fill(isCore, false);
+            Array.Fill(visited, false);
+
+            var regionCellCounts = new Dictionary<int, int>();
+
+            // A cell is "inner" if none of its 4-neighbors belongs to a different region.
+            for (var sy = 0; sy < h; sy++)
+            {
+                var rowOff = sy * w;
+                for (var sx = 0; sx < w; sx++)
+                {
+                    var idx = rowOff + sx;
+                    var self = labels[idx];
+                    if (self <= 0)
+                        continue;
+
+                    regionCellCounts[self] = regionCellCounts.TryGetValue(self, out var cnt) ? cnt + 1 : 1;
+
+                    var touchesOtherRegion = false;
+                    foreach (var (dx, dy) in Offsets4)
+                    {
+                        var nx = sx + dx;
+                        var ny = sy + dy;
+                        if ((uint)nx >= (uint)w || (uint)ny >= (uint)h)
+                            continue;
+
+                        var nLabel = labels[ny * w + nx];
+                        if (nLabel > 0 && nLabel != self)
+                        {
+                            touchesOtherRegion = true;
+                            break;
+                        }
+                    }
+
+                    if (!touchesOtherRegion)
+                        isInner[idx] = true;
+                }
+            }
+
+            // A cell belongs to the thick core (>= 3 sub-cells wide) if it is inner or 4-adjacent to an inner cell of the same region.
+            for (var sy = 0; sy < h; sy++)
+            {
+                var rowOff = sy * w;
+                for (var sx = 0; sx < w; sx++)
+                {
+                    var idx = rowOff + sx;
+                    var self = labels[idx];
+                    if (self <= 0)
+                        continue;
+
+                    if (isInner[idx])
+                    {
+                        isCore[idx] = true;
+                        continue;
+                    }
+
+                    foreach (var (dx, dy) in Offsets4)
+                    {
+                        var nx = sx + dx;
+                        var ny = sy + dy;
+                        if ((uint)nx >= (uint)w || (uint)ny >= (uint)h)
+                            continue;
+
+                        var nIdx = ny * w + nx;
+                        if (labels[nIdx] == self && isInner[nIdx])
+                        {
+                            isCore[idx] = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            var prunedAny = false;
+            var pocket = new List<int>();
+            var neighborEdges = new Dictionary<int, (int Edges, double RiverPenSum, bool HasMajor)>();
+
+            for (var i = 0; i < length; i++)
+            {
+                var self = labels[i];
+                if (self <= 0 || isCore[i] || visited[i])
+                    continue;
+
+                pocket.Clear();
+                bfs.Clear();
+                visited[i] = true;
+                bfs.Enqueue(i);
+
+                while (bfs.Count > 0)
+                {
+                    var curr = bfs.Dequeue();
+                    pocket.Add(curr);
+                    var cx = curr % w;
+                    var cy = curr / w;
+                    foreach (var (dx, dy) in Offsets4)
+                    {
+                        var nx = cx + dx;
+                        var ny = cy + dy;
+                        if ((uint)nx >= (uint)w || (uint)ny >= (uint)h)
+                            continue;
+
+                        var next = ny * w + nx;
+                        if (visited[next] || labels[next] != self || isCore[next])
+                            continue;
+
+                        visited[next] = true;
+                        bfs.Enqueue(next);
+                    }
+                }
+
+                // Only prune small protruding thin strips (< 20% of region size).
+                var regionSize = regionCellCounts[self];
+                if (pocket.Count == 0 || pocket.Count * 5 > regionSize)
+                    continue;
+
+                var coreEdges = 0;
+                var coreRiverPenSum = 0.0;
+                neighborEdges.Clear();
+
+                foreach (var idx in pocket)
+                {
+                    var x = idx % w;
+                    var y = idx / w;
+                    foreach (var (dx, dy) in Offsets4)
+                    {
+                        var nx = x + dx;
+                        var ny = y + dy;
+                        if ((uint)nx >= (uint)w || (uint)ny >= (uint)h)
+                            continue;
+
+                        var nIdx = ny * w + nx;
+                        var nLabel = labels[nIdx];
+                        if (nLabel <= 0)
+                            continue;
+
+                        var riverPen = field.GetEdgeRiverPenalty(x, y, dx, dy);
+                        if (nLabel == self)
+                        {
+                            if (isCore[nIdx])
+                            {
+                                coreEdges++;
+                                coreRiverPenSum += riverPen;
+                            }
+
+                            continue;
+                        }
+
+                        var isMajor = field.IsEdgeMajorRiver(x, y, dx, dy);
+                        if (neighborEdges.TryGetValue(nLabel, out var prev))
+                            neighborEdges[nLabel] = (prev.Edges + 1, prev.RiverPenSum + riverPen, prev.HasMajor || isMajor);
+                        else
+                            neighborEdges[nLabel] = (1, riverPen, isMajor);
+                    }
+                }
+
+                if (neighborEdges.Count == 0)
+                    continue;
+
+                var bestCand = -1;
+                var bestCandEdges = 0;
+                var bestCandScore = double.NegativeInfinity;
+                var bestCandAvgRiver = 0.0;
+                var bestCandMajor = false;
+
+                foreach (var (cand, stat) in neighborEdges)
+                {
+                    var avgPen = stat.RiverPenSum / stat.Edges;
+                    var majorMult = stat.HasMajor ? 4.5 : 1.0;
+                    var score = stat.Edges / (1.0 + 8.0 * guidance.RiverWeight * avgPen * majorMult);
+                    if (score > bestCandScore || (Math.Abs(score - bestCandScore) <= 1e-12 && (bestCand < 0 || cand < bestCand)))
+                    {
+                        bestCand = cand;
+                        bestCandEdges = stat.Edges;
+                        bestCandScore = score;
+                        bestCandAvgRiver = avgPen;
+                        bestCandMajor = stat.HasMajor;
+                    }
+                }
+
+                if (bestCand <= 0)
+                    continue;
+
+                var coreAvgRiver = coreEdges > 0 ? coreRiverPenSum / coreEdges : 0.0;
+                var crossesOnlyMinorOrLand = !bestCandMajor || coreAvgRiver > bestCandAvgRiver;
+                var isNarrowProtrusion = bestCandEdges > coreEdges && (bestCandEdges >= coreEdges * 2 || pocket.Count <= 4);
+
+                if (crossesOnlyMinorOrLand && isNarrowProtrusion)
+                {
+                    foreach (var idx in pocket)
+                        labels[idx] = bestCand;
+                    prunedAny = true;
+                }
+            }
+
+            if (!prunedAny)
+                break;
+        }
+    }
+
     private static void SmoothSingleCellSpikes(
         RegionTerrainField field,
         int[] labels,
@@ -740,57 +1171,87 @@ internal sealed class TerrainAwareRegionGenerator
         var h = field.Height;
         var changes = new List<(int Idx, int NewLabel)>();
 
-        for (var sy = 1; sy < h - 1; sy++)
+        for (var pass = 0; pass < 2; pass++)
         {
-            var rowOff = sy * w;
-            for (var sx = 1; sx < w - 1; sx++)
+            changes.Clear();
+            var candStats = new Dictionary<int, (int Count, float RiverPenSum, bool HasMajor)>(4);
+
+            for (var sy = 1; sy < h - 1; sy++)
             {
-                var idx = rowOff + sx;
-                var self = labels[idx];
-                if (self <= 0)
-                    continue;
-
-                var sameCount = 0;
-                var candidate = -1;
-                var candidateCount = 0;
-                var crossesRiver = false;
-
-                foreach (var (dx, dy) in Offsets4)
+                var rowOff = sy * w;
+                for (var sx = 1; sx < w - 1; sx++)
                 {
-                    var nLabel = labels[(sy + dy) * w + (sx + dx)];
-                    if (nLabel == self)
-                    {
-                        sameCount++;
-                        continue;
-                    }
-
-                    if (nLabel <= 0)
+                    var idx = rowOff + sx;
+                    var self = labels[idx];
+                    if (self <= 0)
                         continue;
 
-                    if (guidance.RiverWeight > 0 && field.GetEdgeRiverPenalty(sx, sy, dx, dy) > 0f)
+                    var sameCount = 0;
+                    var selfRiverPenSum = 0f;
+                    candStats.Clear();
+
+                    foreach (var (dx, dy) in Offsets4)
                     {
-                        crossesRiver = true;
-                        continue;
+                        var nLabel = labels[(sy + dy) * w + (sx + dx)];
+                        var riverPen = guidance.RiverWeight > 0 ? field.GetEdgeRiverPenalty(sx, sy, dx, dy) : 0f;
+                        if (nLabel == self)
+                        {
+                            sameCount++;
+                            selfRiverPenSum += riverPen;
+                            continue;
+                        }
+
+                        if (nLabel <= 0)
+                            continue;
+
+                        var isMajor = guidance.RiverWeight > 0 && field.IsEdgeMajorRiver(sx, sy, dx, dy);
+                        if (candStats.TryGetValue(nLabel, out var prev))
+                            candStats[nLabel] = (prev.Count + 1, prev.RiverPenSum + riverPen, prev.HasMajor || isMajor);
+                        else
+                            candStats[nLabel] = (1, riverPen, isMajor);
                     }
 
-                    if (candidate < 0)
+                    if (sameCount > 1 || candStats.Count == 0)
+                        continue;
+
+                    var bestCand = -1;
+                    var bestCount = 0;
+                    var bestRiverPenSum = float.PositiveInfinity;
+                    var bestHasMajor = true;
+
+                    foreach (var (cand, stat) in candStats)
                     {
-                        candidate = nLabel;
-                        candidateCount = 1;
+                        if (stat.Count > bestCount ||
+                            (stat.Count == bestCount && stat.RiverPenSum < bestRiverPenSum - 1e-6f) ||
+                            (stat.Count == bestCount && Math.Abs(stat.RiverPenSum - bestRiverPenSum) <= 1e-6f && (bestCand < 0 || cand < bestCand)))
+                        {
+                            bestCand = cand;
+                            bestCount = stat.Count;
+                            bestRiverPenSum = stat.RiverPenSum;
+                            bestHasMajor = stat.HasMajor;
+                        }
                     }
-                    else if (candidate == nLabel)
-                    {
-                        candidateCount++;
-                    }
+
+                    if (bestCand <= 0 || bestCount < 3)
+                        continue;
+
+                    // Allow removing 1-cell spikes when:
+                    // 1) no river lies between the spike and the surrounding neighbor;
+                    // 2) the spike is actually separated from its own region by a stronger river barrier (1-pixel river orphan);
+                    // 3) only a minor tributary separates the 1-cell spike from a 3-side surrounding neighbor.
+                    var selfAvgPen = sameCount > 0 ? selfRiverPenSum / sameCount : 0f;
+                    var candAvgPen = bestRiverPenSum / bestCount;
+                    if (bestRiverPenSum <= 1e-6f || selfAvgPen > candAvgPen + 1e-6f || !bestHasMajor)
+                        changes.Add((idx, bestCand));
                 }
-
-                if (!crossesRiver && sameCount <= 1 && candidate > 0 && candidateCount >= 3)
-                    changes.Add((idx, candidate));
             }
-        }
 
-        foreach (var (idx, newLabel) in changes)
-            labels[idx] = newLabel;
+            if (changes.Count == 0)
+                break;
+
+            foreach (var (idx, newLabel) in changes)
+                labels[idx] = newLabel;
+        }
     }
 
     private static int[] DilateLabelsToCollar(RegionTerrainField field, int[] labels)
@@ -863,63 +1324,485 @@ internal sealed class TerrainAwareRegionGenerator
         return dilated;
     }
 
-    private static Coordinate[]? TrySnapArcToRiver(
+    private readonly record struct ArcSegmentRun(int StartVertex, int EndVertex, int RiverId);
+
+    private static SharedArcGridPolygonizer.ArcGeometryPlan?[] BuildRiverAwareArcPlans(
         RegionTerrainField field,
-        SharedArcGridPolygonizer.TracedArc arc,
-        Coordinate[] rawCoords)
+        int[] dilatedLabels,
+        IReadOnlyList<SharedArcGridPolygonizer.TracedArc> arcs,
+        double originXMapUnits,
+        double originYMapUnits,
+        double unitsPerCell,
+        int internalSmoothingIterations,
+        double internalTolerance)
     {
-        var gv = arc.GridVertices;
-        if (gv.Count < 4 || rawCoords.Length < 3)
-            return null;
+        var plans = new SharedArcGridPolygonizer.ArcGeometryPlan?[arcs.Count];
+        var edgeRiverIdsByArc = new int[arcs.Count][];
 
-        var totalEdges = gv.Count - 1;
-        var riverCounts = new Dictionary<int, int>();
-
-        for (var i = 0; i < totalEdges; i++)
+        // 1. Classify every grid edge of every interior open arc as river-following or land,
+        //    bridging 1-2-edge diagonal stair steps that trace the same river polyline.
+        for (var i = 0; i < arcs.Count; i++)
         {
-            var a = gv[i];
-            var b = gv[i + 1];
-            int riverId;
-            if (b.X == a.X + 1)
-                riverId = field.GetEdgeRiverId(a.X, a.Y - 1, 0, 1);
-            else if (b.X == a.X - 1)
-                riverId = field.GetEdgeRiverId(b.X, a.Y - 1, 0, 1);
-            else if (b.Y == a.Y + 1)
-                riverId = field.GetEdgeRiverId(a.X - 1, a.Y, 1, 0);
-            else if (b.Y == a.Y - 1)
-                riverId = field.GetEdgeRiverId(a.X - 1, b.Y, 1, 0);
-            else
+            var arc = arcs[i];
+            if (arc.RightLabel <= 0 || arc.LeftLabel <= 0 || arc.IsClosedLoop || arc.GridVertices.Count < 2)
                 continue;
 
-            if (riverId > 0)
-                riverCounts[riverId] = riverCounts.TryGetValue(riverId, out var c) ? c + 1 : 1;
+            edgeRiverIdsByArc[i] = ClassifyArcRiverEdges(field, arc.GridVertices, originXMapUnits, originYMapUnits, unitsPerCell);
         }
 
-        if (riverCounts.Count == 0)
-            return null;
+        // 2. Consistently snap interior triple-junction vertices touching a river onto that river's polyline
+        //    so adjacent river-locked arcs meet seamlessly on the channel without kinks back to grid corners.
+        var snappedJunctions = ComputeRiverSnappedJunctions(
+            field,
+            dilatedLabels,
+            arcs,
+            edgeRiverIdsByArc,
+            originXMapUnits,
+            originYMapUnits,
+            unitsPerCell);
 
-        var dominantRiverId = -1;
-        var dominantCount = 0;
-        foreach (var (rid, c) in riverCounts)
+        // 3. Build per-arc plans: river sub-runs are locked directly to RiverSegment.Polyline (never Chaikin-smoothed),
+        //    while land sub-runs between pinned junctions and river anchor points receive BoundarySmoothingIterations.
+        for (var i = 0; i < arcs.Count; i++)
         {
-            if (c > dominantCount || (c == dominantCount && (dominantRiverId < 0 || rid < dominantRiverId)))
+            var arc = arcs[i];
+            if (arc.RightLabel <= 0 || arc.LeftLabel <= 0 || arc.IsClosedLoop || arc.GridVertices.Count < 2)
+                continue;
+
+            var gridCoords = SharedArcGridPolygonizer.GridVerticesToCoordinates(arc.GridVertices, originXMapUnits, originYMapUnits, unitsPerCell);
+            var startSnapped = snappedJunctions.TryGetValue(arc.GridVertices[0], out var sPos);
+            var endSnapped = snappedJunctions.TryGetValue(arc.GridVertices[^1], out var ePos);
+            if (startSnapped)
+                gridCoords[0] = sPos!.Copy();
+            if (endSnapped)
+                gridCoords[^1] = ePos!.Copy();
+
+            var edgeRivers = edgeRiverIdsByArc[i];
+            var runs = BuildArcRuns(edgeRivers);
+            var hasRiverRun = runs.Any(r => r.RiverId > 0);
+
+            if (!hasRiverRun)
             {
-                dominantRiverId = rid;
-                dominantCount = c;
+                if (!startSnapped && !endSnapped)
+                    continue;
+
+                plans[i] = new SharedArcGridPolygonizer.ArcGeometryPlan
+                {
+                    IsRiverLocked = false,
+                    RiverPreservingLevelCount = 0,
+                    Levels = SharedArcGridPolygonizer.BuildStandardInteriorLevels(gridCoords, internalSmoothingIterations, internalTolerance)
+                };
+                continue;
+            }
+
+            plans[i] = BuildSegmentedRiverArcPlan(
+                field,
+                gridCoords,
+                runs,
+                unitsPerCell,
+                internalSmoothingIterations,
+                internalTolerance);
+        }
+
+        return plans;
+    }
+
+    private static int[] ClassifyArcRiverEdges(
+        RegionTerrainField field,
+        List<SharedArcGridPolygonizer.GridVertex> gv,
+        double originXMapUnits,
+        double originYMapUnits,
+        double unitsPerCell)
+    {
+        var totalEdges = gv.Count - 1;
+        var edgeRivers = new int[totalEdges];
+        for (var e = 0; e < totalEdges; e++)
+            edgeRivers[e] = GetGridEdgeRiverId(field, gv[e], gv[e + 1]);
+
+        // Bridge 1- or 2-edge diagonal stair steps whose vertices lie right alongside the same river polyline.
+        var maxBridgeDist = unitsPerCell * 0.95;
+        for (var pass = 0; pass < 2; pass++)
+        {
+            for (var e = 0; e < totalEdges; e++)
+            {
+                if (edgeRivers[e] > 0)
+                    continue;
+
+                var leftId = e > 0 ? edgeRivers[e - 1] : 0;
+                var rightId = e + 1 < totalEdges ? edgeRivers[e + 1] : 0;
+                var candId = 0;
+                if (leftId > 0 && leftId == rightId)
+                {
+                    candId = leftId;
+                }
+                else if (leftId > 0 && rightId == 0 && e + 2 < totalEdges && edgeRivers[e + 2] == leftId)
+                {
+                    candId = leftId;
+                }
+                else if (leftId > 0 || rightId > 0)
+                {
+                    candId = leftId > 0 ? leftId : rightId;
+                }
+
+                if (candId <= 0 || !field.RiverPolylinesMapUnits.TryGetValue(candId, out var riverCoords) || riverCoords.Length < 2)
+                    continue;
+
+                var midX = originXMapUnits + 0.5 * (gv[e].X + gv[e + 1].X) * unitsPerCell;
+                var midY = originYMapUnits + 0.5 * (gv[e].Y + gv[e + 1].Y) * unitsPerCell;
+                var proj = ProjectOntoPolyline(riverCoords, new Coordinate(midX, midY));
+                if (proj.Distance <= maxBridgeDist)
+                    edgeRivers[e] = candId;
             }
         }
 
-        if (dominantCount < totalEdges * 0.55 || !field.RiverPolylinesMapUnits.TryGetValue(dominantRiverId, out var riverCoords))
-            return null;
-        if (riverCoords.Length < 2)
+        // Remove isolated 1-edge accidental river crossings that do not run along a river.
+        for (var e = 0; e < totalEdges; e++)
+        {
+            if (edgeRivers[e] <= 0)
+                continue;
+            var prev = e > 0 ? edgeRivers[e - 1] : 0;
+            var next = e + 1 < totalEdges ? edgeRivers[e + 1] : 0;
+            if (prev == 0 && next == 0)
+                edgeRivers[e] = 0;
+        }
+
+        return edgeRivers;
+    }
+
+    private static int GetGridEdgeRiverId(
+        RegionTerrainField field,
+        SharedArcGridPolygonizer.GridVertex a,
+        SharedArcGridPolygonizer.GridVertex b)
+    {
+        if (b.X == a.X + 1)
+            return field.GetEdgeRiverId(a.X, a.Y - 1, 0, 1);
+        if (b.X == a.X - 1)
+            return field.GetEdgeRiverId(b.X, a.Y - 1, 0, 1);
+        if (b.Y == a.Y + 1)
+            return field.GetEdgeRiverId(a.X - 1, a.Y, 1, 0);
+        if (b.Y == a.Y - 1)
+            return field.GetEdgeRiverId(a.X - 1, b.Y, 1, 0);
+        return 0;
+    }
+
+    private static Dictionary<SharedArcGridPolygonizer.GridVertex, Coordinate> ComputeRiverSnappedJunctions(
+        RegionTerrainField field,
+        int[] dilatedLabels,
+        IReadOnlyList<SharedArcGridPolygonizer.TracedArc> arcs,
+        int[][] edgeRiverIdsByArc,
+        double originXMapUnits,
+        double originYMapUnits,
+        double unitsPerCell)
+    {
+        var w = field.Width;
+        var h = field.Height;
+        var candidateRiversByJunction = new Dictionary<SharedArcGridPolygonizer.GridVertex, HashSet<int>>();
+        var minIncidentArcLen = new Dictionary<SharedArcGridPolygonizer.GridVertex, int>();
+
+        void RecordEndpoint(SharedArcGridPolygonizer.GridVertex v, int edgeRiverId, int arcEdgeCount)
+        {
+            if (!minIncidentArcLen.TryGetValue(v, out var prevLen) || arcEdgeCount < prevLen)
+                minIncidentArcLen[v] = arcEdgeCount;
+
+            if (edgeRiverId <= 0)
+                return;
+
+            if (!candidateRiversByJunction.TryGetValue(v, out var set))
+            {
+                set = [];
+                candidateRiversByJunction[v] = set;
+            }
+
+            set.Add(edgeRiverId);
+        }
+
+        for (var i = 0; i < arcs.Count; i++)
+        {
+            var arc = arcs[i];
+            if (arc.IsClosedLoop || arc.GridVertices.Count < 2)
+                continue;
+
+            var edgeCount = arc.GridVertices.Count - 1;
+            var edgeRivers = edgeRiverIdsByArc[i];
+            var startRiver = edgeRivers is not null && edgeRivers.Length > 0 ? edgeRivers[0] : 0;
+            var endRiver = edgeRivers is not null && edgeRivers.Length > 0 ? edgeRivers[^1] : 0;
+
+            RecordEndpoint(arc.GridVertices[0], startRiver, edgeCount);
+            RecordEndpoint(arc.GridVertices[^1], endRiver, edgeCount);
+        }
+
+        var snapped = new Dictionary<SharedArcGridPolygonizer.GridVertex, Coordinate>();
+        var maxSnapShift = unitsPerCell * 0.50;
+
+        foreach (var (v, riverSet) in candidateRiversByJunction)
+        {
+            // Keep collar/outer-border junctions untouched and avoid shifting junctions on 1-2 cell tight bottlenecks.
+            if (v.X <= 0 || v.X >= w || v.Y <= 0 || v.Y >= h)
+                continue;
+            if (minIncidentArcLen.TryGetValue(v, out var minLen) && minLen < 3)
+                continue;
+
+            var tl = dilatedLabels[(v.Y - 1) * w + (v.X - 1)];
+            var tr = dilatedLabels[(v.Y - 1) * w + v.X];
+            var bl = dilatedLabels[v.Y * w + (v.X - 1)];
+            var br = dilatedLabels[v.Y * w + v.X];
+            if (tl <= 0 || tr <= 0 || bl <= 0 || br <= 0)
+                continue;
+
+            // Choose the highest-hierarchy incident river (major first, then highest Strahler order, then lowest id).
+            var bestRiverId = -1;
+            var bestIsMajor = false;
+            var bestOrder = -1;
+            foreach (var rid in riverSet)
+            {
+                var (isMajor, order) = field.RiverMetadata.TryGetValue(rid, out var meta) ? meta : (false, 1);
+                if (bestRiverId < 0 ||
+                    (isMajor && !bestIsMajor) ||
+                    (isMajor == bestIsMajor && order > bestOrder) ||
+                    (isMajor == bestIsMajor && order == bestOrder && rid < bestRiverId))
+                {
+                    bestRiverId = rid;
+                    bestIsMajor = isMajor;
+                    bestOrder = order;
+                }
+            }
+
+            if (bestRiverId <= 0 || !field.RiverPolylinesMapUnits.TryGetValue(bestRiverId, out var riverCoords) || riverCoords.Length < 2)
+                continue;
+
+            var gridPt = new Coordinate(originXMapUnits + v.X * unitsPerCell, originYMapUnits + v.Y * unitsPerCell);
+            var proj = ProjectOntoPolyline(riverCoords, gridPt);
+            if (proj.Distance <= maxSnapShift)
+                snapped[v] = proj.Point;
+        }
+
+        return snapped;
+    }
+
+    private static List<ArcSegmentRun> BuildArcRuns(int[] edgeRivers)
+    {
+        var runs = new List<ArcSegmentRun>();
+        if (edgeRivers.Length == 0)
+            return runs;
+
+        var start = 0;
+        var currentRiver = edgeRivers[0];
+        for (var e = 1; e < edgeRivers.Length; e++)
+        {
+            if (edgeRivers[e] == currentRiver)
+                continue;
+
+            runs.Add(new ArcSegmentRun(start, e, currentRiver));
+            start = e;
+            currentRiver = edgeRivers[e];
+        }
+
+        runs.Add(new ArcSegmentRun(start, edgeRivers.Length, currentRiver));
+        return runs;
+    }
+
+    private static SharedArcGridPolygonizer.ArcGeometryPlan BuildSegmentedRiverArcPlan(
+        RegionTerrainField field,
+        Coordinate[] gridCoords,
+        List<ArcSegmentRun> runs,
+        double unitsPerCell,
+        int internalSmoothingIterations,
+        double internalTolerance)
+    {
+        // Compute anchor points at internal land <-> river or river <-> river transitions.
+        var anchors = new Coordinate[runs.Count + 1];
+        anchors[0] = gridCoords[0].Copy();
+        anchors[runs.Count] = gridCoords[^1].Copy();
+
+        var maxInternalAnchorSnap = unitsPerCell * 1.25;
+        for (var r = 1; r < runs.Count; r++)
+        {
+            var vIdx = runs[r].StartVertex;
+            var basePt = gridCoords[vIdx];
+            var prevRiver = runs[r - 1].RiverId;
+            var nextRiver = runs[r].RiverId;
+            var targetRiver = PickPreferredRiver(field, prevRiver, nextRiver);
+
+            if (targetRiver > 0 && field.RiverPolylinesMapUnits.TryGetValue(targetRiver, out var riverCoords) && riverCoords.Length >= 2)
+            {
+                var proj = ProjectOntoPolyline(riverCoords, basePt);
+                anchors[r] = proj.Distance <= maxInternalAnchorSnap ? proj.Point.Copy() : basePt.Copy();
+            }
+            else
+            {
+                anchors[r] = basePt.Copy();
+            }
+        }
+
+        // Extract exact river-locked coordinates for each river run (never Chaikin-smoothed).
+        var riverRunCoords = new Coordinate[runs.Count][];
+        var anyRiverLocked = false;
+        var hasLandRuns = false;
+
+        for (var r = 0; r < runs.Count; r++)
+        {
+            var run = runs[r];
+            if (run.RiverId <= 0)
+            {
+                hasLandRuns = true;
+                continue;
+            }
+
+            var snapped = TryExtractRiverRunCoords(field, run.RiverId, gridCoords, run.StartVertex, run.EndVertex, anchors[r], anchors[r + 1], unitsPerCell);
+            if (snapped is { Length: >= 2 })
+            {
+                riverRunCoords[r] = snapped;
+                anyRiverLocked = true;
+            }
+            else
+            {
+                hasLandRuns = true;
+            }
+        }
+
+        var fallbackLevels = SharedArcGridPolygonizer.BuildStandardInteriorLevels(gridCoords, internalSmoothingIterations, internalTolerance);
+        if (!anyRiverLocked)
+        {
+            return new SharedArcGridPolygonizer.ArcGeometryPlan
+            {
+                IsRiverLocked = false,
+                RiverPreservingLevelCount = 0,
+                Levels = fallbackLevels
+            };
+        }
+
+        Coordinate[] ComposeArcWithLandMode(int landMode)
+        {
+            var combined = new List<Coordinate>(gridCoords.Length * 2);
+            for (var r = 0; r < runs.Count; r++)
+            {
+                Coordinate[] piece;
+                if (riverRunCoords[r] is { Length: >= 2 } locked)
+                {
+                    // River-locked sub-arc: preserve RiverMeanderSimulator curve directly without Chaikin smoothing.
+                    piece = locked;
+                }
+                else
+                {
+                    var run = runs[r];
+                    var subGrid = ExtractSubGridCoords(gridCoords, run.StartVertex, run.EndVertex, anchors[r], anchors[r + 1]);
+                    piece = landMode switch
+                    {
+                        0 when internalSmoothingIterations > 0 && subGrid.Length >= 3 =>
+                            SharedArcGridPolygonizer.SimplifyPinnedPolyline(
+                                SharedArcGridPolygonizer.ChaikinSmoothPinned(subGrid, internalSmoothingIterations),
+                                internalTolerance),
+                        1 when subGrid.Length >= 3 =>
+                            SharedArcGridPolygonizer.SimplifyPinnedPolyline(
+                                SharedArcGridPolygonizer.LaplacianSmoothPinned(subGrid, iterations: 2, alpha: 0.35),
+                                internalTolerance * 0.5),
+                        2 when subGrid.Length >= 3 =>
+                            SharedArcGridPolygonizer.SimplifyPinnedPolyline(
+                                SharedArcGridPolygonizer.LaplacianSmoothPinned(subGrid, iterations: 1, alpha: 0.20),
+                                internalTolerance * 0.25),
+                        _ => SharedArcGridPolygonizer.CollapseCollinearCoordinates(subGrid)
+                    };
+                }
+
+                var startK = combined.Count == 0 ? 0 : 1;
+                for (var k = startK; k < piece.Length; k++)
+                {
+                    if (combined.Count == 0 || !combined[^1].Equals2D(piece[k], 1e-7))
+                        combined.Add(piece[k].Copy());
+                }
+            }
+
+            if (combined.Count < 2)
+                return [gridCoords[0].Copy(), gridCoords[^1].Copy()];
+            if (!combined[^1].Equals2D(gridCoords[^1], 1e-7))
+                combined.Add(gridCoords[^1].Copy());
+            return combined.ToArray();
+        }
+
+        var levels = new List<Coordinate[]>(7);
+        int riverPreservingCount;
+        if (hasLandRuns && internalSmoothingIterations > 0)
+        {
+            levels.Add(ComposeArcWithLandMode(0));
+            levels.Add(ComposeArcWithLandMode(1));
+            levels.Add(ComposeArcWithLandMode(2));
+            levels.Add(ComposeArcWithLandMode(3));
+            riverPreservingCount = 4;
+        }
+        else
+        {
+            levels.Add(ComposeArcWithLandMode(3));
+            riverPreservingCount = 1;
+        }
+
+        // Last-resort fallbacks if the river-locked geometry itself causes a local topological conflict:
+        // prefer gentle Laplacian over a 90-degree staircase, falling back to raw grid only if strictly necessary.
+        if (gridCoords.Length >= 3)
+        {
+            levels.Add(SharedArcGridPolygonizer.SimplifyPinnedPolyline(
+                SharedArcGridPolygonizer.LaplacianSmoothPinned(gridCoords, iterations: 2, alpha: 0.35),
+                internalTolerance * 0.5));
+            levels.Add(SharedArcGridPolygonizer.SimplifyPinnedPolyline(
+                SharedArcGridPolygonizer.LaplacianSmoothPinned(gridCoords, iterations: 1, alpha: 0.20),
+                internalTolerance * 0.25));
+        }
+
+        levels.Add(SharedArcGridPolygonizer.CollapseCollinearCoordinates(gridCoords));
+
+        return new SharedArcGridPolygonizer.ArcGeometryPlan
+        {
+            IsRiverLocked = true,
+            RiverPreservingLevelCount = riverPreservingCount,
+            Levels = levels.ToArray()
+        };
+    }
+
+    private static int PickPreferredRiver(RegionTerrainField field, int riverA, int riverB)
+    {
+        if (riverA <= 0) return riverB;
+        if (riverB <= 0) return riverA;
+
+        var metaA = field.RiverMetadata.TryGetValue(riverA, out var a) ? a : (IsMajor: false, Order: 1);
+        var metaB = field.RiverMetadata.TryGetValue(riverB, out var b) ? b : (IsMajor: false, Order: 1);
+        if (metaA.IsMajor != metaB.IsMajor)
+            return metaA.IsMajor ? riverA : riverB;
+        if (metaA.Order != metaB.Order)
+            return metaA.Order > metaB.Order ? riverA : riverB;
+        return Math.Min(riverA, riverB);
+    }
+
+    private static Coordinate[] ExtractSubGridCoords(
+        Coordinate[] gridCoords,
+        int startVertex,
+        int endVertex,
+        Coordinate startAnchor,
+        Coordinate endAnchor)
+    {
+        var count = endVertex - startVertex + 1;
+        var sub = new Coordinate[count];
+        for (var i = 0; i < count; i++)
+            sub[i] = gridCoords[startVertex + i].Copy();
+        sub[0] = startAnchor.Copy();
+        sub[^1] = endAnchor.Copy();
+        return sub;
+    }
+
+    private static Coordinate[]? TryExtractRiverRunCoords(
+        RegionTerrainField field,
+        int riverId,
+        Coordinate[] gridCoords,
+        int startVertex,
+        int endVertex,
+        Coordinate startAnchor,
+        Coordinate endAnchor,
+        double unitsPerCell)
+    {
+        if (!field.RiverPolylinesMapUnits.TryGetValue(riverId, out var riverCoords) || riverCoords.Length < 2)
             return null;
 
-        var startPt = rawCoords[0];
-        var endPt = rawCoords[^1];
-        var maxSnapDist = field.SubUnitsPerCell * 1.75;
-
-        var startProj = ProjectOntoPolyline(riverCoords, startPt);
-        var endProj = ProjectOntoPolyline(riverCoords, endPt);
+        var maxSnapDist = unitsPerCell * 1.65;
+        var startProj = ProjectOntoPolyline(riverCoords, startAnchor);
+        var endProj = ProjectOntoPolyline(riverCoords, endAnchor);
         if (startProj.Distance > maxSnapDist || endProj.Distance > maxSnapDist)
             return null;
 
@@ -927,35 +1810,47 @@ internal sealed class TerrainAwareRegionGenerator
         if (extracted.Count < 2)
             return null;
 
-        var result = new List<Coordinate>(extracted.Count + 2) { startPt.Copy() };
-        var arcEnv = new Envelope();
-        foreach (var c in rawCoords)
-            arcEnv.ExpandToInclude(c);
-        arcEnv.ExpandBy(field.SubUnitsPerCell * 1.75);
+        var runEnv = new Envelope();
+        runEnv.ExpandToInclude(startAnchor);
+        runEnv.ExpandToInclude(endAnchor);
+        for (var v = startVertex; v <= endVertex; v++)
+            runEnv.ExpandToInclude(gridCoords[v]);
+        runEnv.ExpandBy(unitsPerCell * 1.75);
+
+        var result = new List<Coordinate>(extracted.Count + 2) { startAnchor.Copy() };
+        var endpointSkipDist = unitsPerCell * 0.08;
 
         for (var i = 0; i < extracted.Count; i++)
         {
             var pt = extracted[i];
-            if (!arcEnv.Contains(pt))
+            if (!runEnv.Contains(pt))
                 return null;
-            if (pt.Distance(startPt) <= field.SubUnitsPerCell * 0.15 || pt.Distance(endPt) <= field.SubUnitsPerCell * 0.15)
+            if (pt.Distance(startAnchor) <= endpointSkipDist || pt.Distance(endAnchor) <= endpointSkipDist)
                 continue;
             if (result[^1].Distance(pt) > 1e-6)
                 result.Add(pt.Copy());
         }
 
-        if (result[^1].Distance(endPt) > 1e-6)
-            result.Add(endPt.Copy());
+        if (result[^1].Distance(endAnchor) > 1e-6)
+            result.Add(endAnchor.Copy());
 
         if (result.Count < 2)
             return null;
 
-        var rawLen = PolylineLength(rawCoords);
+        var rawLen = 0.0;
+        for (var v = startVertex; v < endVertex; v++)
+            rawLen += gridCoords[v].Distance(gridCoords[v + 1]);
+
         var snappedLen = PolylineLength(result);
-        if (snappedLen > Math.Max(rawLen * 2.1, rawLen + field.SubUnitsPerCell * 3.0))
+        if (snappedLen > Math.Max(rawLen * 2.25, rawLen + unitsPerCell * 3.0))
             return null;
 
-        return SharedArcGridPolygonizer.SimplifyPinnedPolyline(result.ToArray(), field.SubUnitsPerCell * 0.12);
+        // Preserve RiverMeanderSimulator curves faithfully: only remove near-collinear micro-jitter, never Chaikin-smooth.
+        var simplified = SharedArcGridPolygonizer.SimplifyPinnedPolyline(result.ToArray(), unitsPerCell * 0.02);
+        if (SharedArcGridPolygonizer.HasSelfIntersection(simplified))
+            return null;
+
+        return simplified;
     }
 
     private readonly record struct PolylineProjection(int SegmentIndex, double T, Coordinate Point, double Distance, double AlongLength);
@@ -1039,11 +1934,11 @@ internal sealed class TerrainAwareRegionGenerator
             Geometry clipped;
             try
             {
-                clipped = geom.Intersection(landmass);
+                clipped = GeometryOverlayOps.RobustIntersection(geom, landmass);
             }
             catch (TopologyException)
             {
-                clipped = geom.Buffer(0).Intersection(landmass);
+                clipped = GeometryOverlayOps.RobustIntersection(geom.Buffer(0), landmass);
             }
 
             if (clipped.IsEmpty)
@@ -1102,7 +1997,7 @@ internal sealed class TerrainAwareRegionGenerator
 
                     try
                     {
-                        var sharedLen = fragment.Boundary.Intersection(candidatePoly.Boundary).Length;
+                        var sharedLen = GeometryOverlayOps.RobustIntersection(fragment.Boundary, candidatePoly.Boundary).Length;
                         if (sharedLen > bestSharedLen || (Math.Abs(sharedLen - bestSharedLen) <= 1e-12 && bestTarget > 0 && candidateLabel < bestTarget))
                         {
                             bestSharedLen = sharedLen;
@@ -1117,7 +2012,7 @@ internal sealed class TerrainAwareRegionGenerator
 
                 if (bestTarget > 0 && primaryByLabel.TryGetValue(bestTarget, out var targetPoly))
                 {
-                    var merged = targetPoly.Union(fragment);
+                    var merged = GeometryOverlayOps.RobustUnion(targetPoly, fragment);
                     if (merged is Polygon mergedPoly && mergedPoly.IsValid)
                     {
                         primaryByLabel[bestTarget] = mergedPoly;

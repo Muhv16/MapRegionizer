@@ -292,6 +292,306 @@ public sealed class TerrainAwareRegionGenerationTests
         Assert.Equal(mask.LandPoints.Count, assignedLand);
     }
 
+    [Fact]
+    public void SnapBordersToRiversOnSimplifiedDiagonalCoastlineSatisfiesContractDeterministically()
+    {
+        // Slanted coastline with SimplifyTolerance = 1.0 so river-snapped and smoothed borders meet
+        // diagonal coastline segments at repeating-decimal coordinates.
+        const int width = 72;
+        const int height = 56;
+        var land = new HashSet<GridPoint>();
+        for (var y = 4; y < height - 4; y++)
+        {
+            var leftCoast = 6 + (int)Math.Floor((y - 4) * (11.0 / 48.0));
+            var rightCoast = width - 6 - (int)Math.Floor((y - 4) * (13.0 / 48.0));
+            for (var x = leftCoast; x <= rightCoast; x++)
+                land.Add(new GridPoint(x, y));
+        }
+
+        var mask = new MapMask(width, height, land);
+        var (elevation, hydrology, _) = CreateSyntheticRiverAndMountainTerrain(width, height, riverX: 28.37, mountainStartX: 44);
+
+        var options = new MapGenerationOptions
+        {
+            Spatial = new MapSpatialOptions
+            {
+                WorldModel = WorldModelDescriptor.SphericalKilometers(6371.0),
+                Coverage = MapCoverage.Regional(new LongitudeInterval(10.0, 5.0), 42.0, 45.0),
+                GridMapping = GridMappingKind.Equirectangular,
+                Topology = GridTopologyKind.OpenRectangular,
+                UnitsPerCell = 1.0,
+                LegacyCompatibility = LegacyCompatibilityProfile.None
+            },
+            Seed = 18907,
+            ShapeExtraction = new ShapeExtractionOptions { SimplifyTolerance = 1.0 },
+            Regions = new RegionGenerationOptions
+            {
+                TargetDiameterKm = 45.0,
+                MinAreaRatio = 0.65,
+                MaxAreaRatio = 1.85,
+                TerrainGuidance = new RegionTerrainGuidanceOptions
+                {
+                    Enabled = true,
+                    SnapBordersToRivers = true,
+                    RiverWeight = 1.5,
+                    MountainTransitionWeight = 1.0,
+                    RelaxationIterations = 1,
+                    BoundarySmoothingIterations = 2
+                }
+            },
+            Boundaries = new BoundaryDistortionOptions
+            {
+                Enabled = true,
+                PreserveTerrainAlignedBorders = true
+            }
+        };
+
+        var first = RunWithSyntheticTerrain(mask, options, elevation, hydrology);
+        var second = RunWithSyntheticTerrain(mask, options, elevation, hydrology);
+
+        Assert.Equal(Signature(first), Signature(second));
+        Assert.True(first.Count >= 12);
+        foreach (var coordinate in first.SelectMany(region => region.Shape.Coordinates))
+        {
+            Assert.Equal(RegionGeometryPrecision.Canonicalize(coordinate.X), coordinate.X);
+            Assert.Equal(RegionGeometryPrecision.Canonicalize(coordinate.Y), coordinate.Y);
+        }
+    }
+
+    [Fact]
+    public void MeanderingRiverLockedArcsStayOnPolylineUnderHighChaikinSmoothing()
+    {
+        const int width = 80;
+        const int height = 60;
+        var mask = CreateRegionalMask(width, height, margin: 4);
+        var (elevation, hydrology, riverPolyline) = CreateSyntheticMeanderingRiverTerrain(width, height, riverX: 38.5, amplitude: 2.8);
+
+        var snappedOptions = CreateRegionalOptions(targetDiameterKm: 70.0, terrainEnabled: true, seed: 4242);
+        snappedOptions = new MapGenerationOptions
+        {
+            Spatial = snappedOptions.Spatial,
+            Seed = snappedOptions.Seed,
+            ShapeExtraction = snappedOptions.ShapeExtraction,
+            Boundaries = snappedOptions.Boundaries,
+            Regions = new RegionGenerationOptions
+            {
+                TargetDiameterKm = snappedOptions.Regions.TargetDiameterKm,
+                PointsMultiplier = snappedOptions.Regions.PointsMultiplier,
+                MinAreaRatio = snappedOptions.Regions.MinAreaRatio,
+                MaxAreaRatio = snappedOptions.Regions.MaxAreaRatio,
+                TerrainGuidance = new RegionTerrainGuidanceOptions
+                {
+                    Enabled = true,
+                    RiverWeight = 1.8,
+                    SnapBordersToRivers = true,
+                    MountainTransitionWeight = 0.0,
+                    RidgeWeight = 0.0,
+                    WatershedWeight = 0.0,
+                    OrganicNoiseStrength = 0.15,
+                    RelaxationIterations = 1,
+                    BoundarySmoothingIterations = 4
+                }
+            }
+        };
+
+        var unsnappedOptions = new MapGenerationOptions
+        {
+            Spatial = snappedOptions.Spatial,
+            Seed = snappedOptions.Seed,
+            ShapeExtraction = snappedOptions.ShapeExtraction,
+            Boundaries = snappedOptions.Boundaries,
+            Regions = new RegionGenerationOptions
+            {
+                TargetDiameterKm = snappedOptions.Regions.TargetDiameterKm,
+                PointsMultiplier = snappedOptions.Regions.PointsMultiplier,
+                MinAreaRatio = snappedOptions.Regions.MinAreaRatio,
+                MaxAreaRatio = snappedOptions.Regions.MaxAreaRatio,
+                TerrainGuidance = new RegionTerrainGuidanceOptions
+                {
+                    Enabled = true,
+                    RiverWeight = 1.8,
+                    SnapBordersToRivers = false,
+                    MountainTransitionWeight = 0.0,
+                    RidgeWeight = 0.0,
+                    WatershedWeight = 0.0,
+                    OrganicNoiseStrength = 0.15,
+                    RelaxationIterations = 1,
+                    BoundarySmoothingIterations = 4
+                }
+            }
+        };
+
+        var snappedRegions = RunWithSyntheticTerrain(mask, snappedOptions, elevation, hydrology);
+        var unsnappedRegions = RunWithSyntheticTerrain(mask, unsnappedOptions, elevation, hydrology);
+
+        // River-locked sub-arcs must follow the meander polyline tightly (within 0.2 cells),
+        // without Chaikin cutting corners inside meander bends.
+        var tightSnappedAlignment = MeasureRiverBoundaryAlignment(snappedRegions, riverPolyline, tolerance: 0.20);
+        var tightUnsnappedAlignment = MeasureRiverBoundaryAlignment(unsnappedRegions, riverPolyline, tolerance: 0.20);
+
+        Assert.True(tightSnappedAlignment >= 0.75,
+            $"Expected river-locked borders to follow >=75% of the meander polyline within 0.2 cells even at BoundarySmoothingIterations=4, got {tightSnappedAlignment:P1} (unsnapped Chaikin: {tightUnsnappedAlignment:P1}).");
+        Assert.True(tightSnappedAlignment > tightUnsnappedAlignment + 0.15,
+            $"Expected river-locked tight alignment ({tightSnappedAlignment:P1}) to significantly exceed Chaikin-only alignment ({tightUnsnappedAlignment:P1}).");
+    }
+
+    [Fact]
+    public void NarrowStripBetweenCloseRiversMergesAcrossMinorTributary()
+    {
+        const int width = 80;
+        const int height = 60;
+        var mask = CreateRegionalMask(width, height, margin: 4);
+        var (elevation, hydrology, majorPolyline) = CreateSyntheticCloseParallelRiversTerrain(
+            width,
+            height,
+            majorRiverX: 34.5,
+            minorTributaryX: 36.3);
+
+        var options = CreateRegionalOptions(targetDiameterKm: 70.0, terrainEnabled: true, seed: 31415);
+        var regions = RunWithSyntheticTerrain(mask, options, elevation, hydrology);
+
+        // No narrow 1-2 pixel sliver region should remain trapped between the two close rivers.
+        var trappedSlivers = regions.Where(r =>
+        {
+            var env = r.Shape.EnvelopeInternal;
+            return env.Width < 3.0 && env.MinX >= 32.0 && env.MaxX <= 39.0;
+        }).ToList();
+
+        Assert.Empty(trappedSlivers);
+
+        // The major river border itself must still be preserved.
+        var majorAlignment = MeasureRiverBoundaryAlignment(regions, majorPolyline, tolerance: 0.50);
+        Assert.True(majorAlignment >= 0.70,
+            $"Expected major river alignment >=70% after narrow-strip cleanup across minor tributary, got {majorAlignment:P1}.");
+    }
+
+    [Fact]
+    public void PerArcGraduatedFallbackPreservesRiverLockedAndNonConflictingArcs()
+    {
+        // Build a 3-region 24x24 raster:
+        // - Region 1 (top-left, diagonal stair boundary with Region 2 on the right, river-locked boundary with Region 3 below-left)
+        // - Region 2 (right half)
+        // - Region 3 (bottom-left)
+        const int width = 24;
+        const int height = 24;
+        var labels = new int[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                // Diagonal border separating region 2 on the right from regions 1 and 3 on the left.
+                if (x >= 10 + (y / 2))
+                    labels[y * width + x] = 2;
+                else if (y < 12)
+                    labels[y * width + x] = 1;
+                else
+                    labels[y * width + x] = 3;
+            }
+        }
+
+        Coordinate[]? expectedRiverLockedCoords = null;
+        Coordinate[]? rawDiagonalCoords = null;
+
+        var geometries = SharedArcGridPolygonizer.Polygonize(
+            width,
+            height,
+            labels,
+            originXMapUnits: 0.0,
+            originYMapUnits: 0.0,
+            unitsPerCell: 1.0,
+            internalSmoothingIterations: 2,
+            simplifyTolerance: 0.1,
+            GeometryFactory.Default,
+            customArcPlanner: (arcs, originX, originY, unitsPerCell, smoothIter, internalTol) =>
+            {
+                var plans = new SharedArcGridPolygonizer.ArcGeometryPlan?[arcs.Count];
+                for (var i = 0; i < arcs.Count; i++)
+                {
+                    var arc = arcs[i];
+                    var pairA = Math.Min(arc.RightLabel, arc.LeftLabel);
+                    var pairB = Math.Max(arc.RightLabel, arc.LeftLabel);
+                    var gridCoords = SharedArcGridPolygonizer.GridVerticesToCoordinates(arc.GridVertices, originX, originY, unitsPerCell);
+
+                    if (pairA == 1 && pairB == 3)
+                    {
+                        // River-locked arc between regions 1 and 3: smooth custom sine wave with no Chaikin distortion.
+                        var riverWave = new List<Coordinate>(gridCoords.Length);
+                        for (var k = 0; k < gridCoords.Length; k++)
+                        {
+                            var t = k / (double)(gridCoords.Length - 1);
+                            var waveY = k == 0 || k == gridCoords.Length - 1 ? gridCoords[k].Y : gridCoords[k].Y + 0.45 * Math.Sin(t * Math.PI * 2.0);
+                            riverWave.Add(new Coordinate(gridCoords[k].X, waveY));
+                        }
+
+                        expectedRiverLockedCoords = riverWave.ToArray();
+                        plans[i] = new SharedArcGridPolygonizer.ArcGeometryPlan
+                        {
+                            IsRiverLocked = true,
+                            RiverPreservingLevelCount = 1,
+                            Levels = [expectedRiverLockedCoords, SharedArcGridPolygonizer.CollapseCollinearCoordinates(gridCoords)]
+                        };
+                    }
+                    else if (pairA == 2 && pairB == 3)
+                    {
+                        // Inject a deliberate self-intersecting bow-tie on Level 0 only for the (2, 3) arc,
+                        // with gentle Laplacian smoothing on Level 1.
+                        var mid = gridCoords[gridCoords.Length / 2];
+                        var bowTie = new Coordinate[]
+                        {
+                            gridCoords[0].Copy(),
+                            new(mid.X + 2.0, mid.Y + 2.0),
+                            new(mid.X - 2.0, mid.Y + 2.0),
+                            new(mid.X + 2.0, mid.Y - 2.0),
+                            gridCoords[^1].Copy()
+                        };
+                        var lapFallback = SharedArcGridPolygonizer.LaplacianSmoothPinned(gridCoords, iterations: 2, alpha: 0.35);
+                        plans[i] = new SharedArcGridPolygonizer.ArcGeometryPlan
+                        {
+                            IsRiverLocked = false,
+                            RiverPreservingLevelCount = 0,
+                            Levels = [bowTie, lapFallback, SharedArcGridPolygonizer.CollapseCollinearCoordinates(gridCoords)]
+                        };
+                    }
+                    else if (pairA == 1 && pairB == 2)
+                    {
+                        rawDiagonalCoords = SharedArcGridPolygonizer.CollapseCollinearCoordinates(gridCoords);
+                    }
+                }
+
+                return plans;
+            });
+
+        Assert.Equal(3, geometries.Count);
+        Assert.All(geometries.Values, g => Assert.True(g.IsValid));
+        Assert.NotNull(expectedRiverLockedCoords);
+        Assert.NotNull(rawDiagonalCoords);
+
+        // 1. River-locked arc between 1 and 3 must remain completely intact (not degraded by the conflict on arc 2-3).
+        var boundary1 = geometries[1].Boundary;
+        var boundary3 = geometries[3].Boundary;
+        foreach (var pt in expectedRiverLockedCoords!)
+        {
+            var pointGeom = GeometryFactory.Default.CreatePoint(pt);
+            Assert.True(boundary1.Distance(pointGeom) < 1e-6, $"River-locked vertex {pt} missing from region 1 boundary.");
+            Assert.True(boundary3.Distance(pointGeom) < 1e-6, $"River-locked vertex {pt} missing from region 3 boundary.");
+        }
+
+        // 2. Non-conflicting diagonal arc between 1 and 2 must remain smoothed (not reverted to raw 90-degree staircase).
+        var shared12 = geometries[1].Boundary.Intersection(geometries[2].Boundary);
+        var rawStairPointsOnShared12 = rawDiagonalCoords!
+            .Skip(1)
+            .Take(rawDiagonalCoords.Length - 2)
+            .Count(pt => shared12.Distance(GeometryFactory.Default.CreatePoint(pt)) < 1e-4);
+        Assert.True(rawStairPointsOnShared12 < rawDiagonalCoords.Length / 2,
+            $"Expected non-conflicting diagonal arc 1-2 to stay smoothed, but {rawStairPointsOnShared12}/{rawDiagonalCoords.Length - 2} raw staircase corners remained.");
+
+        // 3. Conflicting arc 2-3 must have landed on smooth Laplacian Level 1 rather than raw 90-degree staircase.
+        var shared23 = geometries[2].Boundary.Intersection(geometries[3].Boundary);
+        var hasOffGridSmoothVertex = shared23.Coordinates.Any(c =>
+            Math.Abs(c.X - Math.Round(c.X)) > 0.05 || Math.Abs(c.Y - Math.Round(c.Y)) > 0.05);
+        Assert.True(hasOffGridSmoothVertex, "Expected conflicting arc 2-3 to use gentle Laplacian fallback instead of reverting to a raw 90-degree staircase.");
+    }
+
     private static IReadOnlyList<MapRegion> RunWithSyntheticTerrain(
         MapMask mask,
         MapGenerationOptions options,
@@ -526,6 +826,149 @@ public sealed class TerrainAwareRegionGenerationTests
             []);
 
         return (elevationMap, hydrologyMap, polyline);
+    }
+
+    private static (ElevationMap Elevation, HydrologyMap Hydrology, List<MapPoint> RiverPolyline) CreateSyntheticMeanderingRiverTerrain(
+        int width,
+        int height,
+        double riverX,
+        double amplitude)
+    {
+        var len = width * height;
+        var elev = Enumerable.Repeat(120.0, len).ToArray();
+        var baseElev = elev.ToArray();
+        var tectElev = new double[len];
+        var rough = new double[len];
+        var erosion = new double[len];
+        var classes = Enumerable.Repeat((byte)TerrainClassKind.AlluvialPlain, len).ToArray();
+        var pass = new double[len];
+        var ridge = new double[len];
+        var foothill = new double[len];
+        var basin = new double[len];
+
+        var elevationMap = new ElevationMap(
+            width, height, elev, baseElev, tectElev, rough, erosion, classes, pass, ridge, foothill, basin);
+
+        var riverCells = new byte[len];
+        var flowDir = Enumerable.Repeat(-1, len).ToArray();
+        var flowAcc = new double[len];
+        var basinIds = Enumerable.Repeat(1, len).ToArray();
+        var cells = new List<GridPoint>();
+        var polyline = new List<MapPoint>();
+
+        // Dense 0.5-cell resampled meandering polyline matching RiverMeanderSimulator output.
+        for (var step = 0; step <= (height - 8) * 2; step++)
+        {
+            var py = 4.0 + step * 0.5;
+            var px = riverX + amplitude * Math.Sin((py - 4.0) * 0.28);
+            polyline.Add(new MapPoint(px, py));
+
+            var gx = Math.Clamp((int)Math.Floor(px), 1, width - 2);
+            var gy = Math.Clamp((int)Math.Floor(py), 1, height - 2);
+            if (cells.Count == 0 || cells[^1] != new GridPoint(gx, gy))
+            {
+                riverCells[gy * width + gx] = 1;
+                cells.Add(new GridPoint(gx, gy));
+            }
+        }
+
+        var river = new RiverSegment(
+            Id: 1,
+            Cells: cells,
+            Polyline: polyline,
+            Source: cells[0],
+            Mouth: cells[^1],
+            DrainageTerminal: cells[^1],
+            LandComponentId: 1,
+            TargetKind: DrainageTargetKind.Ocean,
+            TargetId: 1,
+            Discharge: 6000.0,
+            LengthCells: cells.Count,
+            MeanSlope: 0.001,
+            Kind: RiverKind.Plain,
+            MouthKind: RiverMouthKind.SimpleMouth,
+            Order: 4,
+            IsMajor: true,
+            VisibleRank: 1.0);
+
+        var hydrologyMap = new HydrologyMap(
+            width, height, elev.ToArray(), flowDir, flowAcc, basinIds, riverCells, [river], [], [], []);
+
+        return (elevationMap, hydrologyMap, polyline);
+    }
+
+    private static (ElevationMap Elevation, HydrologyMap Hydrology, List<MapPoint> MajorPolyline) CreateSyntheticCloseParallelRiversTerrain(
+        int width,
+        int height,
+        double majorRiverX,
+        double minorTributaryX)
+    {
+        var len = width * height;
+        var elev = Enumerable.Repeat(120.0, len).ToArray();
+        var baseElev = elev.ToArray();
+        var tectElev = new double[len];
+        var rough = new double[len];
+        var erosion = new double[len];
+        var classes = Enumerable.Repeat((byte)TerrainClassKind.AlluvialPlain, len).ToArray();
+        var pass = new double[len];
+        var ridge = new double[len];
+        var foothill = new double[len];
+        var basin = new double[len];
+
+        var elevationMap = new ElevationMap(
+            width, height, elev, baseElev, tectElev, rough, erosion, classes, pass, ridge, foothill, basin);
+
+        var riverCells = new byte[len];
+        var flowDir = Enumerable.Repeat(-1, len).ToArray();
+        var flowAcc = new double[len];
+        var basinIds = Enumerable.Repeat(1, len).ToArray();
+
+        RiverSegment BuildRiver(int id, double centerX, bool isMajor, int order, out List<MapPoint> poly)
+        {
+            var cells = new List<GridPoint>();
+            poly = [];
+            for (var step = 0; step <= (height - 8) * 2; step++)
+            {
+                var py = 4.0 + step * 0.5;
+                var px = centerX + 0.9 * Math.Sin((py - 4.0) * 0.22);
+                poly.Add(new MapPoint(px, py));
+
+                var gx = Math.Clamp((int)Math.Floor(px), 1, width - 2);
+                var gy = Math.Clamp((int)Math.Floor(py), 1, height - 2);
+                if (cells.Count == 0 || cells[^1] != new GridPoint(gx, gy))
+                {
+                    riverCells[gy * width + gx] = 1;
+                    cells.Add(new GridPoint(gx, gy));
+                }
+            }
+
+            return new RiverSegment(
+                Id: id,
+                Cells: cells,
+                Polyline: poly,
+                Source: cells[0],
+                Mouth: cells[^1],
+                DrainageTerminal: cells[^1],
+                LandComponentId: 1,
+                TargetKind: DrainageTargetKind.Ocean,
+                TargetId: 1,
+                Discharge: isMajor ? 6000.0 : 400.0,
+                LengthCells: cells.Count,
+                MeanSlope: 0.001,
+                Kind: RiverKind.Plain,
+                MouthKind: RiverMouthKind.SimpleMouth,
+                Order: order,
+                IsMajor: isMajor,
+                VisibleRank: isMajor ? 1.0 : 0.2);
+        }
+
+        var majorRiver = BuildRiver(1, majorRiverX, isMajor: true, order: 4, out var majorPolyline);
+        var minorRiver = BuildRiver(2, minorTributaryX, isMajor: false, order: 1, out _);
+
+        var hydrologyMap = new HydrologyMap(
+            width, height, elev.ToArray(), flowDir, flowAcc, basinIds, riverCells, [majorRiver, minorRiver], [], [], []);
+
+        return (elevationMap, hydrologyMap, majorPolyline);
     }
 
     private static IReadOnlyList<string> Signature(IEnumerable<MapRegion> regions) =>

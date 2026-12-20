@@ -1,12 +1,14 @@
 using NetTopologySuite.Algorithm.Locate;
 using NetTopologySuite.Geometries;
+using NetTopologySuite.Operation.Valid;
 
 namespace MapRegionizer.Core.Regions;
 
 /// <summary>
 /// Converts a 2D integer region-label raster into topologically consistent vector polygons in canonical
 /// <c>GridMapUnits</c> by extracting maximal shared boundary arcs between junction vertices, smoothing or snapping
-/// each arc exactly once, and assembling polygons from matching forward/reverse arc coordinates.
+/// each arc exactly once, and assembling polygons from matching forward/reverse arc coordinates with per-arc
+/// graduated validation fallback that preserves river-locked arcs.
 /// </summary>
 internal static class SharedArcGridPolygonizer
 {
@@ -16,7 +18,21 @@ internal static class SharedArcGridPolygonizer
         public required int LeftLabel { get; init; }
         public required List<GridVertex> GridVertices { get; init; }
         public required bool IsClosedLoop { get; init; }
+        public bool IsRiverLocked { get; set; }
         public Coordinate[] Coordinates { get; set; } = [];
+    }
+
+    internal sealed class ArcGeometryPlan
+    {
+        public required bool IsRiverLocked { get; init; }
+        /// <summary>
+        /// Number of leading entries in <see cref="Levels"/> that keep the river-locked portions intact.
+        /// </summary>
+        public int RiverPreservingLevelCount { get; init; }
+        /// <summary>
+        /// Ordered degradation levels from preferred (index 0) to safest topological fallback.
+        /// </summary>
+        public required Coordinate[][] Levels { get; init; }
     }
 
     internal readonly record struct GridVertex(int X, int Y);
@@ -29,7 +45,13 @@ internal static class SharedArcGridPolygonizer
         int InitialDir,
         int FinalDir);
 
-    public delegate Coordinate[]? ArcTransformDelegate(TracedArc arc, Coordinate[] rawCoordinates);
+    public delegate ArcGeometryPlan?[] ArcPlanBuilderDelegate(
+        IReadOnlyList<TracedArc> arcs,
+        double originXMapUnits,
+        double originYMapUnits,
+        double unitsPerCell,
+        int internalSmoothingIterations,
+        double internalTolerance);
 
     public static Dictionary<int, Geometry> Polygonize(
         int width,
@@ -41,7 +63,7 @@ internal static class SharedArcGridPolygonizer
         int internalSmoothingIterations,
         double simplifyTolerance,
         GeometryFactory geometryFactory,
-        ArcTransformDelegate? customInteriorArcTransform = null)
+        ArcPlanBuilderDelegate? customArcPlanner = null)
     {
         var arcs = TraceArcs(width, height, labels);
         if (arcs.Count == 0)
@@ -51,87 +73,520 @@ internal static class SharedArcGridPolygonizer
         var outerTolerance = Math.Max(0.0, simplifyTolerance);
 
         var rawCoordsByArc = new Coordinate[arcs.Count][];
-        var smoothedCoordsByArc = new Coordinate[arcs.Count][];
+        var arcLevels = new Coordinate[arcs.Count][][];
+        var riverPreservingLevels = new int[arcs.Count];
+        var arcLevelIndex = new int[arcs.Count];
+
+        var customPlans = customArcPlanner?.Invoke(
+            arcs,
+            originXMapUnits,
+            originYMapUnits,
+            unitsPerCell,
+            internalSmoothingIterations,
+            internalTolerance);
 
         for (var i = 0; i < arcs.Count; i++)
         {
             var arc = arcs[i];
-            var raw = CollapseCollinear(arc.GridVertices, originXMapUnits, originYMapUnits, unitsPerCell);
-            rawCoordsByArc[i] = raw;
+            var gridCoords = GridVerticesToCoordinates(arc.GridVertices, originXMapUnits, originYMapUnits, unitsPerCell);
+            var rawCollapsed = CollapseCollinearCoordinates(gridCoords);
+            rawCoordsByArc[i] = rawCollapsed;
 
             var isInterior = arc.RightLabel > 0 && arc.LeftLabel > 0;
-            Coordinate[] smoothCoords;
-            if (isInterior && !arc.IsClosedLoop && internalSmoothingIterations > 0 && raw.Length >= 3)
+            var customPlan = customPlans is not null && i < customPlans.Length ? customPlans[i] : null;
+            if (isInterior && !arc.IsClosedLoop && customPlan is { Levels.Length: > 0 })
             {
-                var smoothed = ChaikinSmoothPinned(raw, internalSmoothingIterations);
-                smoothCoords = SimplifyPinnedPolyline(smoothed, internalTolerance);
+                arc.IsRiverLocked = customPlan.IsRiverLocked;
+                riverPreservingLevels[i] = customPlan.RiverPreservingLevelCount;
+                arcLevels[i] = customPlan.Levels;
+            }
+            else if (isInterior && !arc.IsClosedLoop && internalSmoothingIterations > 0 && gridCoords.Length >= 3)
+            {
+                arc.IsRiverLocked = false;
+                riverPreservingLevels[i] = 0;
+                arcLevels[i] = BuildStandardInteriorLevels(gridCoords, internalSmoothingIterations, internalTolerance);
             }
             else if (arc.IsClosedLoop)
             {
-                smoothCoords = outerTolerance > 0 ? SimplifyClosedRing(raw, outerTolerance) : raw;
+                arc.IsRiverLocked = false;
+                riverPreservingLevels[i] = 0;
+                var simplified = outerTolerance > 0 ? SimplifyClosedRing(rawCollapsed, outerTolerance) : rawCollapsed;
+                arcLevels[i] = ReferenceEquals(simplified, rawCollapsed) ? [rawCollapsed] : [simplified, rawCollapsed];
             }
             else
             {
-                smoothCoords = outerTolerance > 0 ? SimplifyPinnedPolyline(raw, outerTolerance) : raw;
+                arc.IsRiverLocked = false;
+                riverPreservingLevels[i] = 0;
+                var simplified = outerTolerance > 0 ? SimplifyPinnedPolyline(rawCollapsed, outerTolerance) : rawCollapsed;
+                arcLevels[i] = ReferenceEquals(simplified, rawCollapsed) ? [rawCollapsed] : [simplified, rawCollapsed];
             }
 
-            smoothedCoordsByArc[i] = smoothCoords;
-
-            if (isInterior && !arc.IsClosedLoop && customInteriorArcTransform is not null)
-            {
-                var custom = customInteriorArcTransform(arc, raw);
-                arc.Coordinates = custom is { Length: >= 2 } ? custom : smoothCoords;
-            }
-            else
-            {
-                arc.Coordinates = smoothCoords;
-            }
+            arc.Coordinates = arcLevels[i][0];
         }
 
-        var result = AssembleAll(arcs, geometryFactory, out var invalidLabels);
-        if (invalidLabels.Count == 0)
-            return result;
+        var labelEdges = BuildLabelHalfEdges(arcs);
+        var geometries = new Dictionary<int, Geometry>(labelEdges.Count);
+        var invalidLabels = new Dictionary<int, Coordinate?>();
 
-        // First fallback: revert custom-transformed arcs incident to any invalid label back to Chaikin-smoothed arcs.
-        var changedAny = false;
-        if (customInteriorArcTransform is not null)
+        foreach (var (label, edges) in labelEdges)
         {
+            var geom = AssembleLabelGeometry(arcs, edges, geometryFactory, out var hadInvalid, out var errorCoord);
+            if (geom is not null && !geom.IsEmpty)
+                geometries[label] = geom;
+            if (hadInvalid)
+                invalidLabels[label] = errorCoord;
+        }
+
+        if (invalidLabels.Count == 0)
+            return geometries;
+
+        // Per-arc graduated repair: downgrade only the specific conflicting arc(s) around each invalid label,
+        // preserving non-conflicting smoothed arcs and river-locked arcs whenever possible.
+        var incidentArcsByLabel = new Dictionary<int, int[]>(labelEdges.Count);
+        foreach (var (label, edges) in labelEdges)
+        {
+            var set = new HashSet<int>();
+            foreach (var edge in edges)
+                set.Add(edge.ArcIndex);
+            var ordered = set.ToArray();
+            Array.Sort(ordered);
+            incidentArcsByLabel[label] = ordered;
+        }
+
+        var maxSteps = 0;
+        for (var i = 0; i < arcs.Count; i++)
+            maxSteps += Math.Max(0, arcLevels[i].Length - 1);
+
+        var step = 0;
+        while (invalidLabels.Count > 0 && step < maxSteps)
+        {
+            var snapshot = invalidLabels.Keys.OrderBy(id => id).ToArray();
+            var progressed = false;
+
+            foreach (var label in snapshot)
+            {
+                if (!invalidLabels.TryGetValue(label, out var errorCoord))
+                    continue;
+
+                // Re-check label because fixing a neighboring label on this pass may have resolved it.
+                var refreshed = AssembleLabelGeometry(arcs, labelEdges[label], geometryFactory, out var stillInvalid, out var freshErrorCoord);
+                if (refreshed is not null && !refreshed.IsEmpty)
+                    geometries[label] = refreshed;
+                else
+                    geometries.Remove(label);
+
+                if (!stillInvalid)
+                {
+                    invalidLabels.Remove(label);
+                    continue;
+                }
+
+                errorCoord = freshErrorCoord ?? errorCoord;
+                var chosenArc = ChooseConflictingArcToDegrade(
+                    incidentArcsByLabel[label],
+                    arcs,
+                    arcLevels,
+                    arcLevelIndex,
+                    riverPreservingLevels,
+                    errorCoord,
+                    unitsPerCell);
+
+                if (chosenArc < 0)
+                {
+                    invalidLabels.Remove(label);
+                    continue;
+                }
+
+                arcLevelIndex[chosenArc]++;
+                arcs[chosenArc].Coordinates = arcLevels[chosenArc][arcLevelIndex[chosenArc]];
+                step++;
+                progressed = true;
+
+                // Re-assemble both labels sharing the modified arc to stay strictly consistent.
+                ReassembleLabelAfterArcChange(arcs[chosenArc].RightLabel, arcs, labelEdges, geometryFactory, geometries, invalidLabels);
+                ReassembleLabelAfterArcChange(arcs[chosenArc].LeftLabel, arcs, labelEdges, geometryFactory, geometries, invalidLabels);
+            }
+
+            if (!progressed)
+                break;
+        }
+
+        // Last-resort safety net: if any label remained invalid (e.g. due to a snapped river junction in a tight
+        // pocket), revert all arcs touching the remaining invalid labels and their shared junctions to exact grid coordinates.
+        if (invalidLabels.Count > 0)
+        {
+            var affectedJunctions = new HashSet<GridVertex>();
+            var touchedLabels = new HashSet<int>();
             for (var i = 0; i < arcs.Count; i++)
             {
                 var arc = arcs[i];
-                if ((invalidLabels.Contains(arc.RightLabel) || invalidLabels.Contains(arc.LeftLabel)) &&
-                    !ReferenceEquals(arc.Coordinates, smoothedCoordsByArc[i]))
+                if (!invalidLabels.ContainsKey(arc.RightLabel) && !invalidLabels.ContainsKey(arc.LeftLabel))
+                    continue;
+
+                affectedJunctions.Add(arc.GridVertices[0]);
+                affectedJunctions.Add(arc.GridVertices[^1]);
+            }
+
+            for (var i = 0; i < arcs.Count; i++)
+            {
+                var arc = arcs[i];
+                var touchesInvalid = invalidLabels.ContainsKey(arc.RightLabel) || invalidLabels.ContainsKey(arc.LeftLabel);
+                var touchesJunction = affectedJunctions.Contains(arc.GridVertices[0]) || affectedJunctions.Contains(arc.GridVertices[^1]);
+                if (!touchesInvalid && !touchesJunction)
+                    continue;
+
+                arc.Coordinates = rawCoordsByArc[i];
+                arc.IsRiverLocked = false;
+                if (arc.RightLabel > 0)
+                    touchedLabels.Add(arc.RightLabel);
+                if (arc.LeftLabel > 0)
+                    touchedLabels.Add(arc.LeftLabel);
+            }
+
+            foreach (var label in touchedLabels.OrderBy(id => id))
+            {
+                var geom = AssembleLabelGeometry(arcs, labelEdges[label], geometryFactory, out _, out _);
+                if (geom is not null && !geom.IsEmpty)
+                    geometries[label] = geom;
+                else
+                    geometries.Remove(label);
+            }
+        }
+
+        return geometries;
+    }
+
+    internal static Coordinate[] GridVerticesToCoordinates(
+        List<GridVertex> vertices,
+        double originXMapUnits,
+        double originYMapUnits,
+        double unitsPerCell)
+    {
+        var coords = new Coordinate[vertices.Count];
+        for (var i = 0; i < vertices.Count; i++)
+            coords[i] = new Coordinate(originXMapUnits + vertices[i].X * unitsPerCell, originYMapUnits + vertices[i].Y * unitsPerCell);
+        return coords;
+    }
+
+    internal static Coordinate[][] BuildStandardInteriorLevels(
+        Coordinate[] gridCoords,
+        int internalSmoothingIterations,
+        double internalTolerance)
+    {
+        var rawCollapsed = CollapseCollinearCoordinates(gridCoords);
+        if (gridCoords.Length < 3 || internalSmoothingIterations <= 0)
+            return [rawCollapsed];
+
+        var levels = new List<Coordinate[]>(4);
+        var chaikin = SimplifyPinnedPolyline(ChaikinSmoothPinned(gridCoords, internalSmoothingIterations), internalTolerance);
+        levels.Add(chaikin);
+
+        var lapGentle = SimplifyPinnedPolyline(LaplacianSmoothPinned(gridCoords, iterations: 2, alpha: 0.35), internalTolerance * 0.5);
+        levels.Add(lapGentle);
+
+        var lapMicro = SimplifyPinnedPolyline(LaplacianSmoothPinned(gridCoords, iterations: 1, alpha: 0.20), internalTolerance * 0.25);
+        levels.Add(lapMicro);
+
+        levels.Add(rawCollapsed);
+        return levels.ToArray();
+    }
+
+    internal static Coordinate[] LaplacianSmoothPinned(Coordinate[] points, int iterations, double alpha)
+    {
+        if (points.Length < 3 || iterations <= 0 || alpha <= 0)
+            return points;
+
+        var current = new Coordinate[points.Length];
+        for (var i = 0; i < points.Length; i++)
+            current[i] = points[i].Copy();
+
+        var next = new Coordinate[points.Length];
+        for (var iter = 0; iter < iterations; iter++)
+        {
+            next[0] = current[0].Copy();
+            next[^1] = current[^1].Copy();
+            for (var i = 1; i < current.Length - 1; i++)
+            {
+                var avgX = 0.5 * (current[i - 1].X + current[i + 1].X);
+                var avgY = 0.5 * (current[i - 1].Y + current[i + 1].Y);
+                next[i] = new Coordinate(
+                    current[i].X + alpha * (avgX - current[i].X),
+                    current[i].Y + alpha * (avgY - current[i].Y));
+            }
+
+            (current, next) = (next, current);
+        }
+
+        return current;
+    }
+
+    internal static bool HasSelfIntersection(IReadOnlyList<Coordinate> coords)
+    {
+        var segCount = coords.Count - 1;
+        if (segCount < 3)
+            return false;
+
+        for (var i = 0; i < segCount; i++)
+        {
+            var a = coords[i];
+            var b = coords[i + 1];
+            for (var j = i + 2; j < segCount; j++)
+            {
+                var c = coords[j];
+                var d = coords[j + 1];
+                if (i == 0 && j == segCount - 1 && a.Equals2D(d, 1e-9))
+                    continue;
+                if (ProperOrInteriorSegmentsIntersect(a, b, c, d, allowSharedEndpoints: false))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void ReassembleLabelAfterArcChange(
+        int label,
+        List<TracedArc> arcs,
+        Dictionary<int, List<DirectedHalfEdge>> labelEdges,
+        GeometryFactory geometryFactory,
+        Dictionary<int, Geometry> geometries,
+        Dictionary<int, Coordinate?> invalidLabels)
+    {
+        if (label <= 0 || !labelEdges.TryGetValue(label, out var edges))
+            return;
+
+        var geom = AssembleLabelGeometry(arcs, edges, geometryFactory, out var hadInvalid, out var errorCoord);
+        if (geom is not null && !geom.IsEmpty)
+            geometries[label] = geom;
+        else
+            geometries.Remove(label);
+
+        if (hadInvalid)
+            invalidLabels[label] = errorCoord;
+        else
+            invalidLabels.Remove(label);
+    }
+
+    private static int ChooseConflictingArcToDegrade(
+        int[] incidentArcs,
+        List<TracedArc> arcs,
+        Coordinate[][][] arcLevels,
+        int[] arcLevelIndex,
+        int[] riverPreservingLevels,
+        Coordinate? errorCoord,
+        double unitsPerCell)
+    {
+        var upgradable = new List<int>(incidentArcs.Length);
+        foreach (var arcIdx in incidentArcs)
+        {
+            if (arcLevelIndex[arcIdx] + 1 < arcLevels[arcIdx].Length)
+                upgradable.Add(arcIdx);
+        }
+
+        if (upgradable.Count == 0)
+            return -1;
+
+        int PriorityOf(int arcIdx)
+        {
+            if (!arcs[arcIdx].IsRiverLocked)
+                return 0;
+            // Degrading only the land tail of a river-locked arc is preferred over weakening the river portion.
+            return arcLevelIndex[arcIdx] + 1 < riverPreservingLevels[arcIdx] ? 1 : 2;
+        }
+
+        // 1. Self-intersecting arc is always directly responsible.
+        var bestSelf = -1;
+        var bestSelfPrio = int.MaxValue;
+        foreach (var arcIdx in upgradable)
+        {
+            if (!HasSelfIntersection(arcs[arcIdx].Coordinates))
+                continue;
+
+            var prio = PriorityOf(arcIdx);
+            if (prio < bestSelfPrio || (prio == bestSelfPrio && (bestSelf < 0 || arcIdx < bestSelf)))
+            {
+                bestSelfPrio = prio;
+                bestSelf = arcIdx;
+            }
+        }
+
+        if (bestSelf >= 0)
+            return bestSelf;
+
+        // 2. Use exact validation error coordinate from IsValidOp to localize the offending arc(s).
+        if (errorCoord is not null)
+        {
+            var distances = new double[upgradable.Count];
+            var minDist = double.PositiveInfinity;
+            for (var i = 0; i < upgradable.Count; i++)
+            {
+                var d = Math.Sqrt(PointToPolylineDistSq(errorCoord, arcs[upgradable[i]].Coordinates));
+                distances[i] = d;
+                if (d < minDist)
+                    minDist = d;
+            }
+
+            var radius = Math.Max(minDist * 1.5 + 1e-6, unitsPerCell * 0.85);
+            var bestArc = -1;
+            var bestPrio = int.MaxValue;
+            var bestDist = double.PositiveInfinity;
+            for (var i = 0; i < upgradable.Count; i++)
+            {
+                if (distances[i] > radius)
+                    continue;
+
+                var arcIdx = upgradable[i];
+                var prio = PriorityOf(arcIdx);
+                if (prio < bestPrio ||
+                    (prio == bestPrio && (distances[i] < bestDist - 1e-9 ||
+                    (Math.Abs(distances[i] - bestDist) <= 1e-9 && (bestArc < 0 || arcIdx < bestArc)))))
                 {
-                    arc.Coordinates = smoothedCoordsByArc[i];
-                    changedAny = true;
+                    bestPrio = prio;
+                    bestDist = distances[i];
+                    bestArc = arcIdx;
                 }
             }
 
-            if (changedAny)
-            {
-                result = AssembleAll(arcs, geometryFactory, out invalidLabels);
-                if (invalidLabels.Count == 0)
-                    return result;
-            }
+            if (bestArc >= 0)
+                return bestArc;
         }
 
-        // Second fallback: revert smoothed arcs incident to remaining invalid labels back to exact unsmoothed grid arcs.
-        changedAny = false;
-        for (var i = 0; i < arcs.Count; i++)
+        // 3. Pairwise crossing check among incident arcs.
+        var envelopes = new Envelope[incidentArcs.Length];
+        for (var i = 0; i < incidentArcs.Length; i++)
         {
-            var arc = arcs[i];
-            if ((invalidLabels.Contains(arc.RightLabel) || invalidLabels.Contains(arc.LeftLabel)) &&
-                !ReferenceEquals(arc.Coordinates, rawCoordsByArc[i]))
+            var env = new Envelope();
+            foreach (var c in arcs[incidentArcs[i]].Coordinates)
+                env.ExpandToInclude(c);
+            envelopes[i] = env;
+        }
+
+        var crossingCandidates = new HashSet<int>();
+        for (var i = 0; i < incidentArcs.Length; i++)
+        {
+            for (var j = i + 1; j < incidentArcs.Length; j++)
             {
-                arc.Coordinates = rawCoordsByArc[i];
-                changedAny = true;
+                if (!envelopes[i].Intersects(envelopes[j]))
+                    continue;
+                if (PolylinesCrossIgnoringSharedEndpoints(arcs[incidentArcs[i]].Coordinates, arcs[incidentArcs[j]].Coordinates))
+                {
+                    crossingCandidates.Add(incidentArcs[i]);
+                    crossingCandidates.Add(incidentArcs[j]);
+                }
             }
         }
 
-        if (changedAny)
-            result = AssembleAll(arcs, geometryFactory, out _);
+        if (crossingCandidates.Count > 0)
+        {
+            var bestCross = -1;
+            var bestCrossPrio = int.MaxValue;
+            foreach (var arcIdx in upgradable)
+            {
+                if (!crossingCandidates.Contains(arcIdx))
+                    continue;
 
-        return result;
+                var prio = PriorityOf(arcIdx);
+                if (prio < bestCrossPrio || (prio == bestCrossPrio && (bestCross < 0 || arcIdx < bestCross)))
+                {
+                    bestCrossPrio = prio;
+                    bestCross = arcIdx;
+                }
+            }
+
+            if (bestCross >= 0)
+                return bestCross;
+        }
+
+        // 4. Deterministic fallback: degrade lowest-priority (non-river first) upgradable arc.
+        var fallbackArc = upgradable[0];
+        var fallbackPrio = PriorityOf(fallbackArc);
+        for (var i = 1; i < upgradable.Count; i++)
+        {
+            var arcIdx = upgradable[i];
+            var prio = PriorityOf(arcIdx);
+            if (prio < fallbackPrio || (prio == fallbackPrio && arcIdx < fallbackArc))
+            {
+                fallbackPrio = prio;
+                fallbackArc = arcIdx;
+            }
+        }
+
+        return fallbackArc;
+    }
+
+    private static bool PolylinesCrossIgnoringSharedEndpoints(Coordinate[] a, Coordinate[] b)
+    {
+        for (var i = 0; i < a.Length - 1; i++)
+        {
+            var a0 = a[i];
+            var a1 = a[i + 1];
+            for (var j = 0; j < b.Length - 1; j++)
+            {
+                var b0 = b[j];
+                var b1 = b[j + 1];
+                if (ProperOrInteriorSegmentsIntersect(a0, a1, b0, b1, allowSharedEndpoints: true))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ProperOrInteriorSegmentsIntersect(
+        Coordinate a, Coordinate b,
+        Coordinate c, Coordinate d,
+        bool allowSharedEndpoints)
+    {
+        if (Math.Max(a.X, b.X) < Math.Min(c.X, d.X) - 1e-9 ||
+            Math.Max(c.X, d.X) < Math.Min(a.X, b.X) - 1e-9 ||
+            Math.Max(a.Y, b.Y) < Math.Min(c.Y, d.Y) - 1e-9 ||
+            Math.Max(c.Y, d.Y) < Math.Min(a.Y, b.Y) - 1e-9)
+            return false;
+
+        if (allowSharedEndpoints &&
+            (a.Equals2D(c, 1e-9) || a.Equals2D(d, 1e-9) || b.Equals2D(c, 1e-9) || b.Equals2D(d, 1e-9)))
+            return false;
+
+        var d1 = Orient2D(c, d, a);
+        var d2 = Orient2D(c, d, b);
+        var d3 = Orient2D(a, b, c);
+        var d4 = Orient2D(a, b, d);
+
+        if (((d1 > 1e-12 && d2 < -1e-12) || (d1 < -1e-12 && d2 > 1e-12)) &&
+            ((d3 > 1e-12 && d4 < -1e-12) || (d3 < -1e-12 && d4 > 1e-12)))
+            return true;
+
+        // Touching interior of another segment (T-junction) also invalidates polygon rings.
+        if (Math.Abs(d1) <= 1e-12 && OnSegmentStrict(c, d, a)) return true;
+        if (Math.Abs(d2) <= 1e-12 && OnSegmentStrict(c, d, b)) return true;
+        if (Math.Abs(d3) <= 1e-12 && OnSegmentStrict(a, b, c)) return true;
+        if (Math.Abs(d4) <= 1e-12 && OnSegmentStrict(a, b, d)) return true;
+
+        return false;
+    }
+
+    private static double Orient2D(Coordinate a, Coordinate b, Coordinate p) =>
+        (b.X - a.X) * (p.Y - a.Y) - (b.Y - a.Y) * (p.X - a.X);
+
+    private static bool OnSegmentStrict(Coordinate a, Coordinate b, Coordinate p)
+    {
+        if (p.Equals2D(a, 1e-9) || p.Equals2D(b, 1e-9))
+            return false;
+        return p.X >= Math.Min(a.X, b.X) - 1e-9 && p.X <= Math.Max(a.X, b.X) + 1e-9 &&
+               p.Y >= Math.Min(a.Y, b.Y) - 1e-9 && p.Y <= Math.Max(a.Y, b.Y) + 1e-9;
+    }
+
+    private static double PointToPolylineDistSq(Coordinate p, Coordinate[] line)
+    {
+        var best = double.PositiveInfinity;
+        for (var i = 0; i < line.Length - 1; i++)
+        {
+            var d = PointToSegmentDistSq(p, line[i], line[i + 1]);
+            if (d < best)
+                best = d;
+        }
+
+        return best;
     }
 
     private static List<TracedArc> TraceArcs(int width, int height, int[] labels)
@@ -314,12 +769,8 @@ internal static class SharedArcGridPolygonizer
         return arcs;
     }
 
-    private static Dictionary<int, Geometry> AssembleAll(
-        List<TracedArc> arcs,
-        GeometryFactory geometryFactory,
-        out HashSet<int> invalidLabels)
+    private static Dictionary<int, List<DirectedHalfEdge>> BuildLabelHalfEdges(List<TracedArc> arcs)
     {
-        invalidLabels = [];
         var labelEdges = new Dictionary<int, List<DirectedHalfEdge>>();
 
         void AddHalfEdge(int label, int arcIndex, bool forward, List<GridVertex> gv)
@@ -364,114 +815,118 @@ internal static class SharedArcGridPolygonizer
                 AddHalfEdge(arc.LeftLabel, i, forward: false, arc.GridVertices);
         }
 
-        var geometries = new Dictionary<int, Geometry>(labelEdges.Count);
-        foreach (var (label, edges) in labelEdges)
+        return labelEdges;
+    }
+
+    private static Geometry? AssembleLabelGeometry(
+        List<TracedArc> arcs,
+        List<DirectedHalfEdge> edges,
+        GeometryFactory geometryFactory,
+        out bool hadInvalid,
+        out Coordinate? errorCoordinate)
+    {
+        hadInvalid = false;
+        errorCoordinate = null;
+
+        var outgoing = new Dictionary<GridVertex, List<int>>();
+        for (var i = 0; i < edges.Count; i++)
         {
-            var outgoing = new Dictionary<GridVertex, List<int>>();
-            for (var i = 0; i < edges.Count; i++)
+            var start = edges[i].Start;
+            if (!outgoing.TryGetValue(start, out var list))
             {
-                var start = edges[i].Start;
-                if (!outgoing.TryGetValue(start, out var list))
-                {
-                    list = [];
-                    outgoing[start] = list;
-                }
-
-                list.Add(i);
+                list = [];
+                outgoing[start] = list;
             }
 
-            var used = new bool[edges.Count];
-            var shells = new List<(LinearRing Ring, double Area, Envelope Env)>();
-            var holes = new List<(LinearRing Ring, double Area, Envelope Env)>();
-
-            for (var i = 0; i < edges.Count; i++)
-            {
-                if (used[i])
-                    continue;
-
-                var ringCoords = new List<Coordinate>();
-                var currentIdx = i;
-
-                while (true)
-                {
-                    used[currentIdx] = true;
-                    var he = edges[currentIdx];
-                    var arcCoords = arcs[he.ArcIndex].Coordinates;
-
-                    if (he.Forward)
-                    {
-                        var startK = ringCoords.Count == 0 ? 0 : 1;
-                        for (var k = startK; k < arcCoords.Length; k++)
-                            ringCoords.Add(arcCoords[k].Copy());
-                    }
-                    else
-                    {
-                        var startK = ringCoords.Count == 0 ? arcCoords.Length - 1 : arcCoords.Length - 2;
-                        for (var k = startK; k >= 0; k--)
-                            ringCoords.Add(arcCoords[k].Copy());
-                    }
-
-                    if (he.End == edges[i].Start && ringCoords.Count >= 4)
-                    {
-                        if (!outgoing.TryGetValue(he.End, out var startCandidates) ||
-                            !HasTighterUnusedRightTurn(startCandidates, used, edges, he.FinalDir, edges[i].InitialDir))
-                        {
-                            break;
-                        }
-                    }
-
-                    if (!outgoing.TryGetValue(he.End, out var candidates))
-                        break;
-
-                    var nextIdx = PickRightMostUnusedEdge(candidates, used, edges, he.FinalDir);
-                    if (nextIdx < 0)
-                        break;
-
-                    currentIdx = nextIdx;
-                }
-
-                if (ringCoords.Count < 4)
-                    continue;
-
-                if (!ringCoords[0].Equals2D(ringCoords[^1]))
-                    ringCoords.Add(ringCoords[0].Copy());
-
-                var cleanRingCoords = RemoveConsecutiveDuplicates(ringCoords);
-                if (cleanRingCoords.Length < 4)
-                    continue;
-
-                var signedArea = ComputeSignedArea(cleanRingCoords);
-                if (Math.Abs(signedArea) <= 1e-9)
-                    continue;
-
-                var ring = geometryFactory.CreateLinearRing(cleanRingCoords);
-                if (signedArea > 0)
-                    shells.Add((ring, signedArea, ring.EnvelopeInternal));
-                else
-                    holes.Add((ring, Math.Abs(signedArea), ring.EnvelopeInternal));
-            }
-
-            if (shells.Count == 0)
-                continue;
-
-            var geom = AssembleGeometry(shells, holes, geometryFactory, out var hadInvalid);
-            if (hadInvalid)
-                invalidLabels.Add(label);
-
-            if (geom is not null && !geom.IsEmpty)
-                geometries[label] = geom;
+            list.Add(i);
         }
 
-        return geometries;
+        var used = new bool[edges.Count];
+        var shells = new List<(LinearRing Ring, double Area, Envelope Env)>();
+        var holes = new List<(LinearRing Ring, double Area, Envelope Env)>();
+
+        for (var i = 0; i < edges.Count; i++)
+        {
+            if (used[i])
+                continue;
+
+            var ringCoords = new List<Coordinate>();
+            var currentIdx = i;
+
+            while (true)
+            {
+                used[currentIdx] = true;
+                var he = edges[currentIdx];
+                var arcCoords = arcs[he.ArcIndex].Coordinates;
+
+                if (he.Forward)
+                {
+                    var startK = ringCoords.Count == 0 ? 0 : 1;
+                    for (var k = startK; k < arcCoords.Length; k++)
+                        ringCoords.Add(arcCoords[k].Copy());
+                }
+                else
+                {
+                    var startK = ringCoords.Count == 0 ? arcCoords.Length - 1 : arcCoords.Length - 2;
+                    for (var k = startK; k >= 0; k--)
+                        ringCoords.Add(arcCoords[k].Copy());
+                }
+
+                if (he.End == edges[i].Start && ringCoords.Count >= 4)
+                {
+                    if (!outgoing.TryGetValue(he.End, out var startCandidates) ||
+                        !HasTighterUnusedRightTurn(startCandidates, used, edges, he.FinalDir, edges[i].InitialDir))
+                    {
+                        break;
+                    }
+                }
+
+                if (!outgoing.TryGetValue(he.End, out var candidates))
+                    break;
+
+                var nextIdx = PickRightMostUnusedEdge(candidates, used, edges, he.FinalDir);
+                if (nextIdx < 0)
+                    break;
+
+                currentIdx = nextIdx;
+            }
+
+            if (ringCoords.Count < 4)
+                continue;
+
+            if (!ringCoords[0].Equals2D(ringCoords[^1]))
+                ringCoords.Add(ringCoords[0].Copy());
+
+            var cleanRingCoords = RemoveConsecutiveDuplicates(ringCoords);
+            if (cleanRingCoords.Length < 4)
+                continue;
+
+            var signedArea = ComputeSignedArea(cleanRingCoords);
+            if (Math.Abs(signedArea) <= 1e-9)
+                continue;
+
+            var ring = geometryFactory.CreateLinearRing(cleanRingCoords);
+            if (signedArea > 0)
+                shells.Add((ring, signedArea, ring.EnvelopeInternal));
+            else
+                holes.Add((ring, Math.Abs(signedArea), ring.EnvelopeInternal));
+        }
+
+        if (shells.Count == 0)
+            return null;
+
+        return AssembleGeometry(shells, holes, geometryFactory, out hadInvalid, out errorCoordinate);
     }
 
     private static Geometry? AssembleGeometry(
         List<(LinearRing Ring, double Area, Envelope Env)> shells,
         List<(LinearRing Ring, double Area, Envelope Env)> holes,
         GeometryFactory factory,
-        out bool hadInvalid)
+        out bool hadInvalid,
+        out Coordinate? errorCoordinate)
     {
         hadInvalid = false;
+        errorCoordinate = null;
         shells.Sort((a, b) => a.Area.CompareTo(b.Area));
         var shellHoles = new List<LinearRing>[shells.Count];
         for (var i = 0; i < shells.Count; i++)
@@ -504,9 +959,11 @@ internal static class SharedArcGridPolygonizer
         for (var s = 0; s < shells.Count; s++)
         {
             var poly = factory.CreatePolygon(shells[s].Ring, shellHoles[s].ToArray());
-            if (!poly.IsValid)
+            var validator = new IsValidOp(poly);
+            if (!validator.IsValid)
             {
                 hadInvalid = true;
+                errorCoordinate ??= validator.ValidationError?.Coordinate?.Copy();
                 var fixedGeom = poly.Buffer(0);
                 foreach (var fixedPoly in ExtractPolygons(fixedGeom))
                 {
@@ -526,9 +983,11 @@ internal static class SharedArcGridPolygonizer
             return polygons[0];
 
         var multi = factory.CreateMultiPolygon(polygons.ToArray());
-        if (!multi.IsValid)
+        var multiValidator = new IsValidOp(multi);
+        if (!multiValidator.IsValid)
         {
             hadInvalid = true;
+            errorCoordinate ??= multiValidator.ValidationError?.Coordinate?.Copy();
             var fixedMulti = multi.Buffer(0);
             var validPolys = ExtractPolygons(fixedMulti).Where(p => !p.IsEmpty && p.Area > 1e-9).ToArray();
             if (validPolys.Length == 0)
@@ -606,37 +1065,35 @@ internal static class SharedArcGridPolygonizer
         return 3;
     }
 
-    private static Coordinate[] CollapseCollinear(
-        List<GridVertex> vertices,
-        double originX,
-        double originY,
-        double unitsPerCell)
+    internal static Coordinate[] CollapseCollinearCoordinates(Coordinate[] coords)
     {
-        if (vertices.Count <= 2)
-            return vertices.Select(v => new Coordinate(originX + v.X * unitsPerCell, originY + v.Y * unitsPerCell)).ToArray();
+        if (coords.Length <= 2)
+            return coords;
 
-        var result = new List<Coordinate>(vertices.Count)
+        var result = new List<Coordinate>(coords.Length) { coords[0].Copy() };
+        for (var i = 1; i < coords.Length - 1; i++)
         {
-            new(originX + vertices[0].X * unitsPerCell, originY + vertices[0].Y * unitsPerCell)
-        };
-
-        for (var i = 1; i < vertices.Count - 1; i++)
-        {
-            var prev = vertices[i - 1];
-            var curr = vertices[i];
-            var next = vertices[i + 1];
+            var prev = result[^1];
+            var curr = coords[i];
+            var next = coords[i + 1];
+            if (curr.Equals2D(prev, 1e-9))
+                continue;
 
             var dx1 = curr.X - prev.X;
             var dy1 = curr.Y - prev.Y;
             var dx2 = next.X - curr.X;
             var dy2 = next.Y - curr.Y;
-            if (dx1 * dy2 - dy1 * dx2 == 0)
+            if (Math.Abs(dx1 * dy2 - dy1 * dx2) <= 1e-9 * Math.Max(1.0, (dx1 * dx1 + dy1 * dy1) + (dx2 * dx2 + dy2 * dy2)))
                 continue;
 
-            result.Add(new Coordinate(originX + curr.X * unitsPerCell, originY + curr.Y * unitsPerCell));
+            result.Add(curr.Copy());
         }
 
-        result.Add(new Coordinate(originX + vertices[^1].X * unitsPerCell, originY + vertices[^1].Y * unitsPerCell));
+        if (!result[^1].Equals2D(coords[^1], 1e-9))
+            result.Add(coords[^1].Copy());
+        if (result.Count < 2)
+            return [coords[0].Copy(), coords[^1].Copy()];
+
         return result.ToArray();
     }
 

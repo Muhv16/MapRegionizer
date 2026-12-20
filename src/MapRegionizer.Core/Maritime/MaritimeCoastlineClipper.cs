@@ -1,7 +1,7 @@
 using MapRegionizer.Core.Domain;
+using MapRegionizer.Core.Spatial;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.Geometries.Prepared;
-using NetTopologySuite.Operation.Union;
 
 namespace MapRegionizer.Core.Maritime;
 
@@ -331,7 +331,7 @@ internal static class MaritimeCoastlineClipper
 
             try
             {
-                var shared = sliver.Boundary.Intersection(candidateGeom.Boundary);
+                var shared = GeometryOverlayOps.RobustIntersection(sliver.Boundary, candidateGeom.Boundary);
                 var len = shared.Length;
                 if (len > bestSharedLen)
                 {
@@ -462,12 +462,12 @@ internal static class MaritimeCoastlineClipper
 
         try
         {
-            return EnsureValid(CascadedPolygonUnion.Union(geometries));
+            return EnsureValid(GeometryOverlayOps.RobustUnaryUnion(geometries, factory));
         }
         catch (TopologyException)
         {
             var cleaned = geometries.Select(EnsureValid).Where(g => g is not null && !g.IsEmpty).Cast<Geometry>().ToList();
-            return cleaned.Count == 0 ? factory.CreateGeometryCollection([]) : EnsureValid(CascadedPolygonUnion.Union(cleaned));
+            return cleaned.Count == 0 ? factory.CreateGeometryCollection([]) : EnsureValid(GeometryOverlayOps.RobustUnaryUnion(cleaned, factory));
         }
     }
 
@@ -475,7 +475,7 @@ internal static class MaritimeCoastlineClipper
     {
         try
         {
-            return EnsureValid(a.Difference(b));
+            return EnsureValid(GeometryOverlayOps.RobustDifference(a, b));
         }
         catch (TopologyException)
         {
@@ -485,7 +485,7 @@ internal static class MaritimeCoastlineClipper
                 return null;
             if (vb is null || vb.IsEmpty)
                 return va;
-            return EnsureValid(va.Difference(vb));
+            return EnsureValid(GeometryOverlayOps.RobustDifference(va, vb));
         }
     }
 

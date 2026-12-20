@@ -193,7 +193,7 @@ internal sealed class VoronoiRegionGenerator
                 continue;
             }
 
-            var clipped = voronoiPolygon.Intersection(shape);
+            var clipped = GeometryOverlayOps.RobustIntersection(voronoiPolygon, shape);
             if (clipped.IsEmpty)
                 continue;
 
@@ -288,7 +288,7 @@ internal sealed class RegionMerger
                     if (neighborPoly is null)
                         continue;
 
-                    var sharedLength = current.Boundary.Intersection(neighborPoly.Boundary).Length;
+                    var sharedLength = GeometryOverlayOps.RobustIntersection(current.Boundary, neighborPoly.Boundary).Length;
                     if (sharedLength > 0)
                         ranked.Add((neighborIdx, sharedLength));
                 }
@@ -316,7 +316,7 @@ internal sealed class RegionMerger
                     chosenIndex = ranked[0].Index;
 
                 var neighbor = active[chosenIndex]!;
-                var merged = current.Union(neighbor);
+                var merged = GeometryOverlayOps.RobustUnion(current, neighbor);
                 if (merged is not Polygon mergedPolygon)
                     continue;
 

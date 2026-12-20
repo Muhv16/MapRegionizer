@@ -1,4 +1,6 @@
+using MapRegionizer.Core.Spatial;
 using NetTopologySuite.Geometries;
+using NetTopologySuite.Operation.Overlay;
 
 namespace MapRegionizer.Core.Regions;
 
@@ -14,6 +16,8 @@ public static class RegionGeometryPrecision
     /// <summary>Maximum distance in canonical map units within which two coordinates are treated as equivalent.</summary>
     public const double LengthTolerance = 1d / Scale;
 
+    internal static PrecisionModel PrecisionModel { get; } = new(Scale);
+
     /// <summary>Rounds a finite coordinate value to <see cref="DecimalPlaces"/> decimal places and normalizes <c>-0.0</c> to <c>0.0</c>.</summary>
     /// <param name="value">Coordinate value in canonical map units.</param>
     /// <returns>The canonicalized value, or <paramref name="value"/> unchanged if non-finite.</returns>
@@ -25,6 +29,9 @@ public static class RegionGeometryPrecision
         var rounded = Math.Round(value * Scale, MidpointRounding.AwayFromZero) / Scale;
         return rounded == -0.0 ? 0.0 : rounded;
     }
+
+    internal static Coordinate Canonicalize(Coordinate coordinate) =>
+        new(Canonicalize(coordinate.X), Canonicalize(coordinate.Y));
 
     /// <summary>Formats a coordinate as a fixed-precision key suitable for deterministic topology lookups.</summary>
     /// <param name="coordinate">Coordinate to format.</param>
@@ -54,4 +61,23 @@ public static class RegionGeometryPrecision
     /// <param name="geometry">Geometry whose perimeter determines the tolerance band.</param>
     /// <returns>Area tolerance in squared canonical map units.</returns>
     public static double GetAreaTolerance(Geometry geometry) => Math.Max(1, geometry.Length) * LengthTolerance;
+
+    /// <summary>
+    /// Evaluates a binary overlay in canonical <c>GridMapUnits</c> via <see cref="GeometryOverlayOps"/> at the shared
+    /// <see cref="PrecisionModel"/>.
+    /// </summary>
+    internal static Geometry Overlay(Geometry first, Geometry second, SpatialFunction operation) =>
+        GeometryOverlayOps.Overlay(first, second, operation);
+
+    internal static Geometry Intersection(Geometry first, Geometry second) =>
+        GeometryOverlayOps.Intersection(first, second);
+
+    internal static Geometry Difference(Geometry first, Geometry second) =>
+        GeometryOverlayOps.Difference(first, second);
+
+    internal static Geometry Union(Geometry first, Geometry second) =>
+        GeometryOverlayOps.Union(first, second);
+
+    internal static Geometry UnaryUnion(IReadOnlyCollection<Geometry> geometries) =>
+        GeometryOverlayOps.UnaryUnion(geometries);
 }
